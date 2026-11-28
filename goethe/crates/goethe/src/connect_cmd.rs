@@ -28,18 +28,21 @@ pub fn run(opts: ConnectOpts) -> Result<(), String> {
         .clone()
         .or_else(|| Settings::load(&home).ok().and_then(|s| s.connect_node_url.value))
         .unwrap_or_else(|| format!("https://{}", nginx::gateway_connect_addr(&home)));
-    for harness in &opts.targets {
-        if opts.remove {
+    if opts.remove {
+        for harness in &opts.targets {
             remove_harness(*harness, &home)?;
-            continue;
         }
-        apply_harness(*harness, &home, &node_url, &opts)?;
+        return Ok(());
+    }
+    let key = key_for(&opts)?;
+    for harness in &opts.targets {
+        apply_harness(*harness, &home, &node_url, &key, &opts)?;
     }
     Ok(())
 }
 
 fn key_for(opts: &ConnectOpts) -> Result<String, String> {
-    // A goethe_sk_... key: --key, else a fresh one scoped to models, created only for a real run.
+    // A goethe_sk_... key: --key, else one new key named "connect" for this run, shared by every harness it connects.
     if let Some(k) = &opts.key {
         return Ok(k.clone());
     }
@@ -52,7 +55,7 @@ fn key_for(opts: &ConnectOpts) -> Result<String, String> {
 fn models_for_key(node_url: &str, key: &str) -> Vec<ModelSize> {
     // GET <node>/v1/models with the key, sized from local state when the node is this machine; falls back to loaded instances alone.
     let ids = remote_model_ids(node_url, key).unwrap_or_else(local_loaded_ids);
-    let sizes = goethe_core::models::disk_gb_by_model(&goethe_core::db::open(&goethe_home()).map_err(|e| e.to_string()).unwrap_or_else(|_| panic!("state.db")));
+    let sizes = goethe_core::db::open(&goethe_home()).map(|con| goethe_core::models::disk_gb_by_model(&con)).unwrap_or_default();
     ids.into_iter()
         .map(|id| {
             let bytes = sizes.get(&id).map(|gb| (gb * 1e9) as u64).unwrap_or(0);
@@ -108,12 +111,11 @@ fn backup_once(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn apply_harness(h: Harness, home: &Path, node_url: &str, opts: &ConnectOpts) -> Result<(), String> {
-    let key = key_for(opts)?;
+fn apply_harness(h: Harness, home: &Path, node_url: &str, key: &str, opts: &ConnectOpts) -> Result<(), String> {
     match h {
-        Harness::Codex => apply_codex(home, node_url, &key, opts),
-        Harness::Claude => apply_claude(home, node_url, &key, opts),
-        Harness::Cursor => apply_cursor(node_url, &key, opts),
+        Harness::Codex => apply_codex(home, node_url, key, opts),
+        Harness::Claude => apply_claude(home, node_url, key, opts),
+        Harness::Cursor => apply_cursor(node_url, key, opts),
     }
 }
 
