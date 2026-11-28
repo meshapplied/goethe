@@ -18,6 +18,7 @@ fn setup(home: &std::path::Path, user_home: &std::path::Path) {
     )
     .unwrap();
     fs::create_dir_all(user_home.join(".codex")).unwrap();
+    fs::create_dir_all(user_home.join(".claude")).unwrap();
     fs::write(user_home.join(".codex/config.toml"), "model = \"gpt-5\"\n\n[model_providers.openai]\nname = \"OpenAI\"\n").unwrap();
 }
 
@@ -43,6 +44,7 @@ fn codex_gets_a_goethe_profile_without_touching_the_users_default() {
     setup(home.path(), user_home.path());
     let out = connect(home.path(), user_home.path(), &["codex"]);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "codex: connected\n");
     let config = fs::read_to_string(user_home.path().join(".codex/config.toml")).unwrap();
     assert!(config.contains("model = \"gpt-5\""), "{config}");
     assert!(config.contains("[model_providers.openai]"), "{config}");
@@ -145,4 +147,27 @@ fn another_node_needs_its_own_key_and_model() {
     let (home, user_home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let out = connect_local(home.path(), user_home.path(), &["codex", "--node-url", "https://other"]);
     assert_eq!(out.status.code(), Some(2), "{}", String::from_utf8_lossy(&out.stderr));
+}
+
+#[test]
+fn a_harness_that_is_not_installed_fails_and_nothing_is_made_for_it() {
+    let (home, user_home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    setup(home.path(), user_home.path());
+    fs::remove_dir_all(user_home.path().join(".codex")).unwrap();
+    let out = connect(home.path(), user_home.path(), &["--all"]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(!out.status.success());
+    assert!(stdout.starts_with("claude code: connected\ncodex: failed: ") && stdout.contains(".codex not found; is Codex installed?"), "{stdout}");
+    assert!(!user_home.path().join(".codex").exists() && !home.path().join("bin/codex-goethe").exists());
+    let other = tempfile::tempdir().unwrap();
+    fs::create_dir_all(other.path().join("conf")).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_goethe"))
+        .args(["connect", "codex", "--node-url", "https://node.example", "--key", "goethe_sk_test", "--model", "org/big"])
+        .env("GOETHE_HOME", home.path())
+        .env("HOME", user_home.path())
+        .env("CODEX_HOME", other.path().join("conf"))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+    assert!(fs::read_to_string(other.path().join("conf/config.toml")).unwrap().contains("[profiles.goethe]"), "CODEX_HOME is where Codex lives");
 }

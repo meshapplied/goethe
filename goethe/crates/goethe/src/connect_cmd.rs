@@ -23,6 +23,29 @@ impl Harness {
         }
     }
 
+    fn label(self) -> &'static str {
+        match self {
+            Harness::Claude => "claude code",
+            Harness::Codex => "codex",
+        }
+    }
+
+    fn dir(self) -> Result<PathBuf, String> {
+        // The harness's own config directory, where it already lives: CLAUDE_CONFIG_DIR or ~/.claude, CODEX_HOME or ~/.codex; never made here.
+        let (var, under_home) = match self {
+            Harness::Claude => ("CLAUDE_CONFIG_DIR", ".claude"),
+            Harness::Codex => ("CODEX_HOME", ".codex"),
+        };
+        let dir = match std::env::var_os(var).filter(|v| !v.is_empty()) {
+            Some(d) => PathBuf::from(d),
+            None => PathBuf::from(std::env::var_os("HOME").filter(|v| !v.is_empty()).ok_or("HOME is not set")?).join(under_home),
+        };
+        if !dir.is_dir() {
+            return Err(format!("{} not found; is {} installed?", dir.display(), if self == Harness::Claude { "Claude Code" } else { "Codex" }));
+        }
+        Ok(dir)
+    }
+
     fn key_name(self) -> String {
         format!("connect-{}", self.name())
     }
@@ -51,24 +74,34 @@ struct Target {
 pub fn run(opts: ConnectOpts) -> Result<(), String> {
     // A remote node needs --key and --model, since only that node knows its models; this node gets a fresh key per harness, scoped to the models loaded now.
     let home = goethe_home();
-    if opts.remove {
-        for h in &opts.targets {
-            remove_harness(*h, &home)?;
-        }
-        return Ok(());
-    }
     let remote = opts.node_url.clone().or_else(|| Settings::load(&home).ok().and_then(|s| s.connect_node_url.value));
+    let mut failed = Vec::new();
     for h in &opts.targets {
-        let target = match &remote {
-            Some(url) => remote_target(url, &opts)?,
-            None => local_target(*h, &home, &opts)?,
+        let done = if opts.remove {
+            remove_harness(*h, &home).map(|()| "removed")
+        } else {
+            h.dir()
+                .and_then(|dir| {
+                    let target = match &remote {
+                        Some(url) => remote_target(url, &opts)?,
+                        None => local_target(*h, &home, &opts)?,
+                    };
+                    apply_harness(*h, &dir, &home, &target, opts.dry_run)
+                })
+                .map(|()| if opts.dry_run { "would connect" } else { "connected" })
         };
-        apply_harness(*h, &home, &target, opts.dry_run)?;
+        match done {
+            Ok(word) => println!("{}: {word}", h.label()),
+            Err(e) => {
+                println!("{}: failed: {e}", h.label());
+                failed.push(h.label());
+            }
+        }
     }
-    if remote.is_none() && !opts.dry_run {
-        println!("A model loaded later reaches these harnesses after goethe connect runs again.");
+    match failed.is_empty() {
+        true => Ok(()),
+        false => Err(format!("not {}: {}", if opts.remove { "removed" } else { "connected" }, failed.join(", "))),
     }
-    Ok(())
 }
 
 fn remote_target(node_url: &str, opts: &ConnectOpts) -> Result<Target, String> {
@@ -134,44 +167,25 @@ fn defaults(home: &Path) -> ConnectDefaults {
     }
 }
 
-fn apply_harness(h: Harness, home: &Path, t: &Target, dry_run: bool) -> Result<(), String> {
-    match h {
-        Harness::Codex => apply_codex(home, t, dry_run),
-        Harness::Claude => apply_claude(home, t, dry_run),
-    }
-}
-
-fn apply_codex(home: &Path, t: &Target, dry_run: bool) -> Result<(), String> {
-    let path = user_home().join(".codex/config.toml");
-    let existing = std::fs::read_to_string(&path).unwrap_or_default();
-    let merged = connect::codex_merge(&existing, &t.node_url, &t.key, &t.model)?;
+fn apply_harness(h: Harness, dir: &Path, home: &Path, t: &Target, dry_run: bool) -> Result<(), String> {
+    // Writes nothing on a dry run; the launcher sits in GOETHE_HOME/bin beside goethe, so it is on PATH wherever goethe is.
     if dry_run {
-        println!("codex: would write {} (profile 'goethe', model {})", path.display(), t.model);
         return Ok(());
     }
-    backup_once(&path)?;
-    write_file(&path, merged.as_bytes())?;
-    let launcher = write_launcher(&home.join("bin/codex-goethe"), &connect::codex_launcher(t.ca.as_deref()))?;
-    println!("codex: added profile 'goethe' to {} (model {}; the file holds your goethe key and is mode 0600) and wrote {launcher}. codex-goethe sends that session to goethe and its /model lists this node's models; plain codex is unchanged.", path.display(), t.model);
-    Ok(())
-}
-
-fn apply_claude(home: &Path, t: &Target, dry_run: bool) -> Result<(), String> {
-    let dest = home.join("bin/claude-goethe");
-    if dry_run {
-        println!("claude: would write launcher {} (model {}, fast {})", dest.display(), t.model, t.fast);
-        return Ok(());
+    if h == Harness::Codex {
+        let path = dir.join("config.toml");
+        let existing = std::fs::read_to_string(&path).unwrap_or_default();
+        let merged = connect::codex_merge(&existing, &t.node_url, &t.key, &t.model)?;
+        backup_once(&path)?;
+        write_file(&path, merged.as_bytes())?;
     }
-    let launcher = write_launcher(&dest, &connect::claude_launcher(&t.node_url, &t.key, &t.model, &t.fast, t.ctx, t.ca.as_deref()))?;
-    println!("claude: wrote {launcher}; it holds your goethe key, mode 0700. claude-goethe sends that session to goethe and its /model lists this node's models; plain claude is unchanged.");
-    Ok(())
-}
-
-fn write_launcher(dest: &Path, script: &str) -> Result<String, String> {
-    // Mode 0700 (a launcher may hold the key); the text names the directory to put on PATH.
-    write_file(dest, script.as_bytes())?;
-    std::fs::set_permissions(dest, std::fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
-    Ok(format!("{} (add {} to PATH)", dest.display(), dest.parent().map(|d| d.display().to_string()).unwrap_or_default()))
+    let script = match h {
+        Harness::Codex => connect::codex_launcher(t.ca.as_deref()),
+        Harness::Claude => connect::claude_launcher(&t.node_url, &t.key, &t.model, &t.fast, t.ctx, t.ca.as_deref()),
+    };
+    let dest = home.join(format!("bin/{}-goethe", h.name()));
+    write_file(&dest, script.as_bytes())?;
+    std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(0o700)).map_err(|e| format!("{}: {e}", dest.display()))
 }
 
 fn backup_once(path: &Path) -> Result<(), String> {
@@ -190,33 +204,18 @@ fn write_file(dest: &Path, data: &[u8]) -> Result<(), String> {
     write_private(dest, data).map_err(|e| format!("{}: {e}", dest.display()))
 }
 
-fn user_home() -> PathBuf {
-    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"))
-}
-
 fn remove_harness(h: Harness, home: &Path) -> Result<(), String> {
-    // Undoes the file change and revokes the key goethe connect made for this harness.
-    match h {
-        Harness::Codex => {
-            let path = user_home().join(".codex/config.toml");
-            match std::fs::read_to_string(&path) {
-                Ok(existing) => {
-                    write_file(&path, connect::codex_remove(&existing)?.as_bytes())?;
-                    println!("codex: removed the goethe profile and provider from {}", path.display());
-                }
-                Err(_) => println!("codex: nothing to remove ({} not found)", path.display()),
-            }
+    // Undoes what connect added (Codex's goethe profile and provider, the launcher) and revokes the harness's connect key; a harness that is not installed has nothing of ours to undo.
+    if let (Harness::Codex, Ok(dir)) = (h, h.dir()) {
+        let path = dir.join("config.toml");
+        if let Ok(existing) = std::fs::read_to_string(&path) {
+            write_file(&path, connect::codex_remove(&existing)?.as_bytes())?;
         }
-        Harness::Claude => {}
     }
     let path = home.join(format!("bin/{}-goethe", h.name()));
     match std::fs::remove_file(&path) {
-        Ok(()) => println!("{}: removed {}", h.name(), path.display()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(format!("{}: {e}", path.display())),
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("{}: {e}", path.display())),
+        _ => {}
     }
-    if revoke_connect_keys(h, home, None)? > 0 {
-        println!("{}: revoked key {}", h.name(), h.key_name());
-    }
-    Ok(())
+    revoke_connect_keys(h, home, None).map(|_| ())
 }

@@ -110,6 +110,7 @@ const CONNECT_HELP: &str = "Puts goethe next to a harness's own vendor login, ne
 
 codex gets a 'goethe' provider and profile in ~/.codex/config.toml and a launcher, codex-goethe; claude gets a launcher, claude-goethe. Each launcher sends its session to goethe, trusting this node's TLS certificate for that session, and its /model lists this node's models. Plain codex and claude keep their own sign-in and vendor; goethe never sees it.
 
+It prints one line per harness, connected or failed (a harness whose own directory, ~/.claude or ~/.codex, is missing is not installed).
 Each harness gets its own key, connect-<harness>, scoped to the models loaded now and replaced on the next run; run it again after loading another model.
 goethe connect <harness> --remove undoes the file change and revokes that key.";
 

@@ -550,6 +550,8 @@ Adds goethe to a coding harness next to its own vendor login. Plain `codex` and 
 | `codex` | Adds `[model_providers.goethe]` (Responses API, key in `X-Goethe-Key`, `model_catalog_url` at the node's Codex catalog) and `[profiles.goethe]` to `~/.codex/config.toml`, keeping every other key and its formatting; one-time `config.toml.goethe.bak`; file mode 0600. Writes `GOETHE_HOME/bin/codex-goethe` (mode 0700), which runs `codex --profile goethe`; its `/model` lists the node's models |
 | `claude` | Writes `GOETHE_HOME/bin/claude-goethe` (mode 0700), which runs `claude` against the node for that session, with gateway model discovery on; `~/.claude` is untouched. Its `/model` lists the node's models, and its Opus, Sonnet and Haiku rows stay on the node |
 
+Each harness gets one line, `claude code: connected` or `codex: failed: <why>`. A harness counts as installed when its own directory exists (`CLAUDE_CONFIG_DIR` or `~/.claude`, `CODEX_HOME` or `~/.codex`); goethe never creates it, so a harness that is not installed fails and nothing is written for it. The launchers sit in `GOETHE_HOME/bin`, beside `goethe`.
+
 Goethe's gateway certificate is its own (`GOETHE_HOME/nginx/certs/server.crt`), not one a public authority signed, so each launcher trusts that one file for its session only (`CODEX_CA_CERTIFICATE`, `NODE_EXTRA_CA_CERTS`), on top of the usual roots; certificate checks stay on, and plain `codex` and `claude` are unchanged. Against another node (`--node-url`) nothing is added: its certificate must be one the machine already trusts.
 
 ```
