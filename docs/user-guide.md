@@ -236,7 +236,7 @@ Models that were loaded when Goethe stopped come back when it starts again, incl
 | `goethe models recommend` | Catalog models that fit your GPUs |
 | `goethe install …` | Download from Hugging Face (`org/name:Q8_0` picks one quantization: a GGUF file or a kernel pack variant), or register a local folder |
 | `goethe models scan` | Add folders you placed in the models directory |
-| `goethe models` | Installed and catalog models, and whether each fits |
+| `goethe models` | Featured, installed and catalog models, with what one copy takes per GPU |
 | `goethe load … --save` | Keep the context, concurrency and GPUs you give as the model's defaults (`--dry-run` to only store them) |
 | `goethe remove …` | Unload and delete (or unregister a folder) |
 
@@ -303,7 +303,7 @@ goethe install /data/models/my-finetune --name me/my-finetune
 **List and remove:**
 
 ```bash
-goethe models                                   # installed and catalog models, and whether each fits
+goethe models                                   # featured, installed and catalog models: GB per GPU and ctx, - when it does not fit
 goethe remove zai-org/GLM-5.3-Flash     # unload it and delete the files Goethe downloaded
 ```
 
@@ -350,7 +350,7 @@ goethe unload --all                                   # every model
 goethe unload zai-org/GLM-5.3-Flash --force   # stop now
 ```
 
-**Sharing a GPU with other software:** if a GPU is already used by other programs, Goethe lists them and asks before loading next to them. It never stops processes it did not start. Add `--yes` in scripts. To keep Goethe off a GPU, use `goethe gpu deny gpu0`; `goethe gpu allow gpu0` allows it again.
+**Sharing a GPU with other software:** if a GPU is already used by other programs, Goethe lists them and asks before loading next to them. It never stops processes it did not start. Add `--yes` in scripts. To keep Goethe off a GPU, use `goethe gpu deny gpu0`: no new model goes on it, while a model already there keeps serving, also after a restart; `goethe gpu allow gpu0` allows it again.
 
 ## Share the API
 
