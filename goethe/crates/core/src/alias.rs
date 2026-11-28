@@ -12,6 +12,14 @@ fn name_check(alias: &str) -> Result<(), String> {
     Ok(())
 }
 
+pub const CLAUDE_PREFIX: &str = "claude-goethe-";
+
+pub fn claude_name(model_id: &str) -> String {
+    // The automatic name a model gets for Claude Code, whose model discovery keeps only ids containing "claude": claude-goethe- and the id in lowercase, anything but letters, digits, dots and dashes turned into a dash.
+    let slug: String = model_id.to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '-' }).collect();
+    format!("{CLAUDE_PREFIX}{slug}")
+}
+
 pub fn is_pattern(alias: &str) -> bool {
     // A pattern alias ends in `*` and matches every name that starts with the text before it.
     alias.ends_with('*')
@@ -124,6 +132,12 @@ mod tests {
         for bad in ["", "two words", "tab\there", "esc\x1b[2J", " lead", &"x".repeat(65)] {
             assert!(name_check(bad).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn the_claude_name_is_the_lowercase_id_after_a_fixed_prefix() {
+        assert_eq!(claude_name("thinkingmachines/Inkling-2-Mini"), "claude-goethe-thinkingmachines-inkling-2-mini");
+        assert_eq!(claude_name("nvidia/Qwen3.8-27B-NVFP4"), "claude-goethe-nvidia-qwen3.8-27b-nvfp4");
     }
 
     #[test]

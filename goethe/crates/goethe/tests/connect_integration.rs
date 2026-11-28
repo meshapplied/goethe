@@ -51,6 +51,8 @@ fn codex_gets_a_goethe_profile_without_touching_the_users_default() {
     assert!(config.contains("[profiles.goethe]"), "{config}");
     assert!(config.contains("model = \"org/big\""), "{config}");
     assert!(user_home.path().join(".codex/config.toml.goethe.bak").exists());
+    let launcher = fs::read_to_string(home.path().join("bin/codex-goethe")).unwrap();
+    assert!(launcher.contains("exec codex --profile goethe") && !launcher.contains("CODEX_CA_CERTIFICATE"), "another node's certificate is not ours: {launcher}");
 }
 
 #[test]
@@ -104,6 +106,7 @@ fn remove_reverses_exactly_what_connect_added() {
     assert!(connect(home.path(), user_home.path(), &["codex", "--remove"]).status.success());
     let config = fs::read_to_string(user_home.path().join(".codex/config.toml")).unwrap();
     assert!(!config.contains("goethe"), "{config}");
+    assert!(!home.path().join("bin/codex-goethe").exists());
     assert!(config.contains("model = \"gpt-5\""), "{config}");
     assert!(connect(home.path(), user_home.path(), &["claude", "--remove"]).status.success());
     assert!(!home.path().join("bin/claude-goethe").exists());

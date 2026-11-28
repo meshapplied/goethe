@@ -108,9 +108,9 @@ const CONNECT_HELP: &str = "Puts goethe next to a harness's own vendor login, ne
 \t→ goethe connect claude
 \t→ goethe connect --all
 
-codex gets a 'goethe' provider and profile in ~/.codex/config.toml: codex --profile goethe sends that session to goethe. claude gets a launcher, claude-goethe, that does the same for its session. cursor prints what to add as a custom model. Plain codex and claude keep their own sign-in and vendor; goethe never sees it.
+codex gets a 'goethe' provider and profile in ~/.codex/config.toml and a launcher, codex-goethe; claude gets a launcher, claude-goethe. Each launcher sends its session to goethe, trusting this node's TLS certificate for that session, and its /model lists this node's models. Plain codex and claude keep their own sign-in and vendor; goethe never sees it.
 
-Each harness gets its own key, connect-<harness>, scoped to the chosen models and replaced on the next run.
+Each harness gets its own key, connect-<harness>, scoped to the models loaded now and replaced on the next run; run it again after loading another model.
 goethe connect <harness> --remove undoes the file change and revokes that key.";
 
 const SHARE_HELP: &str = "Examples:
@@ -354,7 +354,7 @@ enum Commands {
     },
     #[command(add = CmdMeta::destructive().says(&["log out", "sign out", "signout", "unlink", "disconnect"]), display_order = 20, about = "Unlink this node from the Goethe console and remove its local credentials.")]
     Logout,
-    #[command(add = CmdMeta::change().says(&["wire up", "hook up", "use with"]), display_order = 20, about = "Wire a coding harness (claude, codex, cursor) to this node, next to its own vendor login.", after_help = CONNECT_HELP)]
+    #[command(add = CmdMeta::change().says(&["wire up", "hook up", "use with"]), display_order = 20, about = "Wire a coding harness (claude, codex) to this node, next to its own vendor login.", after_help = CONNECT_HELP)]
     Connect {
         #[arg(value_enum, value_name = "HARNESS", required_unless_present = "all", conflicts_with = "all", help = "The harness to connect.")]
         harness: Option<connect_cmd::Harness>,
@@ -362,7 +362,7 @@ enum Commands {
         all: bool,
         #[arg(add = ArgMeta::of(spec::Value::Url), long = "node-url", value_name = "URL", requires_all = ["key", "model"], help = "Another node's API address, with --key and --model from that node (default: this node, or [connect] node_url in goethe.toml).")]
         node_url: Option<String>,
-        #[arg(add = ArgMeta::of(spec::Value::Key), long, value_name = "KEY", help = "A goethe_sk_... key to use (default: a new key per harness, scoped to the chosen models).")]
+        #[arg(add = ArgMeta::of(spec::Value::Key), long, value_name = "KEY", help = "A goethe_sk_... key to use (default: a new key per harness, scoped to the loaded models).")]
         key: Option<String>,
         #[arg(add = ArgMeta::of(spec::Value::Model), long, value_name = "MODEL", help = "Default model (default: [models] default in goethe.toml, else the largest loaded model).")]
         model: Option<String>,
@@ -922,7 +922,6 @@ const HELP_SECTIONS: &[(&str, &[(&str, &str)])] = &[
         ("goethe models", "installed and catalog models"),
         ("goethe models recommend", "catalog models that fit your GPUs"),
         ("goethe models scan FOLDER", "register a folder you put in GOETHE_HOME/models"),
-        ("goethe models alias set fast MODEL", "a short name clients can use (remove fast drops it)"),
         ("goethe logs MODEL -f", "follow a model's log (also goethed or gateway)"),
     ]),
     ("API and access", &[
@@ -945,7 +944,7 @@ const HELP_SECTIONS: &[(&str, &[(&str, &str)])] = &[
         ("goethe gpu deny gpu2", "keep new models off a GPU (allow gpu2 undoes it)"),
         ("goethe doctor", "check the machine and the setup, with a fix for each problem"),
         ("goethe doctor --hardware", "the hardware profile: GPUs and links, CPU, RAM, disk, OS"),
-        ("goethe config status", "effective port, expose, default and fast models and connect URL, and where each comes from"),
+        ("goethe config status", "effective port, default and fast models and connect URL, and where each comes from"),
         ("goethe config edit", "edit goethe.toml ($EDITOR), creating a commented template first"),
         ("goethe update", "signed update of Goethe, its engines and kernel packs"),
         ("goethe uninstall", "remove Goethe and the models it installed"),

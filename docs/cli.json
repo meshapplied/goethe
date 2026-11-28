@@ -731,9 +731,6 @@
                 "confirms": false,
                 "terminal": false
               },
-              "examples": [
-                "goethe models alias set fast MODEL"
-              ],
               "args": [
                 {
                   "id": "alias",
@@ -1989,7 +1986,7 @@
     },
     {
       "path": "goethe connect",
-      "about": "Wire a coding harness (claude, codex, cursor) to this node, next to its own vendor login.",
+      "about": "Wire a coding harness (claude, codex) to this node, next to its own vendor login.",
       "does": {
         "risk": "change",
         "needs": [],
@@ -2012,8 +2009,7 @@
           "multiple": false,
           "possible_values": [
             "claude",
-            "codex",
-            "cursor"
+            "codex"
           ],
           "help": "The harness to connect."
         },
@@ -2043,7 +2039,7 @@
           "value": "key",
           "required": false,
           "multiple": false,
-          "help": "A goethe_sk_... key to use (default: a new key per harness, scoped to the chosen models)."
+          "help": "A goethe_sk_... key to use (default: a new key per harness, scoped to the loaded models)."
         },
         {
           "id": "model",

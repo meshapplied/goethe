@@ -1,4 +1,4 @@
-// Pure logic for `goethe connect`: model selection, the Codex config merge, the Claude Code launcher and Cursor instructions.
+// Pure logic for `goethe connect`: model selection, the Codex config merge and the Claude Code and Codex launchers.
 
 use std::collections::BTreeSet;
 use toml_edit::{table, value, DocumentMut, Item};
@@ -7,6 +7,7 @@ use toml_edit::{table, value, DocumentMut, Item};
 pub struct ModelSize {
     pub id: String,
     pub bytes: u64,
+    pub ctx: u64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -43,13 +44,14 @@ pub fn pick_models(
 }
 
 pub fn codex_merge(existing: &str, node_url: &str, key: &str, model: &str) -> Result<String, String> {
-    // Adds [model_providers.goethe] (Responses API, goethe key in X-Goethe-Key) and [profiles.goethe] with its model; never touches any other table, including the user's default provider.
+    // Adds [model_providers.goethe] (Responses API, goethe key in X-Goethe-Key, the node's Codex catalog for the /model picker) and [profiles.goethe] with its model; never touches any other table, including the user's default provider.
     let mut doc = existing.parse::<DocumentMut>().map_err(|e| format!("~/.codex/config.toml: {e}"))?;
     let providers = doc.entry("model_providers").or_insert(table());
     let providers = providers.as_table_mut().ok_or("model_providers is not a table in ~/.codex/config.toml")?;
     let mut goethe_provider = toml_edit::Table::new();
     goethe_provider["name"] = value("goethe");
     goethe_provider["base_url"] = value(format!("{node_url}/v1"));
+    goethe_provider["model_catalog_url"] = value(format!("{node_url}/v1/codex/models"));
     goethe_provider["wire_api"] = value("responses");
     let mut headers = toml_edit::InlineTable::new();
     headers.insert("X-Goethe-Key", key.into());
@@ -81,23 +83,34 @@ pub fn shell_quote(v: &str) -> String {
     format!("'{}'", v.replace('\'', "'\\''"))
 }
 
-pub fn claude_launcher(node_url: &str, key: &str, model: &str, fast_model: &str) -> String {
-    // A session-scoped exec wrapper: the normal claude login and ~/.claude/settings.json are never touched.
-    format!(
-        "#!/bin/sh\n# goethe connect: launches claude against this goethe node for this session only\nexport ANTHROPIC_BASE_URL={}\nexport ANTHROPIC_AUTH_TOKEN={}\nexport ANTHROPIC_MODEL={}\nexport ANTHROPIC_DEFAULT_HAIKU_MODEL={}\nexport CLAUDE_CODE_SUBAGENT_MODEL={}\nexec claude \"$@\"\n",
-        shell_quote(node_url),
-        shell_quote(key),
-        shell_quote(model),
-        shell_quote(fast_model),
-        shell_quote(fast_model)
-    )
+pub fn codex_launcher(ca: Option<&str>) -> String {
+    // codex --profile goethe, trusting the node's own certificate for that session (Codex reads a custom CA only from its environment); plain codex keeps its roots.
+    let ca = ca.map(|c| format!("export CODEX_CA_CERTIFICATE={}\n", shell_quote(c))).unwrap_or_default();
+    format!("#!/bin/sh\n# goethe connect: launches codex against this goethe node for this session only\n{ca}exec codex --profile goethe \"$@\"\n")
 }
 
-pub fn cursor_instructions(node_url: &str, key: &str, model: &str, fast_model: &str) -> String {
-    // Cursor has no config file goethe should write to; print what to paste into its custom-model settings.
-    format!(
-        "Cursor has no local config goethe can safely edit. Add a custom OpenAI-compatible model in Cursor's settings:\n\n  base URL:    {node_url}/v1\n  API key:     {key}\n  model ids:   {model}, {fast_model}\n\nThe key above is shown once; store it somewhere safe."
-    )
+pub fn claude_launcher(node_url: &str, key: &str, model: &str, fast_model: &str, ctx: Option<u64>, ca: Option<&str>) -> String {
+    // A session-scoped exec wrapper: the normal claude login and ~/.claude/settings.json are never touched. Models go by their automatic claude-goethe- names, so the node's models show in /model (Claude Code's discovery keeps only "claude" ids) and its Opus, Sonnet and Haiku rows stay on this node.
+    let (model, fast) = (crate::alias::claude_name(model), crate::alias::claude_name(fast_model));
+    let mut env = vec![
+        ("ANTHROPIC_BASE_URL", node_url.to_string()),
+        ("ANTHROPIC_AUTH_TOKEN", key.to_string()),
+        ("ANTHROPIC_CUSTOM_HEADERS", "X-Goethe-Client: claude-code".to_string()),
+        ("CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY", "1".to_string()),
+        ("ANTHROPIC_MODEL", model.clone()),
+        ("ANTHROPIC_DEFAULT_OPUS_MODEL", model.clone()),
+        ("ANTHROPIC_DEFAULT_SONNET_MODEL", model),
+        ("ANTHROPIC_DEFAULT_HAIKU_MODEL", fast.clone()),
+        ("CLAUDE_CODE_SUBAGENT_MODEL", fast),
+    ];
+    if let Some(ctx) = ctx {
+        env.push(("CLAUDE_CODE_MAX_CONTEXT_TOKENS", ctx.to_string()));
+    }
+    if let Some(ca) = ca {
+        env.push(("NODE_EXTRA_CA_CERTS", ca.to_string()));
+    }
+    let exports: String = env.iter().map(|(k, v)| format!("export {k}={}\n", shell_quote(v))).collect();
+    format!("#!/bin/sh\n# goethe connect: launches claude against this goethe node for this session only\n{exports}exec claude \"$@\"\n")
 }
 
 #[cfg(test)]
@@ -105,7 +118,7 @@ mod tests {
     use super::*;
 
     fn models(pairs: &[(&str, u64)]) -> Vec<ModelSize> {
-        pairs.iter().map(|(id, b)| ModelSize { id: (*id).to_string(), bytes: *b }).collect()
+        pairs.iter().map(|(id, b)| ModelSize { id: (*id).to_string(), bytes: *b, ctx: 0 }).collect()
     }
 
     #[test]
@@ -166,6 +179,7 @@ mod tests {
         let merged = codex_merge("", "https://node", "goethe_sk_test", "org/model").unwrap();
         assert!(merged.contains("model = \"org/model\""), "{merged}");
         assert!(merged.contains("wire_api = \"responses\""), "{merged}");
+        assert!(merged.contains("model_catalog_url = \"https://node/v1/codex/models\""), "{merged}");
     }
 
     #[test]
@@ -187,22 +201,36 @@ mod tests {
     }
 
     #[test]
-    fn claude_launcher_never_touches_login_and_sets_session_env() {
-        let script = claude_launcher("https://node", "goethe_sk_x", "org/big", "org/small");
+    fn claude_launcher_never_touches_login_and_names_every_model_for_claude_code() {
+        let script = claude_launcher("https://node", "goethe_sk_x", "org/Big", "org/small", Some(262144), Some("/h/nginx/certs/server.crt"));
         assert!(script.starts_with("#!/bin/sh\n"));
         assert!(script.contains("ANTHROPIC_BASE_URL='https://node'"));
         assert!(script.contains("ANTHROPIC_AUTH_TOKEN='goethe_sk_x'"));
-        assert!(script.contains("ANTHROPIC_MODEL='org/big'"));
-        assert!(script.contains("ANTHROPIC_DEFAULT_HAIKU_MODEL='org/small'"));
-        assert!(script.contains("CLAUDE_CODE_SUBAGENT_MODEL='org/small'"));
+        assert!(script.contains("ANTHROPIC_CUSTOM_HEADERS='X-Goethe-Client: claude-code'"));
+        assert!(script.contains("CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY='1'"));
+        for var in ["ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL"] {
+            assert!(script.contains(&format!("{var}='claude-goethe-org-big'")), "{var}: {script}");
+        }
+        assert!(script.contains("ANTHROPIC_DEFAULT_HAIKU_MODEL='claude-goethe-org-small'"));
+        assert!(script.contains("CLAUDE_CODE_SUBAGENT_MODEL='claude-goethe-org-small'"));
+        assert!(script.contains("CLAUDE_CODE_MAX_CONTEXT_TOKENS='262144'"));
+        assert!(script.contains("NODE_EXTRA_CA_CERTS='/h/nginx/certs/server.crt'"));
         assert!(script.contains("exec claude"));
         assert!(!script.contains("settings.json"));
+        assert!(!claude_launcher("https://node", "k", "a/b", "a/b", None, None).contains("MAX_CONTEXT"));
+    }
+
+    #[test]
+    fn the_codex_launcher_trusts_the_nodes_certificate_for_its_session_only() {
+        let script = codex_launcher(Some("/h/nginx/certs/server.crt"));
+        assert!(script.contains("export CODEX_CA_CERTIFICATE='/h/nginx/certs/server.crt'\nexec codex --profile goethe \"$@\""), "{script}");
+        assert!(!codex_launcher(None).contains("CODEX_CA_CERTIFICATE"));
     }
 
     #[test]
     fn launchers_quote_remote_values_so_they_never_run_as_code() {
         let evil = "m$(touch /tmp/pwned)';rm -rf ~;'";
-        let script = claude_launcher("https://n", "goethe_sk_x", evil, evil);
+        let script = claude_launcher(evil, evil, "org/m", "org/m", None, Some(evil));
         assert!(script.contains(&shell_quote(evil)), "{script}");
         assert!(!script.contains("=m$("), "{script}");
         let out = std::process::Command::new("sh").arg("-c").arg(format!("x={}; printf %s \"$x\"", shell_quote(evil))).output().unwrap();

@@ -29,7 +29,7 @@ Exit codes:
 ## Contents
 
 - [Start and stop](#start-and-stop): `goethe`, `start`, `up`, `status`, `down`
-- [Models](#models): `install`, `models`, `models recommend`, `models scan`, `models alias`, `remove`
+- [Models](#models): `install`, `models`, `models recommend`, `models scan`, `models alias` (debugging), `remove`
 - [Running models](#running-models): `load`, `unload`, `run`, `ps`, `logs`
 - [API access](#api-access): `api`, `api keys`, `api expose`, `api allow`, `api domain`, `api share`
 - [Learning and traces](#learning-and-traces): `learn`, `trace`
@@ -144,7 +144,7 @@ Short model names for clients. Changing what an alias points to moves every clie
 
 `<alias>` may be a prefix ending in one `*`, such as `claude-haiku-*`: it matches every requested model name that starts with that prefix. An exact alias wins over a pattern, and the longest matching prefix wins among patterns.
 
-`GET /v1/models` lists every model a key may use alongside every alias, exact or pattern, that currently reaches one of them.
+`GET /v1/models` lists every model a key may use alongside the exact aliases that currently reach one of them; patterns resolve but are not listed. `goethe connect` names models for harnesses on its own, so aliases are for debugging and special cases, and `goethe models alias` is left out of `goethe help`.
 
 To change the settings a model loads with, use [`goethe load`](#goethe-load---) with `--save`.
 
@@ -543,13 +543,14 @@ Ends this node's login and deletes the local credentials. The console keeps the 
 
 ### `goethe connect`
 
-Adds goethe to a coding harness next to its own vendor login. Plain `codex` and `claude` keep their own sign-in and vendor; goethe never reads, writes or logs a third-party credential. Starting a session through goethe (`codex --profile goethe`, `claude-goethe`) sends that whole session to goethe.
+Adds goethe to a coding harness next to its own vendor login. Plain `codex` and `claude` keep their own sign-in and vendor; goethe never reads, writes or logs a third-party credential. Starting a session through goethe (`codex-goethe`, `claude-goethe`) sends that whole session to goethe.
 
 | Harness | What changes |
 |---|---|
-| `codex` | Adds `[model_providers.goethe]` (Responses API, key in `X-Goethe-Key`) and `[profiles.goethe]` to `~/.codex/config.toml`, keeping every other key and its formatting; one-time `config.toml.goethe.bak`; file mode 0600. Use `codex --profile goethe` |
-| `claude` | Writes `GOETHE_HOME/bin/claude-goethe` (mode 0700), which runs `claude` with `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_MODEL`, `ANTHROPIC_DEFAULT_HAIKU_MODEL` and `CLAUDE_CODE_SUBAGENT_MODEL` set for that session; `~/.claude` is untouched |
-| `cursor` | Prints the base URL, key and model ids to add as a custom OpenAI-compatible model; writes nothing |
+| `codex` | Adds `[model_providers.goethe]` (Responses API, key in `X-Goethe-Key`, `model_catalog_url` at the node's Codex catalog) and `[profiles.goethe]` to `~/.codex/config.toml`, keeping every other key and its formatting; one-time `config.toml.goethe.bak`; file mode 0600. Writes `GOETHE_HOME/bin/codex-goethe` (mode 0700), which runs `codex --profile goethe`; its `/model` lists the node's models |
+| `claude` | Writes `GOETHE_HOME/bin/claude-goethe` (mode 0700), which runs `claude` against the node for that session, with gateway model discovery on; `~/.claude` is untouched. Its `/model` lists the node's models, and its Opus, Sonnet and Haiku rows stay on the node |
+
+Goethe's gateway certificate is its own (`GOETHE_HOME/nginx/certs/server.crt`), not one a public authority signed, so each launcher trusts that one file for its session only (`CODEX_CA_CERTIFICATE`, `NODE_EXTRA_CA_CERTS`), on top of the usual roots; certificate checks stay on, and plain `codex` and `claude` are unchanged. Against another node (`--node-url`) nothing is added: its certificate must be one the machine already trusts.
 
 ```
 goethe connect codex
@@ -558,7 +559,9 @@ goethe connect claude --node-url https://gpu-box:8443 --key goethe_sk_... --mode
 goethe connect codex --remove
 ```
 
-Against this node, each harness gets its own key, `connect-<harness>`, scoped to the chosen models; the next run replaces it and `--remove` revokes it. Another node's models are not visible from here, so `--node-url` needs `--key` and `--model` from that node.
+Against this node, each harness gets its own key, `connect-<harness>`, scoped to the models loaded now; the next run replaces it (run it again after loading another model) and `--remove` revokes it.
+
+Claude Code's model discovery keeps only model ids that contain `claude`, so every chat model also answers to an automatic name, `claude-goethe-` and its id in lowercase (`thinkingmachines/Inkling-2-Mini` is `claude-goethe-thinkingmachines-inkling-2-mini`). `GET /v1/models` lists those names, with each model's short name for display, only for requests with the header `X-Goethe-Client: claude-code`, which `claude-goethe` sends. Codex reads its catalog from `GET /v1/codex/models`. Both list the chat models the key may use, not embedding or transcription models. Another node's models are not visible from here, so `--node-url` needs `--key` and `--model` from that node.
 
 | Option | Description |
 |---|---|
