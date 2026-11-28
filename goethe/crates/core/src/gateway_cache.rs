@@ -98,6 +98,15 @@ impl Snapshot {
         self.models.get(model_id).copied().unwrap_or(0)
     }
 
+    pub fn alias_pairs(&self) -> Vec<(&str, &str)> {
+        // Every alias, exact and pattern, with its target model id.
+        self.aliases
+            .iter()
+            .map(|(a, m)| (a.as_str(), m.as_str()))
+            .chain(self.pattern_aliases.iter().map(|(a, m)| (a.as_str(), m.as_str())))
+            .collect()
+    }
+
     pub fn serving_models(&self) -> Vec<&str> {
         // Models with at least one non-draining instance, sorted for stable listings.
         let mut ids: Vec<&str> = self
@@ -530,6 +539,23 @@ mod tests {
         assert_eq!(snap.resolve_model("claude-haiku-4.5"), "org/haiku");
         assert_eq!(snap.resolve_model("claude-opus-4.5"), "org/general");
         assert_eq!(snap.resolve_model("gpt-4"), "gpt-4");
+    }
+
+    #[test]
+    fn alias_pairs_includes_exact_and_pattern_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let other = db::open(dir.path()).unwrap();
+        insert_instance(&other, "inst-a", "org/haiku", 30005, "RUNNING", None);
+        other
+            .execute(
+                "INSERT INTO model_aliases (alias, model_id) VALUES ('fast', 'org/haiku'), ('claude-haiku-*', 'org/haiku')",
+                [],
+            )
+            .unwrap();
+        let snap = GatewayCache::open(dir.path()).exact();
+        let mut pairs = snap.alias_pairs();
+        pairs.sort_unstable();
+        assert_eq!(pairs, vec![("claude-haiku-*", "org/haiku"), ("fast", "org/haiku")]);
     }
 
     #[test]

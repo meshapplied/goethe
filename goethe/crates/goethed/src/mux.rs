@@ -333,6 +333,10 @@ fn model_object(snap: &Snapshot, id: &str) -> Value {
     json!({"id": id, "object": "model", "created": snap.created(id), "owned_by": "goethe"})
 }
 
+fn alias_object(snap: &Snapshot, alias: &str, target: &str) -> Value {
+    json!({"id": alias, "object": "model", "created": snap.created(target), "owned_by": "goethe"})
+}
+
 fn revoked() -> Response<MuxBody> {
     error(StatusCode::UNAUTHORIZED, "Invalid or missing Goethe API key", "auth_error", "invalid_api_key")
 }
@@ -341,13 +345,20 @@ fn scoped_models<'a>(snap: &'a Snapshot, key: &ResolvedKey) -> Vec<&'a str> {
     snap.serving_models().into_iter().filter(|id| security::model_allowed(&key.model_scope, id)).collect()
 }
 
+fn scoped_aliases<'a>(snap: &'a Snapshot, key: &ResolvedKey) -> Vec<(&'a str, &'a str)> {
+    // Aliases, exact or pattern, whose target is a model the key may use and that is currently serving.
+    let serving = scoped_models(snap, key);
+    snap.alias_pairs().into_iter().filter(|(_, target)| serving.contains(target)).collect()
+}
+
 fn list_models(m: &Mux, key: &ResolvedKey) -> Response<MuxBody> {
-    // Serving models in the key's scope; the exact snapshot also refuses a key revoked a moment ago.
+    // Serving models in the key's scope plus the aliases that reach them; the exact snapshot also refuses a key revoked a moment ago.
     let snap = m.cache.exact();
     if !snap.has_key(key) {
         return revoked();
     }
-    let data: Vec<Value> = scoped_models(&snap, key).into_iter().map(|id| model_object(&snap, id)).collect();
+    let mut data: Vec<Value> = scoped_models(&snap, key).into_iter().map(|id| model_object(&snap, id)).collect();
+    data.extend(scoped_aliases(&snap, key).into_iter().map(|(alias, target)| alias_object(&snap, alias, target)));
     metrics::record_request("", 200, 0.0, 0, 0);
     m.cache.record_usage(&key.key_id, 0, 0);
     json_response(StatusCode::OK, json!({"object": "list", "data": data}))
