@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# An unsigned x86_64 release-shaped tree from this checkout for the container image (portable goethe and goethed, goethe's nginx, pinned uv, the Ask model); for CI and local image tests, never for publishing.
+# An unsigned x86_64 release-shaped tree from this checkout for the container image (portable goethe and goethed, goethe's nginx, pinned uv, the Ask model; a built nginx in dist/ is reused); for CI and local image tests, never for publishing.
 
 set -euo pipefail
 
@@ -12,7 +12,7 @@ TMP="$(mktemp -d)"
 trap 'rm -rf "${TMP}"' EXIT
 
 bash "${ROOT}/packaging/build_bin.sh"
-bash "${ROOT}/packaging/build_nginx_linux.sh"
+[[ -x "${ROOT}/dist/cdn/bin/linux-x86_64/nginx" ]] || bash "${ROOT}/packaging/build_nginx_linux.sh"
 mkdir -p "${BIN}" "${OUT}/ask"
 cp "${ROOT}/target-portable/x86_64-unknown-linux-gnu/release/goethe" "${ROOT}/target-portable/x86_64-unknown-linux-gnu/release/goethed" "${BIN}/"
 cp "${ROOT}/dist/cdn/bin/linux-x86_64/nginx" "${BIN}/"
