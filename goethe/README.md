@@ -55,7 +55,7 @@ Any public Hugging Face repo can be installed. Gated and private repos need `--h
     goethe install org/model --hf-token   # gated or private repo: asks for your token
     goethe install ./my-model-dir # local directory, registered in place (--copy to copy)
     goethe install org/model -- --reasoning-parser qwen3
-    goethe models                         # installed and available: loaded instances, or fits: N.N GB per GPU / does not fit
+    goethe models                         # featured, installed and available: loaded instances, or N GB / GPU and ctx, - when it does not fit
     goethe remove org/model       # deletes what Goethe downloaded, copied or scanned
 
 Downloads resume per file, every weight is checked against its Hugging Face sha256 (a changed file is hashed again on re-install), and free disk is checked first. Engine flags are inferred from `config.json` (Qwen3-family models get `--reasoning-parser qwen3`, and the chat template picks `--tool-call-parser qwen3_coder` or `qwen25`; registry and your own flags win) and can be set after `--` on `install` and `load --save`, or `goethe load <id> -- <args>` for one run. Flags Goethe sets itself (`--host`, `--port`, `--tp-size`, `--context-length`, `--max-running-requests`, `--mem-fraction-static`, `--max-mamba-cache-size`, `--api-key`, `--served-model-name`) are refused there; use `--gpu`, `--tp`, `--ctx` and `--max-conc` instead. Repos that ship their own Python code need `goethe install --trust-remote-code`.
