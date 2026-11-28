@@ -215,6 +215,17 @@ pub fn key_create(
 
 pub fn create_key(home: &Path, name: &str, rpm: Option<i64>, expires: Option<&str>, models: Option<&str>, admin: bool) -> Result<(String, String), String> {
     // Create a key with an independent random id; only its SHA-256 and first characters are stored, so the secret is shown once, by the caller.
+    let token = new_token();
+    let key_id = insert_key(home, name, (&token_hash(&token), &token[..14]), rpm, expires, models, admin)?;
+    Ok((key_id, token))
+}
+
+pub fn create_key_from_hash(home: &Path, name: &str, key_hash: &str, prefix: &str, expires: Option<&str>, models: Option<&str>) -> Result<String, String> {
+    // A key whose secret only the caller ever saw: the node stores the browser-computed hash and prefix, never a raw secret, and never marks it admin.
+    insert_key(home, name, (key_hash, prefix), None, expires, models, false)
+}
+
+fn insert_key(home: &Path, name: &str, (key_hash, prefix): (&str, &str), rpm: Option<i64>, expires: Option<&str>, models: Option<&str>, admin: bool) -> Result<String, String> {
     let rpm_limit = rpm.unwrap_or(120);
     if rpm_limit < 0 {
         return Err(format!("rpm must be 0 (unlimited) or positive, got {rpm_limit}"));
@@ -223,29 +234,11 @@ pub fn create_key(home: &Path, name: &str, rpm: Option<i64>, expires: Option<&st
     let model_scope = models.map(model_scope_list).transpose()?;
     let expires_at = expires.map(parse_expires).transpose()?;
     let con = db::open(home).map_err(|e| e.to_string())?;
-    let token = new_token();
     let key_id = random_hex(6);
     con.execute(
         "INSERT INTO api_keys (key_id, name, token_hash, raw_prefix, rpm_limit, expires_at, model_scope, is_admin)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-        rusqlite::params![key_id, name, token_hash(&token), &token[..14], rpm_limit, expires_at, model_scope, i64::from(admin)],
-    )
-    .map_err(|e| e.to_string())?;
-    write_api_keys_best_effort(home, &con);
-    Ok((key_id, token))
-}
-
-pub fn create_key_from_hash(home: &Path, name: &str, key_hash: &str, prefix: &str, expires: Option<&str>, models: Option<&str>) -> Result<String, String> {
-    // A key whose secret only the caller ever saw: the node stores the browser-computed hash and prefix, never a raw secret, and never marks it admin.
-    key_name_check(name)?;
-    let model_scope = models.map(model_scope_list).transpose()?;
-    let expires_at = expires.map(parse_expires).transpose()?;
-    let con = db::open(home).map_err(|e| e.to_string())?;
-    let key_id = random_hex(6);
-    con.execute(
-        "INSERT INTO api_keys (key_id, name, token_hash, raw_prefix, rpm_limit, expires_at, model_scope, is_admin)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0)",
-        rusqlite::params![key_id, name, key_hash, prefix, 120, expires_at, model_scope],
+        rusqlite::params![key_id, name, key_hash, prefix, rpm_limit, expires_at, model_scope, i64::from(admin)],
     )
     .map_err(|e| e.to_string())?;
     write_api_keys_best_effort(home, &con);
@@ -347,18 +340,8 @@ pub fn key_rotate(key_id: &str) -> Result<String, String> {
 
 pub fn rotate_secret(home: &Path, key_id: &str) -> Result<String, String> {
     // A new secret for an existing key (same id, name, scope and limits); the old one stops working on the gateway's next request.
-    let con = db::open(home).map_err(|e| e.to_string())?;
     let token = new_token();
-    let n = con
-        .execute(
-            "UPDATE api_keys SET token_hash = ?1, raw_prefix = ?2, token = NULL WHERE key_id = ?3",
-            rusqlite::params![token_hash(&token), &token[..14], key_id],
-        )
-        .map_err(|e| e.to_string())?;
-    if n == 0 {
-        return Err(format!("key {key_id} not found"));
-    }
-    write_api_keys_best_effort(home, &con);
+    rotate_from_hash(home, key_id, &token_hash(&token), &token[..14])?;
     Ok(token)
 }
 

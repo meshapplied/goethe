@@ -32,9 +32,9 @@ def main() -> None:
         lst_pattern = subprocess.check_output([str(goethe), "models", "alias"], env=env, text=True)
         if [pattern_name, model_id, "pattern"] not in [ln.split() for ln in lst_pattern.splitlines()]:
             raise RuntimeError(f"pattern alias list missing row: {lst_pattern!r}")
-        rr_ambiguous = run([str(goethe), "models", "alias", "set", "fast-*-beta", model_id], env=env)
-        if rr_ambiguous.returncode == 0:
-            raise RuntimeError("an ambiguous pattern prefix should be refused")
+        rr_bad = run([str(goethe), "models", "alias", "set", "fast-*-beta", model_id], env=env)
+        if rr_bad.returncode == 0:
+            raise RuntimeError("a pattern with a * before its end should be refused")
         run_goethe([str(goethe), "models", "alias", "remove", pattern_name], env=env)
         rr_bad = run([str(goethe), "models", "alias", "set", alias_name, "missing-model"], env=env)
         if rr_bad.returncode == 0:

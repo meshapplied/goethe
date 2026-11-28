@@ -111,11 +111,8 @@ fn str_field(table: &toml::Table, text: &str, section: &str, key: &str, env: &st
 }
 
 fn port_field(table: &toml::Table, text: &str) -> Result<Field<u16>, String> {
-    if let Ok(v) = std::env::var("GOETHE_PUBLIC_PORT") {
-        if !v.is_empty() {
-            let p: u16 = v.parse().map_err(|_| format!("GOETHE_PUBLIC_PORT={v:?} is not a valid port"))?;
-            return Ok(Field { value: Some(p), source: Source::Env });
-        }
+    if let Some(p) = crate::ports::env_port("GOETHE_PUBLIC_PORT")? {
+        return Ok(Field { value: Some(p), source: Source::Env });
     }
     let Some(sec) = table.get("api").and_then(|v| v.as_table()) else {
         return Ok(Field::absent());
@@ -177,7 +174,6 @@ pub fn ensure_template(home: &Path) -> Result<PathBuf, String> {
     }
     Ok(p)
 }
-
 
 #[cfg(test)]
 mod tests {

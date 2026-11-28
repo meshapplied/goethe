@@ -2033,7 +2033,7 @@
           "value": "url",
           "required": false,
           "multiple": false,
-          "help": "This node's API address (default: what goethe api shows)."
+          "help": "Another node's API address, with --key and --model from that node (default: this node, or [connect] node_url in goethe.toml)."
         },
         {
           "id": "key",
@@ -2043,7 +2043,7 @@
           "value": "key",
           "required": false,
           "multiple": false,
-          "help": "A goethe_sk_... key scoped to models (default: create one)."
+          "help": "A goethe_sk_... key to use (default: a new key per harness, scoped to the chosen models)."
         },
         {
           "id": "model",
@@ -2053,7 +2053,7 @@
           "value": "model",
           "required": false,
           "multiple": false,
-          "help": "Default model (default: connect.model in goethe.toml, else the largest loaded model)."
+          "help": "Default model (default: [models] default in goethe.toml, else the largest loaded model)."
         },
         {
           "id": "fast_model",
@@ -2063,7 +2063,17 @@
           "value": "model",
           "required": false,
           "multiple": false,
-          "help": "Fast model (default: connect.fast_model in goethe.toml, else the smallest loaded model)."
+          "help": "Fast model (default: [models] fast in goethe.toml, else the smallest loaded model)."
+        },
+        {
+          "id": "expires",
+          "kind": "flag",
+          "long": "expires",
+          "value_name": "WHEN",
+          "value": "when",
+          "required": false,
+          "multiple": false,
+          "help": "Expiry of the new key, days from now like 90d or a date like 2026-12-31 (default: never)."
         },
         {
           "id": "remove",
@@ -2249,7 +2259,7 @@
     },
     {
       "path": "goethe config",
-      "about": "The goethe.toml settings file: effective port, expose mode, default and fast models and connect URL, with their source; print its path, or edit it.",
+      "about": "The goethe.toml settings file: effective API port, default and fast models and connect node URL, with their source; print its path, or edit it.",
       "does": {
         "risk": "read",
         "needs": [],
@@ -2281,7 +2291,7 @@
         },
         {
           "path": "goethe config status",
-          "about": "Effective port, expose mode, default and fast models and connect URL, each from env, the file or Goethe's default.",
+          "about": "Effective API port, default and fast models and connect node URL, each from env, the file or Goethe's default.",
           "does": {
             "risk": "read",
             "needs": [],

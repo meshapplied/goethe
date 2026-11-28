@@ -13,76 +13,35 @@ fn name_check(alias: &str) -> Result<(), String> {
 }
 
 pub fn is_pattern(alias: &str) -> bool {
-    // A glob alias carries a literal prefix and at least one `*`; patterns are matched, not looked up exactly.
-    alias.contains('*')
-}
-
-pub(crate) fn literal_prefix(pattern: &str) -> &str {
-    // The text before the first `*`, used to rank patterns by specificity.
-    pattern.split('*').next().unwrap_or("")
-}
-
-pub(crate) fn glob_match(pattern: &str, text: &str) -> bool {
-    // Classic two-pointer wildcard match: `*` stands for any run of characters, including none.
-    let p: Vec<char> = pattern.chars().collect();
-    let t: Vec<char> = text.chars().collect();
-    let (mut pi, mut ti, mut star, mut resume) = (0usize, 0usize, None::<usize>, 0usize);
-    while ti < t.len() {
-        if pi < p.len() && p[pi] == t[ti] {
-            pi += 1;
-            ti += 1;
-        } else if pi < p.len() && p[pi] == '*' {
-            star = Some(pi);
-            resume = ti;
-            pi += 1;
-        } else if let Some(s) = star {
-            pi = s + 1;
-            resume += 1;
-            ti = resume;
-        } else {
-            return false;
-        }
-    }
-    while pi < p.len() && p[pi] == '*' {
-        pi += 1;
-    }
-    pi == p.len()
+    // A pattern alias ends in `*` and matches every name that starts with the text before it.
+    alias.ends_with('*')
 }
 
 fn pattern_shape_ok(pattern: &str) -> Result<(), String> {
-    // A pattern needs at least one literal character so it cannot swallow every name.
-    if literal_prefix(pattern).is_empty() {
-        return Err(format!("{pattern:?} has no literal prefix before the first *; add one, such as claude-*"));
+    // One trailing `*` after a literal prefix, so matching is a prefix test and the longest prefix always wins.
+    let prefix = &pattern[..pattern.len() - 1];
+    if prefix.is_empty() || prefix.contains('*') {
+        return Err(format!("{pattern:?} is not a pattern: use a prefix followed by one trailing *, such as claude-haiku-*"));
     }
     Ok(())
 }
 
-fn check_pattern_ambiguity(con: &Connection, alias: &str) -> Result<(), String> {
-    // Two patterns with the same literal prefix can both claim the same name with no clear winner.
-    let prefix = literal_prefix(alias);
-    let mut stmt = con.prepare("SELECT alias FROM model_aliases WHERE alias LIKE '%*%'").map_err(|e| e.to_string())?;
-    let others: Vec<String> = stmt
-        .query_map([], |r| r.get::<_, String>(0))
-        .map_err(|e| e.to_string())?
-        .filter_map(|r| r.ok())
-        .filter(|a| a != alias)
-        .collect();
-    for other in others {
-        if literal_prefix(&other) == prefix {
-            return Err(format!("{alias} and {other} share the prefix {prefix:?}; a name could match both with no clear winner"));
-        }
-    }
-    Ok(())
+pub fn best_pattern<'a>(patterns: impl IntoIterator<Item = (&'a str, &'a str)>, name: &str) -> Option<&'a str> {
+    // The target of the matching pattern with the longest prefix; two patterns never share a prefix, since the alias is the key.
+    patterns
+        .into_iter()
+        .filter(|(p, _)| is_pattern(p) && name.starts_with(&p[..p.len() - 1]))
+        .max_by_key(|(p, _)| p.len())
+        .map(|(_, target)| target)
 }
 
 pub fn set(alias: &str, model_id: &str) -> Result<(), String> {
-    // Refuse a malformed alias, an ambiguous pattern, or one that would shadow an installed model id, then store it.
+    // Refuse a malformed alias or pattern, or one that would shadow an installed model id, then store it.
     name_check(alias)?;
     let home = goethe_home();
     let con = db::open(&home).map_err(|e| e.to_string())?;
-    if is_pattern(alias) {
+    if alias.contains('*') {
         pattern_shape_ok(alias)?;
-        check_pattern_ambiguity(&con, alias)?;
     } else {
         let shadows: i64 = con
             .query_row("SELECT COUNT(*) FROM installed_models WHERE model_id = ?1", [alias], |r| r.get(0))
@@ -146,17 +105,13 @@ pub fn resolve(con: &Connection, name: &str) -> Option<String> {
 }
 
 fn resolve_pattern(con: &Connection, name: &str) -> Option<String> {
-    // The matching pattern with the longest literal prefix; ties cannot happen because `set` rejects them.
-    let mut stmt = con.prepare("SELECT alias, model_id FROM model_aliases WHERE alias LIKE '%*%'").ok()?;
+    let mut stmt = con.prepare("SELECT alias, model_id FROM model_aliases WHERE alias LIKE '%*'").ok()?;
     let rows: Vec<(String, String)> = stmt
         .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
         .ok()?
         .filter_map(|r| r.ok())
         .collect();
-    rows.into_iter()
-        .filter(|(pattern, _)| glob_match(pattern, name))
-        .max_by_key(|(pattern, _)| literal_prefix(pattern).len())
-        .map(|(_, model_id)| model_id)
+    best_pattern(rows.iter().map(|(p, m)| (p.as_str(), m.as_str())), name).map(str::to_string)
 }
 
 #[cfg(test)]
@@ -172,27 +127,11 @@ mod tests {
     }
 
     #[test]
-    fn glob_match_handles_prefix_suffix_and_middle_stars() {
-        assert!(glob_match("claude-haiku-*", "claude-haiku-4.5"));
-        assert!(!glob_match("claude-haiku-*", "claude-opus-4.5"));
-        assert!(glob_match("org/*-small", "org/fast-small"));
-        assert!(!glob_match("org/*-small", "org/fast-large"));
-        assert!(glob_match("*", "anything"));
-        assert!(glob_match("a*b*c", "aXbYc"));
-        assert!(!glob_match("a*b*c", "aXbYd"));
-    }
-
-    #[test]
-    fn literal_prefix_stops_at_first_star() {
-        assert_eq!(literal_prefix("claude-haiku-*"), "claude-haiku-");
-        assert_eq!(literal_prefix("org/*-small"), "org/");
-        assert_eq!(literal_prefix("*"), "");
-    }
-
-    #[test]
-    fn pattern_shape_requires_a_literal_prefix() {
-        assert!(pattern_shape_ok("claude-*").is_ok());
+    fn a_pattern_is_a_prefix_and_one_trailing_star() {
+        assert!(pattern_shape_ok("claude-haiku-*").is_ok());
         assert!(pattern_shape_ok("*").is_err());
+        assert!(pattern_shape_ok("claude-*-beta*").is_err());
+        assert!(!is_pattern("claude-*-beta"));
     }
 
     #[test]
@@ -219,17 +158,5 @@ mod tests {
         )
         .unwrap();
         assert_eq!(resolve(&con, "claude-haiku-4.5"), Some("org/pinned".to_string()));
-    }
-
-    #[test]
-    fn ambiguous_pattern_prefixes_are_rejected_at_check_time() {
-        let con = Connection::open_in_memory().unwrap();
-        con.execute_batch(
-            "CREATE TABLE model_aliases (alias TEXT PRIMARY KEY, model_id TEXT NOT NULL);
-             INSERT INTO model_aliases (alias, model_id) VALUES ('claude-haiku-*', 'org/haiku');",
-        )
-        .unwrap();
-        assert!(check_pattern_ambiguity(&con, "claude-haiku-*-beta").is_err());
-        assert!(check_pattern_ambiguity(&con, "claude-opus-*").is_ok());
     }
 }

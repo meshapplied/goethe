@@ -510,12 +510,11 @@ The format is detected from the model files. `.bin` (PyTorch pickle) weights are
 
 ### goethe.toml
 
-The handful of settings people actually edit by hand live in `GOETHE_HOME/goethe.toml`: the API port, who may reach it (`local`, `vpn`, `public`), the default and fast models (used by `goethe run` and `goethe connect`), and the node URL for `goethe connect`. Everything in it is optional, and a missing key keeps Goethe's existing default. For every key, an environment variable wins over the file, which wins over Goethe's built-in default.
+Settings people edit by hand live in `GOETHE_HOME/goethe.toml`: the API port, the default and fast models `goethe connect` picks, and the node URL `goethe connect` points harnesses at. Every key is optional; a missing one keeps the built-in default. An environment variable wins over the file, which wins over the default: `GOETHE_PUBLIC_PORT`, `GOETHE_DEFAULT_MODEL`, `GOETHE_FAST_MODEL`, `GOETHE_CONNECT_NODE_URL`. An unknown key or a bad value is reported and ignored; Goethe starts with the defaults. `goethed` and `goethe` read the file at startup, so a change needs `goethe down && goethe up`. Network exposure is not a file setting: use `goethe api expose`.
 
 ```toml
 [api]
 port = 8443
-expose = "local"
 
 [models]
 default = "org/model-name"
@@ -531,7 +530,6 @@ node_url = "https://node.example.com"
 | `goethe config status` | The effective values and whether each comes from an environment variable, the file, or Goethe's default |
 | `goethe config edit` | Open it in `$EDITOR`, writing a commented template first if it does not exist |
 
-`goethed` and `goethe` read `goethe.toml` at startup; there is no hot reload, so `goethe down && goethe up` (or a reboot) picks up a change. Network exposure is not a file setting: use `goethe api expose`, which keeps its allowlist and confirmation rules.
 
 ### Environment variables
 

@@ -7,7 +7,6 @@ mod container;
 mod spec;
 use clap::{CommandFactory, Parser, Subcommand};
 use spec::{ArgMeta, CmdMeta, Fact::{Daemon, Gpu, Installed, Key, Loaded}};
-use goethe_core::connect::Harness;
 use goethe_core::alias;
 use goethe_core::config::{self, ConfigOpts};
 use goethe_core::db;
@@ -109,9 +108,10 @@ const CONNECT_HELP: &str = "Puts goethe next to a harness's own vendor login, ne
 \t→ goethe connect claude
 \t→ goethe connect --all
 
-codex gets a 'goethe' provider and profile in ~/.codex/config.toml (use with --profile goethe); claude gets a launcher (claude-goethe) that sets the goethe node and key for that session only; cursor prints what to paste into its custom model settings. Nothing changes the harness's own sign-in.
+codex gets a 'goethe' provider and profile in ~/.codex/config.toml: codex --profile goethe sends that session to goethe. claude gets a launcher, claude-goethe, that does the same for its session. cursor prints what to add as a custom model. Plain codex and claude keep their own sign-in and vendor; goethe never sees it.
 
-goethe connect <harness> --remove undoes exactly what was added.";
+Each harness gets its own key, connect-<harness>, scoped to the chosen models and replaced on the next run.
+goethe connect <harness> --remove undoes the file change and revokes that key.";
 
 const SHARE_HELP: &str = "Examples:
 
@@ -356,18 +356,20 @@ enum Commands {
     Logout,
     #[command(add = CmdMeta::change().says(&["wire up", "hook up", "use with"]), display_order = 20, about = "Wire a coding harness (claude, codex, cursor) to this node, next to its own vendor login.", after_help = CONNECT_HELP)]
     Connect {
-        #[arg(value_parser = ["claude", "codex", "cursor"], value_name = "HARNESS", required_unless_present = "all", help = "The harness to connect.")]
-        harness: Option<String>,
+        #[arg(value_enum, value_name = "HARNESS", required_unless_present = "all", conflicts_with = "all", help = "The harness to connect.")]
+        harness: Option<connect_cmd::Harness>,
         #[arg(long, help = "Connect every supported harness.")]
         all: bool,
-        #[arg(add = ArgMeta::of(spec::Value::Url), long = "node-url", value_name = "URL", help = "This node's API address (default: what goethe api shows).")]
+        #[arg(add = ArgMeta::of(spec::Value::Url), long = "node-url", value_name = "URL", requires_all = ["key", "model"], help = "Another node's API address, with --key and --model from that node (default: this node, or [connect] node_url in goethe.toml).")]
         node_url: Option<String>,
-        #[arg(add = ArgMeta::of(spec::Value::Key), long, value_name = "KEY", help = "A goethe_sk_... key scoped to models (default: create one).")]
+        #[arg(add = ArgMeta::of(spec::Value::Key), long, value_name = "KEY", help = "A goethe_sk_... key to use (default: a new key per harness, scoped to the chosen models).")]
         key: Option<String>,
-        #[arg(add = ArgMeta::of(spec::Value::Model), long, value_name = "MODEL", help = "Default model (default: connect.model in goethe.toml, else the largest loaded model).")]
+        #[arg(add = ArgMeta::of(spec::Value::Model), long, value_name = "MODEL", help = "Default model (default: [models] default in goethe.toml, else the largest loaded model).")]
         model: Option<String>,
-        #[arg(add = ArgMeta::of(spec::Value::Model), long = "fast-model", value_name = "MODEL", help = "Fast model (default: connect.fast_model in goethe.toml, else the smallest loaded model).")]
+        #[arg(add = ArgMeta::of(spec::Value::Model), long = "fast-model", value_name = "MODEL", help = "Fast model (default: [models] fast in goethe.toml, else the smallest loaded model).")]
         fast_model: Option<String>,
+        #[arg(add = ArgMeta::of(spec::Value::When), long, value_name = "WHEN", help = "Expiry of the new key, days from now like 90d or a date like 2026-12-31 (default: never).")]
+        expires: Option<String>,
         #[arg(long, help = "Undo what goethe connect added for this harness.")]
         remove: bool,
         #[arg(long = "dry-run", help = "Show what would change without writing anything.")]
@@ -396,7 +398,7 @@ enum Commands {
         #[arg(long, help = "Exit 0 when goethed runs (the image's health check).")]
         check: bool,
     },
-    #[command(add = CmdMeta::read(), display_order = 20, about = "The goethe.toml settings file: effective port, expose mode, default and fast models and connect URL, with their source; print its path, or edit it.", args_conflicts_with_subcommands = true)]
+    #[command(add = CmdMeta::read(), display_order = 20, about = "The goethe.toml settings file: effective API port, default and fast models and connect node URL, with their source; print its path, or edit it.", args_conflicts_with_subcommands = true)]
     Config {
         #[command(subcommand)]
         cmd: Option<ConfigCommands>,
@@ -430,7 +432,7 @@ enum ApiCommands {
 enum ConfigCommands {
     #[command(add = CmdMeta::read(), about = "Print the path to goethe.toml (it need not exist yet).")]
     Path,
-    #[command(add = CmdMeta::read(), about = "Effective port, expose mode, default and fast models and connect URL, each from env, the file or Goethe's default.")]
+    #[command(add = CmdMeta::read(), about = "Effective API port, default and fast models and connect node URL, each from env, the file or Goethe's default.")]
     Status,
     #[command(add = CmdMeta::change(), about = "Open goethe.toml in $EDITOR, creating a commented template first if it does not exist yet.")]
     Edit,
@@ -1295,14 +1297,10 @@ fn main() {
                 (r, _) => r,
             }
         }
-        Commands::Connect { harness, all, node_url, key, model, fast_model, remove, dry_run } => (|| {
-            let targets = if all {
-                Harness::all().to_vec()
-            } else {
-                vec![Harness::parse(harness.as_deref().ok_or("pass a harness or --all")?)?]
-            };
-            connect_cmd::run(connect_cmd::ConnectOpts { targets, node_url, key, model, fast_model, remove, dry_run })
-        })(),
+        Commands::Connect { harness, all, node_url, key, model, fast_model, expires, remove, dry_run } => {
+            let targets = if all { connect_cmd::Harness::ALL.to_vec() } else { harness.into_iter().collect() };
+            connect_cmd::run(connect_cmd::ConnectOpts { targets, node_url, key, model, fast_model, expires, remove, dry_run })
+        }
         Commands::Logout => goethe_core::client::login::logout(),
         Commands::Remote { cmd } => do_remote(cmd),
         Commands::Setup { pkg_url, from, keep_file_url, platform_url, no_link } => goethe_core::setup::run(goethe_core::setup::Opts {

@@ -1,14 +1,34 @@
-// goethe connect: wires each coding harness (Codex, Claude Code, Cursor) to this node, next to its own vendor auth.
+// goethe connect: wires Codex, Claude Code or Cursor to a goethe node, next to the harness's own vendor login.
 
-use goethe_core::connect::{self, ConnectDefaults, Harness, ModelSize};
-use goethe_core::settings::Settings;
-use std::os::unix::fs::OpenOptionsExt;
+use goethe_core::connect::{self, ConnectDefaults, ModelSize};
 use goethe_core::paths::{goethe_home, write_private};
+use goethe_core::settings::Settings;
 use goethe_core::{nginx, security};
-use serde_json::Value;
-use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum Harness {
+    Claude,
+    Codex,
+    Cursor,
+}
+
+impl Harness {
+    pub const ALL: [Harness; 3] = [Harness::Claude, Harness::Codex, Harness::Cursor];
+
+    fn name(self) -> &'static str {
+        match self {
+            Harness::Claude => "claude",
+            Harness::Codex => "codex",
+            Harness::Cursor => "cursor",
+        }
+    }
+
+    fn key_name(self) -> String {
+        format!("connect-{}", self.name())
+    }
+}
 
 pub struct ConnectOpts {
     pub targets: Vec<Harness>,
@@ -16,203 +36,177 @@ pub struct ConnectOpts {
     pub key: Option<String>,
     pub model: Option<String>,
     pub fast_model: Option<String>,
+    pub expires: Option<String>,
     pub remove: bool,
     pub dry_run: bool,
 }
 
+struct Target {
+    node_url: String,
+    key: String,
+    model: String,
+    fast: String,
+}
+
 pub fn run(opts: ConnectOpts) -> Result<(), String> {
-    // One pass per harness; a dry run reports what would change without touching any file.
+    // A remote node needs --key and --model, since only that node knows its models; this node gets a fresh key per harness, scoped to the chosen models.
     let home = goethe_home();
-    let node_url = opts
-        .node_url
-        .clone()
-        .or_else(|| Settings::load(&home).ok().and_then(|s| s.connect_node_url.value))
-        .unwrap_or_else(|| format!("https://{}", nginx::gateway_connect_addr(&home)));
     if opts.remove {
-        for harness in &opts.targets {
-            remove_harness(*harness, &home)?;
+        for h in &opts.targets {
+            remove_harness(*h, &home)?;
         }
         return Ok(());
     }
-    let key = key_for(&opts)?;
-    for harness in &opts.targets {
-        apply_harness(*harness, &home, &node_url, &key, &opts)?;
+    let remote = opts.node_url.clone().or_else(|| Settings::load(&home).ok().and_then(|s| s.connect_node_url.value));
+    for h in &opts.targets {
+        let target = match &remote {
+            Some(url) => remote_target(url, &opts)?,
+            None => local_target(*h, &home, &opts)?,
+        };
+        apply_harness(*h, &home, &target, opts.dry_run)?;
     }
     Ok(())
 }
 
-fn key_for(opts: &ConnectOpts) -> Result<String, String> {
-    // A goethe_sk_... key: --key, else one new key named "connect" for this run, shared by every harness it connects.
-    if let Some(k) = &opts.key {
-        return Ok(k.clone());
-    }
-    if opts.dry_run {
-        return Ok("goethe_sk_<created on run>".to_string());
-    }
-    security::key_create("connect", true, None, None, None, false)
+fn remote_target(node_url: &str, opts: &ConnectOpts) -> Result<Target, String> {
+    let key = opts.key.clone().ok_or("a remote node needs --key <goethe_sk_...> made on that node")?;
+    let model = opts.model.clone().ok_or("a remote node needs --model <id>; this machine cannot see its models")?;
+    let fast = opts.fast_model.clone().unwrap_or_else(|| model.clone());
+    Ok(Target { node_url: node_url.trim_end_matches('/').to_string(), key, model, fast })
 }
 
-fn models_for_key(node_url: &str, key: &str) -> Vec<ModelSize> {
-    // GET <node>/v1/models with the key, sized from local state when the node is this machine; falls back to loaded instances alone.
-    let ids = remote_model_ids(node_url, key).unwrap_or_else(local_loaded_ids);
-    let sizes = goethe_core::db::open(&goethe_home()).map(|con| goethe_core::models::disk_gb_by_model(&con)).unwrap_or_default();
-    ids.into_iter()
-        .map(|id| {
-            let bytes = sizes.get(&id).map(|gb| (gb * 1e9) as u64).unwrap_or(0);
-            ModelSize { id, bytes }
-        })
-        .collect()
-}
-
-fn remote_model_ids(node_url: &str, key: &str) -> Option<Vec<String>> {
-    // The node's own answer to /v1/models, when it is reachable with this key.
-    let url = format!("{}/v1/models", node_url.trim_end_matches('/'));
-    let resp = goethe_core::net::agent().get(&url).set("Authorization", &format!("Bearer {key}")).call().ok()?;
-    let text = resp.into_string().ok()?;
-    let body: Value = serde_json::from_str(&text).ok()?;
-    let data = body.get("data")?.as_array()?;
-    Some(data.iter().filter_map(|m| m.get("id").and_then(Value::as_str).map(String::from)).collect())
-}
-
-fn local_loaded_ids() -> Vec<String> {
-    // Falls back to whatever is currently loaded, read straight from state.db.
-    let home = goethe_home();
-    let Ok(con) = goethe_core::db::open(&home) else { return Vec::new() };
-    let mut stmt = match con.prepare("SELECT DISTINCT model_id FROM loaded_instances") {
-        Ok(s) => s,
-        Err(_) => return Vec::new(),
+fn local_target(h: Harness, home: &Path, opts: &ConnectOpts) -> Result<Target, String> {
+    let (model, fast) = connect::pick_models(&local_models(home), opts.model.as_deref(), opts.fast_model.as_deref(), &defaults(home))?;
+    let key = match (&opts.key, opts.dry_run) {
+        (Some(k), _) => k.clone(),
+        (None, true) => "goethe_sk_<created on run>".to_string(),
+        (None, false) => fresh_key(h, home, &model, &fast, opts.expires.as_deref())?,
     };
-    stmt.query_map([], |r| r.get::<_, String>(0)).map(|rows| rows.flatten().collect()).unwrap_or_default()
+    Ok(Target { node_url: format!("https://{}", nginx::gateway_connect_addr(home)), key, model, fast })
+}
+
+fn fresh_key(h: Harness, home: &Path, model: &str, fast: &str, expires: Option<&str>) -> Result<String, String> {
+    // Replaces this harness's previous connect key, so reruns never pile keys up.
+    revoke_connect_key(h, home)?;
+    let scope = if model == fast { model.to_string() } else { format!("{model},{fast}") };
+    security::create_key(home, &h.key_name(), None, expires, Some(&scope), false).map(|(_, token)| token)
+}
+
+fn revoke_connect_key(h: Harness, home: &Path) -> Result<(), String> {
+    for k in security::key_list_detailed()? {
+        if k["name"].as_str() == Some(h.key_name().as_str()) {
+            if let Some(id) = k["id"].as_str() {
+                security::revoke_key(home, id)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn local_models(home: &Path) -> Vec<ModelSize> {
+    // Loaded model ids from state.db with their size on disk; aliases are not models, so they never appear here.
+    let Ok(con) = goethe_core::db::open(home) else { return Vec::new() };
+    let sizes = goethe_core::models::disk_gb_by_model(&con);
+    let ids: Vec<String> = con
+        .prepare("SELECT DISTINCT model_id FROM loaded_instances")
+        .and_then(|mut s| s.query_map([], |r| r.get::<_, String>(0)).map(|rows| rows.flatten().collect()))
+        .unwrap_or_default();
+    ids.into_iter().map(|id| ModelSize { bytes: sizes.get(&id).map(|gb| (gb * 1e9) as u64).unwrap_or(0), id }).collect()
 }
 
 fn defaults(home: &Path) -> ConnectDefaults {
-    match Settings::load(home) {
-        Ok(s) => ConnectDefaults { model: s.models_default.value, fast_model: s.models_fast.value },
-        Err(_) => ConnectDefaults { model: None, fast_model: None },
+    let s = Settings::load(home).ok();
+    ConnectDefaults {
+        model: s.as_ref().and_then(|s| s.models_default.value.clone()),
+        fast_model: s.and_then(|s| s.models_fast.value),
     }
 }
 
-fn resolve_models(opts: &ConnectOpts, node_url: &str, key: &str) -> Result<(String, String), String> {
-    let avail = models_for_key(node_url, key);
-    connect::pick_models(&avail, opts.model.as_deref(), opts.fast_model.as_deref(), &defaults(&goethe_home()))
-}
-
-fn bin_dir(home: &Path) -> PathBuf {
-    home.join("bin")
-}
-
-fn backup_once(path: &Path) -> Result<(), String> {
-    // One-time backup before the first edit; later runs leave it alone so --remove can still restore it by hand.
-    let bak = path.with_extension(format!("{}.goethe.bak", path.extension().and_then(|e| e.to_str()).unwrap_or("")));
-    if bak.exists() || !path.exists() {
-        return Ok(());
-    }
-    std::fs::copy(path, &bak).map_err(|e| format!("{}: {e}", bak.display()))?;
-    Ok(())
-}
-
-fn apply_harness(h: Harness, home: &Path, node_url: &str, key: &str, opts: &ConnectOpts) -> Result<(), String> {
+fn apply_harness(h: Harness, home: &Path, t: &Target, dry_run: bool) -> Result<(), String> {
     match h {
-        Harness::Codex => apply_codex(home, node_url, key, opts),
-        Harness::Claude => apply_claude(home, node_url, key, opts),
-        Harness::Cursor => apply_cursor(node_url, key, opts),
+        Harness::Codex => apply_codex(t, dry_run),
+        Harness::Claude => apply_claude(home, t, dry_run),
+        Harness::Cursor => {
+            println!("{}", connect::cursor_instructions(&t.node_url, &t.key, &t.model, &t.fast));
+            Ok(())
+        }
     }
 }
 
-fn apply_codex(home: &Path, node_url: &str, key: &str, opts: &ConnectOpts) -> Result<(), String> {
-    let path = dirs_home().join(".codex/config.toml");
+fn apply_codex(t: &Target, dry_run: bool) -> Result<(), String> {
+    let path = user_home().join(".codex/config.toml");
     let existing = std::fs::read_to_string(&path).unwrap_or_default();
-    let merged = connect::codex_merge(&existing, node_url, key)?;
-    let (model, _) = resolve_models(opts, node_url, key)?;
-    let merged = connect::codex_set_model(&merged, &model)?;
-    if opts.dry_run {
-        println!("codex: would write {} (profile 'goethe', model {model})", path.display());
+    let merged = connect::codex_merge(&existing, &t.node_url, &t.key, &t.model)?;
+    if dry_run {
+        println!("codex: would write {} (profile 'goethe', model {})", path.display(), t.model);
         return Ok(());
     }
     backup_once(&path)?;
-    atomic_write_text(&path, &merged)?;
-    println!("codex: added profile 'goethe' to {} (model {model}); run codex --profile goethe; the file now holds your goethe key and is mode 0600", path.display());
-    let _ = home;
+    write_file(&path, merged.as_bytes())?;
+    println!("codex: added profile 'goethe' to {} (model {}); codex --profile goethe sends that session to goethe. The file holds your goethe key and is mode 0600.", path.display(), t.model);
     Ok(())
 }
 
-fn apply_claude(home: &Path, node_url: &str, key: &str, opts: &ConnectOpts) -> Result<(), String> {
-    let (model, fast) = resolve_models(opts, node_url, key)?;
-    let script = connect::claude_launcher(node_url, key, &model, &fast);
-    let dest = bin_dir(home).join("claude-goethe");
-    if opts.dry_run {
-        println!("claude: would write launcher {} (model {model}, fast {fast})", dest.display());
+fn apply_claude(home: &Path, t: &Target, dry_run: bool) -> Result<(), String> {
+    let dest = home.join("bin/claude-goethe");
+    if dry_run {
+        println!("claude: would write launcher {} (model {}, fast {})", dest.display(), t.model, t.fast);
         return Ok(());
     }
-    write_launcher(&dest, &script)?;
+    write_file(&dest, connect::claude_launcher(&t.node_url, &t.key, &t.model, &t.fast).as_bytes())?;
+    std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
     println!(
-        "claude: wrote {} (contains your goethe key; keep it private). Add {} to PATH, then run claude-goethe instead of claude for this node.",
+        "claude: wrote {} (holds your goethe key; mode 0700). Add {} to PATH; claude-goethe sends that session to goethe, plain claude is unchanged.",
         dest.display(),
-        dest.parent().unwrap().display()
+        dest.parent().map(Path::display).map(|d| d.to_string()).unwrap_or_default()
     );
     Ok(())
 }
 
-fn apply_cursor(node_url: &str, key: &str, opts: &ConnectOpts) -> Result<(), String> {
-    let (model, fast) = resolve_models(opts, node_url, key)?;
-    println!("{}", connect::cursor_instructions(node_url, key, &model, &fast));
-    Ok(())
+fn backup_once(path: &Path) -> Result<(), String> {
+    // A copy of the file as it was before goethe first edited it, for restoring by hand; later runs leave it alone.
+    let bak = path.with_extension("toml.goethe.bak");
+    if bak.exists() || !path.exists() {
+        return Ok(());
+    }
+    std::fs::copy(path, &bak).map(|_| ()).map_err(|e| format!("{}: {e}", bak.display()))
 }
 
-fn write_launcher(dest: &Path, script: &str) -> Result<(), String> {
-    // 0700, atomic; the launcher embeds the key so it must never be world- or group-readable.
+fn write_file(dest: &Path, data: &[u8]) -> Result<(), String> {
     if let Some(dir) = dest.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
-    write_private(dest, script.as_bytes()).map_err(|e| format!("{}: {e}", dest.display()))?;
-    let mut perm = std::fs::metadata(dest).map_err(|e| e.to_string())?.permissions();
-    perm.set_mode(0o700);
-    std::fs::set_permissions(dest, perm).map_err(|e| e.to_string())
+    write_private(dest, data).map_err(|e| format!("{}: {e}", dest.display()))
 }
 
-fn atomic_write_text(dest: &Path, text: &str) -> Result<(), String> {
-    if let Some(dir) = dest.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    }
-    let tmp = dest.with_extension("goethe.tmp");
-    let mut f = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&tmp)
-        .map_err(|e| format!("{}: {e}", tmp.display()))?;
-    f.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
-    f.sync_all().map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, dest).map_err(|e| format!("{}: {e}", dest.display()))
-}
-
-fn dirs_home() -> PathBuf {
+fn user_home() -> PathBuf {
     std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"))
 }
 
 fn remove_harness(h: Harness, home: &Path) -> Result<(), String> {
+    // Undoes the file change and revokes the key goethe connect made for this harness.
     match h {
         Harness::Codex => {
-            let path = dirs_home().join(".codex/config.toml");
-            let Ok(existing) = std::fs::read_to_string(&path) else {
-                println!("codex: nothing to remove ({} not found)", path.display());
-                return Ok(());
-            };
-            let cleaned = connect::codex_remove(&existing)?;
-            atomic_write_text(&path, &cleaned)?;
-            println!("codex: removed the goethe profile and provider from {}", path.display());
+            let path = user_home().join(".codex/config.toml");
+            match std::fs::read_to_string(&path) {
+                Ok(existing) => {
+                    write_file(&path, connect::codex_remove(&existing)?.as_bytes())?;
+                    println!("codex: removed the goethe profile and provider from {}", path.display());
+                }
+                Err(_) => println!("codex: nothing to remove ({} not found)", path.display()),
+            }
         }
-        Harness::Claude => remove_launcher(&bin_dir(home).join("claude-goethe"), "claude"),
+        Harness::Claude => {
+            let path = home.join("bin/claude-goethe");
+            match std::fs::remove_file(&path) {
+                Ok(()) => println!("claude: removed {}", path.display()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => println!("claude: nothing to remove ({} not found)", path.display()),
+                Err(e) => return Err(format!("{}: {e}", path.display())),
+            }
+        }
         Harness::Cursor => println!("cursor: nothing was written locally; remove the custom model from Cursor's settings"),
     }
+    revoke_connect_key(h, home)?;
+    println!("{}: revoked key {}", h.name(), h.key_name());
     Ok(())
-}
-
-fn remove_launcher(path: &Path, name: &str) {
-    match std::fs::remove_file(path) {
-        Ok(()) => println!("{name}: removed {}", path.display()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => println!("{name}: nothing to remove ({} not found)", path.display()),
-        Err(e) => println!("{name}: could not remove {}: {e}", path.display()),
-    }
 }

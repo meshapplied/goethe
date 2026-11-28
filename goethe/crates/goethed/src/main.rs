@@ -3,7 +3,6 @@
 mod heartbeat;
 mod instance_lock;
 mod curator;
-mod goethe_key;
 mod mux;
 
 use goethe_core::nginx;

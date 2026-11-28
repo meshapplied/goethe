@@ -1,39 +1,7 @@
-// Pure logic for `goethe connect`: model selection and vendor file merges for Codex, Claude Code and Cursor.
+// Pure logic for `goethe connect`: model selection, the Codex config merge, the Claude Code launcher and Cursor instructions.
 
 use std::collections::BTreeSet;
 use toml_edit::{table, value, DocumentMut, Item};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Harness {
-    Claude,
-    Codex,
-    Cursor,
-}
-
-impl Harness {
-    pub fn parse(s: &str) -> Result<Self, String> {
-        // One of the four supported harness names, case-insensitive.
-        match s.to_ascii_lowercase().as_str() {
-            "claude" => Ok(Harness::Claude),
-            "codex" => Ok(Harness::Codex),
-            "cursor" => Ok(Harness::Cursor),
-            other => Err(format!("unknown harness '{other}': use claude, codex or cursor")),
-        }
-    }
-
-    pub fn name(&self) -> &'static str {
-        // The lowercase spelling used in the CLI and in file markers.
-        match self {
-            Harness::Claude => "claude",
-            Harness::Codex => "codex",
-            Harness::Cursor => "cursor",
-        }
-    }
-
-    pub fn all() -> [Harness; 3] {
-        [Harness::Claude, Harness::Codex, Harness::Cursor]
-    }
-}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ModelSize {
@@ -53,7 +21,7 @@ pub fn pick_models(
     cli_fast_model: Option<&str>,
     defaults: &ConnectDefaults,
 ) -> Result<(String, String), String> {
-    // --model/--fast-model win, then goethe.toml's connect.model/fast_model, then the largest and smallest loaded models.
+    // --model/--fast-model win, then goethe.toml's [models] default/fast, then the largest and smallest loaded models.
     if available.is_empty() {
         return Err("no models are loaded on this node; load one with goethe install --load".to_string());
     }
@@ -65,8 +33,8 @@ pub fn pick_models(
             None => Ok(None),
         }
     };
-    let model = resolve(cli_model, "--model")?.or_else(|| resolve(defaults.model.as_deref(), "connect.model").ok().flatten());
-    let fast = resolve(cli_fast_model, "--fast-model")?.or_else(|| resolve(defaults.fast_model.as_deref(), "connect.fast_model").ok().flatten());
+    let model = resolve(cli_model, "--model")?.or_else(|| resolve(defaults.model.as_deref(), "models.default").ok().flatten());
+    let fast = resolve(cli_fast_model, "--fast-model")?.or_else(|| resolve(defaults.fast_model.as_deref(), "models.fast").ok().flatten());
     let mut by_size = available.to_vec();
     by_size.sort_by(|a, b| a.bytes.cmp(&b.bytes).then_with(|| a.id.cmp(&b.id)));
     let largest = by_size.last().unwrap().id.clone();
@@ -74,36 +42,25 @@ pub fn pick_models(
     Ok((model.unwrap_or(largest), fast.unwrap_or(smallest)))
 }
 
-pub const MARKER_BEGIN: &str = "# goethe connect: begin";
-pub const MARKER_END: &str = "# goethe connect: end";
-
-pub fn codex_merge(existing: &str, node_url: &str, key: &str) -> Result<String, String> {
-    // Adds [model_providers.goethe] (goethe key in X-Goethe-Key) and [profiles.goethe]; never touches any other table, including the user's default provider.
+pub fn codex_merge(existing: &str, node_url: &str, key: &str, model: &str) -> Result<String, String> {
+    // Adds [model_providers.goethe] (Responses API, goethe key in X-Goethe-Key) and [profiles.goethe] with its model; never touches any other table, including the user's default provider.
     let mut doc = existing.parse::<DocumentMut>().map_err(|e| format!("~/.codex/config.toml: {e}"))?;
     let providers = doc.entry("model_providers").or_insert(table());
     let providers = providers.as_table_mut().ok_or("model_providers is not a table in ~/.codex/config.toml")?;
     let mut goethe_provider = toml_edit::Table::new();
     goethe_provider["name"] = value("goethe");
     goethe_provider["base_url"] = value(format!("{node_url}/v1"));
-    goethe_provider["wire_api"] = value("chat");
+    goethe_provider["wire_api"] = value("responses");
     let mut headers = toml_edit::InlineTable::new();
     headers.insert("X-Goethe-Key", key.into());
     goethe_provider["http_headers"] = value(headers);
     providers["goethe"] = Item::Table(goethe_provider);
-
     let profiles = doc.entry("profiles").or_insert(table());
     let profiles = profiles.as_table_mut().ok_or("profiles is not a table in ~/.codex/config.toml")?;
     let mut goethe_profile = toml_edit::Table::new();
     goethe_profile["model_provider"] = value("goethe");
+    goethe_profile["model"] = value(model);
     profiles["goethe"] = Item::Table(goethe_profile);
-    Ok(doc.to_string())
-}
-
-pub fn codex_set_model(merged: &str, model: &str) -> Result<String, String> {
-    // Fills profiles.goethe.model once the chosen model is known; kept separate from codex_merge so model selection stays optional.
-    let mut doc = merged.parse::<DocumentMut>().map_err(|e| format!("~/.codex/config.toml: {e}"))?;
-    let profile = doc["profiles"]["goethe"].as_table_mut().ok_or("profiles.goethe missing; run codex_merge first")?;
-    profile["model"] = value(model);
     Ok(doc.to_string())
 }
 
@@ -135,7 +92,6 @@ pub fn claude_launcher(node_url: &str, key: &str, model: &str, fast_model: &str)
         shell_quote(fast_model)
     )
 }
-
 
 pub fn cursor_instructions(node_url: &str, key: &str, model: &str, fast_model: &str) -> String {
     // Cursor has no config file goethe should write to; print what to paste into its custom-model settings.
@@ -189,7 +145,7 @@ mod tests {
     #[test]
     fn codex_merge_adds_provider_and_profile_without_touching_other_keys() {
         let existing = "model = \"gpt-5\"\n\n[model_providers.openai]\nname = \"OpenAI\"\n";
-        let merged = codex_merge(existing, "https://node.example/api", "goethe_sk_test").unwrap();
+        let merged = codex_merge(existing, "https://node.example/api", "goethe_sk_test", "org/model").unwrap();
         assert!(merged.contains("model = \"gpt-5\""), "{merged}");
         assert!(merged.contains("[model_providers.openai]"), "{merged}");
         assert!(merged.contains("[model_providers.goethe]"), "{merged}");
@@ -200,22 +156,22 @@ mod tests {
 
     #[test]
     fn codex_merge_is_idempotent() {
-        let once = codex_merge("", "https://node", "goethe_sk_test").unwrap();
-        let twice = codex_merge(&once, "https://node", "goethe_sk_test").unwrap();
+        let once = codex_merge("", "https://node", "goethe_sk_test", "org/model").unwrap();
+        let twice = codex_merge(&once, "https://node", "goethe_sk_test", "org/model").unwrap();
         assert_eq!(once, twice);
     }
 
     #[test]
-    fn codex_set_model_fills_profile_model() {
-        let merged = codex_merge("", "https://node", "goethe_sk_test").unwrap();
-        let with_model = codex_set_model(&merged, "org/model").unwrap();
-        assert!(with_model.contains("model = \"org/model\""), "{with_model}");
+    fn codex_profile_carries_the_model_and_uses_the_responses_api() {
+        let merged = codex_merge("", "https://node", "goethe_sk_test", "org/model").unwrap();
+        assert!(merged.contains("model = \"org/model\""), "{merged}");
+        assert!(merged.contains("wire_api = \"responses\""), "{merged}");
     }
 
     #[test]
     fn codex_remove_reverses_merge_and_keeps_user_keys() {
         let existing = "model = \"gpt-5\"\n\n[model_providers.openai]\nname = \"OpenAI\"\n\n[profiles.default]\nmodel_provider = \"openai\"\n";
-        let merged = codex_merge(existing, "https://node", "goethe_sk_test").unwrap();
+        let merged = codex_merge(existing, "https://node", "goethe_sk_test", "org/model").unwrap();
         let removed = codex_remove(&merged).unwrap();
         assert!(!removed.contains("goethe"), "{removed}");
         assert!(removed.contains("model = \"gpt-5\""), "{removed}");

@@ -71,19 +71,14 @@ impl Snapshot {
     }
 
     pub fn resolve_model<'a>(&'a self, name: &'a str) -> &'a str {
-        // A real model id always wins, then an exact alias, then the matching pattern with the longest literal prefix.
+        // A real model id always wins, then an exact alias, then the matching pattern with the longest prefix.
         if self.is_known(name) {
             return name;
         }
         if let Some(id) = self.aliases.get(name) {
             return id;
         }
-        self.pattern_aliases
-            .iter()
-            .filter(|(pattern, _)| crate::alias::glob_match(pattern, name))
-            .max_by_key(|(pattern, _)| crate::alias::literal_prefix(pattern).len())
-            .map(|(_, id)| id.as_str())
-            .unwrap_or(name)
+        crate::alias::best_pattern(self.pattern_aliases.iter().map(|(p, m)| (p.as_str(), m.as_str())), name).unwrap_or(name)
     }
 
     pub fn routes(&self, model_id: &str) -> &[Route] {

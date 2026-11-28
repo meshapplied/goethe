@@ -2,16 +2,17 @@
 
 ## Unreleased
 
-- `goethe connect claude|codex|cursor` (or `--all`) adds this node to a coding harness next to its own vendor login, never in front of it. The harness keeps talking to Anthropic or OpenAI directly with its own sign-in; it reaches goethe only when a goethe model is picked. Goethe never reads, writes, stores or forwards a third-party credential.
-  - Codex: a `goethe` provider and profile in `~/.codex/config.toml` (`codex --profile goethe`), with the goethe key in its `X-Goethe-Key` header; other providers and auth are untouched and the file is written 0600.
-  - Claude Code: a `claude-goethe` launcher in `GOETHE_HOME/bin` (0700) that sets the goethe address, key and models for that session only; `~/.claude` is never touched.
-  - Cursor: prints the base URL, key and model ids to add as custom OpenAI-compatible models.
-  - Models come from the node's `/v1/models` for that key; `--model` and `--fast-model` override, then `goethe.toml`, then the largest and smallest loaded models. `--node-url`, `--key`, `--dry-run`; `--remove` undoes exactly what was added. Writes are atomic with a one-time `.goethe.bak`, and launcher values are shell-quoted so a model id from a node can never run as code.
-- `X-Goethe-Key` authenticates every API route and wins over other headers. `Authorization: Bearer`, `x-api-key`, `x-litellm-api-key` and `api-key` count only when the value starts with `goethe_sk_`, so a vendor credential sent alongside is never taken for a goethe key.
+- `goethe connect claude|codex|cursor` (or `--all`) adds goethe to a coding harness next to its own vendor login. Plain `codex` and `claude` keep their sign-in and vendor; a session started through goethe (`codex --profile goethe`, `claude-goethe`) goes to goethe. Goethe never reads, writes, stores or forwards a third-party credential.
+  - Codex: a `goethe` provider (Responses API, key in `X-Goethe-Key`) and profile in `~/.codex/config.toml`; other keys and formatting are kept, the file is mode 0600.
+  - Claude Code: a `claude-goethe` launcher in `GOETHE_HOME/bin` (0700) that sets the goethe address, key and models for its session; `~/.claude` is untouched.
+  - Cursor: prints the base URL, key and model ids to add as custom models.
+  - Each harness gets its own key, `connect-<harness>`, scoped to the chosen models (`--expires` optional); a rerun replaces it, `--remove` revokes it and undoes the file change.
+  - Models: `--model`/`--fast-model`, then `[models]` in `goethe.toml`, then the largest and smallest loaded models. Another node (`--node-url`) needs `--key` and `--model` from that node. Launcher values are shell-quoted, so a model id can never run as code.
+- `X-Goethe-Key` authenticates every API route and wins over other headers. Otherwise the first of `Authorization: Bearer`, `x-litellm-api-key`, `x-api-key` and `api-key` that holds a `goethe_sk_` key is used, so a vendor credential in another header is skipped, never taken for a goethe key.
 - Remote `api.key.create` and `api.key.rotate` carry only `key_hash` (sha256) and `prefix`: the console's browser makes the secret, the node never sees it, and nothing is sealed any more (the one-time browser key and sealed reply are gone). The node refuses any other shape, still never creates an admin key remotely and still refuses to rotate one.
-- Pattern aliases: `goethe models alias set 'claude-haiku-*' <model>` sends every matching name to that model. An exact alias wins over a pattern, the longest literal prefix wins among patterns, and a pattern that would tie with an existing one is refused when it is set. `goethe models alias` shows each alias's type.
+- Pattern aliases: `goethe models alias set 'claude-haiku-*' <model>` sends every matching name to that model. A pattern is a prefix and one trailing `*`; an exact alias wins over a pattern, and the longest matching prefix wins. `goethe models alias` shows each alias's type.
 - `GET /v1/models` lists the loaded models and the exact aliases the key may use (pattern aliases resolve but are not listed).
-- `goethe.toml` in `GOETHE_HOME` holds the few settings worth editing by hand: `[api] port`, `[models] default` and `fast`, `[connect] node_url`. An environment variable wins over the file, the file over the default; unknown keys warn, bad values name the key and line. `goethe config path`, `goethe config status` (`--json`) and `goethe config edit` (creates a commented template). Read at start, no hot reload. Network exposure stays a command (`goethe api expose`) with its allowlist rules.
+- `goethe.toml` in `GOETHE_HOME` holds the few settings worth editing by hand: `[api] port`, `[models] default` and `fast` (used by `goethe connect`), `[connect] node_url`. An environment variable wins over the file, the file over the default; unknown keys and bad values are reported with key and line, and Goethe starts with the defaults. `goethe config path`, `goethe config status` (`--json`) and `goethe config edit` (creates a commented template). Read at start, no hot reload. Network exposure stays a command (`goethe api expose`).
 - `url` 2.5.9 (RUSTSEC-2026-0592).
 
 ## 0.3.7 (2026-11-28)

@@ -1,4 +1,4 @@
-// goethe connect against an isolated HOME and GOETHE_HOME: codex config merge, claude launcher, dry-run, and --remove.
+// goethe connect against an isolated HOME and GOETHE_HOME: codex config merge, claude launcher, dry-run, --remove, and per-harness keys on this node.
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -29,6 +29,8 @@ fn connect(home: &std::path::Path, user_home: &std::path::Path, args: &[&str]) -
         .arg("https://node.example")
         .arg("--key")
         .arg("goethe_sk_test")
+        .arg("--model")
+        .arg("org/big")
         .env("GOETHE_HOME", home)
         .env("HOME", user_home)
         .output()
@@ -105,4 +107,37 @@ fn remove_reverses_exactly_what_connect_added() {
     assert!(config.contains("model = \"gpt-5\""), "{config}");
     assert!(connect(home.path(), user_home.path(), &["claude", "--remove"]).status.success());
     assert!(!home.path().join("bin/claude-goethe").exists());
+}
+
+fn connect_local(home: &std::path::Path, user_home: &std::path::Path, args: &[&str]) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_goethe")).arg("connect").args(args).env("GOETHE_HOME", home).env("HOME", user_home).output().unwrap()
+}
+
+fn connect_keys(home: &std::path::Path) -> Vec<(String, Option<String>)> {
+    let con = goethe_core::db::open(home).unwrap();
+    let mut stmt = con.prepare("SELECT name, model_scope FROM api_keys WHERE name LIKE 'connect-%'").unwrap();
+    stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().flatten().collect()
+}
+
+#[test]
+fn on_this_node_each_harness_gets_one_scoped_key_that_reruns_replace_and_remove_revokes() {
+    let (home, user_home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    setup(home.path(), user_home.path());
+    for _ in 0..2 {
+        let out = connect_local(home.path(), user_home.path(), &["codex"]);
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    }
+    let keys = connect_keys(home.path());
+    assert_eq!(keys.len(), 1, "{keys:?}");
+    assert_eq!(keys[0].0, "connect-codex");
+    assert!(keys[0].1.as_deref().is_some_and(|s| s.contains("org/big")), "{keys:?}");
+    assert!(connect_local(home.path(), user_home.path(), &["codex", "--remove"]).status.success());
+    assert!(connect_keys(home.path()).is_empty());
+}
+
+#[test]
+fn another_node_needs_its_own_key_and_model() {
+    let (home, user_home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let out = connect_local(home.path(), user_home.path(), &["codex", "--node-url", "https://other"]);
+    assert_eq!(out.status.code(), Some(2), "{}", String::from_utf8_lossy(&out.stderr));
 }

@@ -217,7 +217,6 @@ async fn dispatch(m: MuxRef, req: Request<Incoming>, rid: &str) -> Response<MuxB
     }
 }
 
-
 enum Api {
     Models,
     Model(String),
@@ -305,9 +304,31 @@ fn authenticate(
     Ok(key)
 }
 
+const GOETHE_PREFIX: &str = "goethe_sk_";
+
 fn client_token(headers: &HeaderMap) -> Option<&str> {
-    // X-Goethe-Key first; Authorization/x-litellm-api-key/x-api-key/api-key only carry a goethe key, never a vendor credential.
-    crate::goethe_key::extract(headers)
+    // X-Goethe-Key wins; otherwise the first of Authorization, x-litellm-api-key, x-api-key, api-key that holds a goethe_sk_ key, so a vendor credential beside it is skipped.
+    let get = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
+    if let Some(v) = get("x-goethe-key").map(str::trim).filter(|t| !t.is_empty()) {
+        return Some(v);
+    }
+    [
+        get(AUTHORIZATION.as_str()).and_then(parse_bearer),
+        get("x-litellm-api-key").map(|v| parse_bearer(v).unwrap_or(v.trim())),
+        get("x-api-key").map(str::trim),
+        get("api-key").map(str::trim),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|t| t.starts_with(GOETHE_PREFIX) && !t.contains(|c: char| c.is_ascii_whitespace()))
+}
+
+fn parse_bearer(raw: &str) -> Option<&str> {
+    // "Bearer <token>": case-insensitive scheme, any surrounding or separating whitespace, one token.
+    let (scheme, rest) = raw.trim().split_once(|c: char| c.is_ascii_whitespace())?;
+    let token = rest.trim();
+    (scheme.eq_ignore_ascii_case("bearer") && !token.is_empty() && !token.contains(|c: char| c.is_ascii_whitespace()))
+        .then_some(token)
 }
 
 fn gcra_check(tats: &mut HashMap<String, Instant>, key_id: &str, rpm: i64, now: Instant) -> Option<u64> {
@@ -347,9 +368,9 @@ fn scoped_models<'a>(snap: &'a Snapshot, key: &ResolvedKey) -> Vec<&'a str> {
 }
 
 fn scoped_aliases<'a>(snap: &'a Snapshot, key: &ResolvedKey) -> Vec<(&'a str, &'a str)> {
-    // Exact aliases whose target the key may use and is serving; patterns are not model names, so they resolve but are not listed.
+    // Exact aliases whose target the key may use and is serving; patterns resolve but are not model names, so they are not listed.
     let serving = scoped_models(snap, key);
-    snap.alias_pairs().into_iter().filter(|(alias, target)| !alias.contains('*') && serving.contains(target)).collect()
+    snap.alias_pairs().into_iter().filter(|(alias, target)| !goethe_core::alias::is_pattern(alias) && serving.contains(target)).collect()
 }
 
 fn list_models(m: &Mux, key: &ResolvedKey) -> Response<MuxBody> {
@@ -1750,6 +1771,49 @@ fn draining() -> Response<MuxBody> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bearer_parsing() {
+        assert_eq!(parse_bearer("Bearer abc"), Some("abc"));
+        assert_eq!(parse_bearer("bearer abc"), Some("abc"));
+        assert_eq!(parse_bearer("BEARER   abc  "), Some("abc"));
+        assert_eq!(parse_bearer("  Bearer\tabc"), Some("abc"));
+        assert_eq!(parse_bearer("Bearer"), None);
+        assert_eq!(parse_bearer("Bearer "), None);
+        assert_eq!(parse_bearer("Basic abc"), None);
+        assert_eq!(parse_bearer("Bearer a b"), None);
+        assert_eq!(parse_bearer("Bearerabc"), None);
+    }
+
+    fn headers(pairs: &[(&str, &str)]) -> HeaderMap {
+        let mut h = HeaderMap::new();
+        for (k, v) in pairs {
+            h.insert(HeaderName::from_bytes(k.as_bytes()).unwrap(), HeaderValue::from_str(v).unwrap());
+        }
+        h
+    }
+
+    #[test]
+    fn x_goethe_key_wins_over_every_other_header() {
+        let h = headers(&[("x-goethe-key", "goethe_sk_a"), ("authorization", "Bearer goethe_sk_b"), ("x-api-key", "sk-vendor")]);
+        assert_eq!(client_token(&h), Some("goethe_sk_a"));
+    }
+
+    #[test]
+    fn a_vendor_credential_in_one_header_does_not_hide_a_goethe_key_in_another() {
+        let h = headers(&[("authorization", "Bearer sk-vendor"), ("x-api-key", "goethe_sk_c")]);
+        assert_eq!(client_token(&h), Some("goethe_sk_c"));
+        let h = headers(&[("x-api-key", "sk-ant-vendor"), ("api-key", "goethe_sk_d")]);
+        assert_eq!(client_token(&h), Some("goethe_sk_d"));
+    }
+
+    #[test]
+    fn vendor_credentials_alone_are_never_a_goethe_key() {
+        for (k, v) in [("authorization", "Bearer sk-vendor"), ("x-litellm-api-key", "sk-x"), ("x-api-key", "sk-ant"), ("api-key", "azure")] {
+            assert_eq!(client_token(&headers(&[(k, v)])), None, "{k}");
+        }
+        assert_eq!(client_token(&headers(&[("x-litellm-api-key", "Bearer goethe_sk_e")])), Some("goethe_sk_e"));
+    }
 
     #[test]
     fn the_model_of_a_transcription_upload_is_its_form_field() {
