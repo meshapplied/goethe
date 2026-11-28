@@ -92,11 +92,11 @@ Hosts that only offer environment fields set Goethe up with these:
 | `GOETHE_HF_TOKEN` | a Hugging Face token for gated models; only `install ... --hf-token` lines get it |
 | `GOETHE_AUTHKEY` | links the node to the Goethe console on first start (`msh_ak_...`) |
 
-Each release publishes the image signed with cosign. Check one with:
+Every published image is signed with cosign. Check one with:
 
 ```bash
 cosign verify ghcr.io/meshapplied/goethe:<version> \
-  --certificate-identity-regexp '^https://github.com/meshapplied/goethe/.github/workflows/release.yml@' \
+  --certificate-identity-regexp '^https://github.com/meshapplied/goethe/.github/workflows/(release|image).yml@' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
