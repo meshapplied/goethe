@@ -139,10 +139,7 @@ pub fn list() -> Result<Vec<(String, String)>, String> {
 }
 
 pub fn resolve(con: &Connection, name: &str) -> Option<String> {
-    if let Some(id) = con
-        .query_row("SELECT model_id FROM model_aliases WHERE alias = ?1", [name], |r| r.get::<_, String>(0))
-        .ok()
-    {
+    if let Ok(id) = con.query_row("SELECT model_id FROM model_aliases WHERE alias = ?1", [name], |r| r.get::<_, String>(0)) {
         return Some(id);
     }
     resolve_pattern(con, name)

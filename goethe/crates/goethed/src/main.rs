@@ -5,6 +5,8 @@ mod instance_lock;
 mod curator;
 mod goethe_key;
 mod mux;
+mod header_hygiene;
+mod gemini;
 
 use goethe_core::nginx;
 use goethe_core::paths::{ensure_layout, goethe_home, goethe_sock};

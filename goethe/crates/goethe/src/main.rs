@@ -1570,10 +1570,7 @@ fn allowlist_text(rows: &[String]) -> String {
 
 fn alias_text(rows: &[(String, String)]) -> String {
     if rows.is_empty() {
-        return goethe_core::term::commands(
-            "No aliases yet. Set one with:",
-            &["goethe models alias set <alias> <model>", "goethe models alias set 'claude-haiku-*' <model>"],
-        );
+        return goethe_core::term::commands("No aliases yet. Set one with:", &["goethe models alias set <alias> <model>"]);
     }
     let mut table = goethe_core::term::Table::new(&["ALIAS", "MODEL", "TYPE"]);
     for (a, m) in rows {
