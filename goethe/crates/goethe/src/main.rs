@@ -18,6 +18,7 @@ use goethe_core::paths::{ensure_layout, goethe_home, validate_model_id};
 use goethe_core::recommend;
 use goethe_core::rpc;
 use goethe_core::security;
+use goethe_core::settings::{self, Settings, Source};
 use goethe_core::shutdown;
 use goethe_core::learn;
 use goethe_core::trace;
@@ -364,6 +365,13 @@ enum Commands {
         #[arg(long, help = "Exit 0 when goethed runs (the image's health check).")]
         check: bool,
     },
+    #[command(add = CmdMeta::read(), display_order = 20, about = "The goethe.toml settings file: effective port, expose mode, default and fast models and connect URL, with their source; print its path, or edit it.", args_conflicts_with_subcommands = true)]
+    Config {
+        #[command(subcommand)]
+        cmd: Option<ConfigCommands>,
+        #[arg(long, help = "Emit JSON.")]
+        json: bool,
+    },
     #[command(add = CmdMeta::read(), display_order = 21, about = "Tab completion for bash, zsh and fish: models, keys, GPUs and interfaces complete too.")]
     Completion {
         #[arg(long, global = true, value_parser = ["bash", "zsh", "fish"], help = "The shell (default: yours, from $SHELL).")]
@@ -385,6 +393,16 @@ enum ApiCommands {
     Domain(DomainArgs),
     #[command(add = CmdMeta::network().says(&["open"]), about = "Open the API on a public address for a while, for chosen API keys; stop closes it.", after_help = SHARE_HELP)]
     Share(ShareArgs),
+}
+
+#[derive(Subcommand)]
+enum ConfigCommands {
+    #[command(add = CmdMeta::read(), about = "Print the path to goethe.toml (it need not exist yet).")]
+    Path,
+    #[command(add = CmdMeta::read(), about = "Effective port, expose mode, default and fast models and connect URL, each from env, the file or Goethe's default.")]
+    Status,
+    #[command(add = CmdMeta::change(), about = "Open goethe.toml in $EDITOR, creating a commented template first if it does not exist yet.")]
+    Edit,
 }
 
 #[derive(Subcommand)]
@@ -894,6 +912,8 @@ const HELP_SECTIONS: &[(&str, &[(&str, &str)])] = &[
         ("goethe gpu deny gpu2", "keep new models off a GPU (allow gpu2 undoes it)"),
         ("goethe doctor", "check the machine and the setup, with a fix for each problem"),
         ("goethe doctor --hardware", "the hardware profile: GPUs and links, CPU, RAM, disk, OS"),
+        ("goethe config status", "effective port, expose, default and fast models and connect URL, and where each comes from"),
+        ("goethe config edit", "edit goethe.toml ($EDITOR), creating a commented template first"),
         ("goethe update", "signed update of Goethe, its engines and kernel packs"),
         ("goethe uninstall", "remove Goethe and the models it installed"),
         ("goethe login", "link this node to the Goethe console (optional)"),
@@ -1177,6 +1197,11 @@ fn main() {
             dangerously_allow_all_inbound,
             port,
         ),
+        Commands::Config { cmd, json } => match cmd {
+            Some(ConfigCommands::Path) => do_config_path(),
+            Some(ConfigCommands::Status) | None => do_config_show(json),
+            Some(ConfigCommands::Edit) => do_config_edit(),
+        },
         Commands::Learn(LearnArgs { print, json, cmd }) => {
             let (action, model) = match cmd {
                 Some(LearnCommands::On(s)) => (Some("on"), s.model),
@@ -1512,6 +1537,77 @@ fn alias_text(rows: &[(String, String)]) -> String {
         table.row(vec![a.clone(), m.clone()]);
     }
     table.render()
+}
+
+fn do_config_path() -> Result<(), String> {
+    // One line, the file's path whether or not it exists yet: scriptable with $(goethe config path).
+    println!("{}", settings::path(&goethe_home()).display());
+    Ok(())
+}
+
+fn config_show_text(s: &Settings) -> String {
+    let field = |label: &str, value: Option<String>, source: Source| {
+        format!("{label}: {} ({})", value.unwrap_or_else(|| "unset".to_string()), source.label())
+    };
+    let mut lines = vec![
+        field("api.port", s.api_port.value.map(|v| v.to_string()), s.api_port.source),
+        field("api.expose", s.api_expose.value.map(|m| format!("{m:?}").to_ascii_lowercase()), s.api_expose.source),
+        field("models.default", s.models_default.value.clone(), s.models_default.source),
+        field("models.fast", s.models_fast.value.clone(), s.models_fast.source),
+        field("connect.node_url", s.connect_node_url.value.clone(), s.connect_node_url.source),
+    ];
+    for w in &s.warnings {
+        lines.push(w.clone());
+    }
+    lines.join("\n")
+}
+
+fn do_config_show(json: bool) -> Result<(), String> {
+    let home = goethe_home();
+    let s = Settings::load(&home)?;
+    for w in &s.warnings {
+        eprintln!("{w}");
+    }
+    if json {
+        let field = |value: Option<String>, source: Source| serde_json::json!({"value": value, "source": source.label()});
+        println!(
+            "{}",
+            serde_json::json!({
+                "api": {
+                    "port": field(s.api_port.value.map(|v| v.to_string()), s.api_port.source),
+                    "expose": field(s.api_expose.value.map(|m| format!("{m:?}").to_ascii_lowercase()), s.api_expose.source),
+                },
+                "models": {
+                    "default": field(s.models_default.value.clone(), s.models_default.source),
+                    "fast": field(s.models_fast.value.clone(), s.models_fast.source),
+                },
+                "connect": { "node_url": field(s.connect_node_url.value.clone(), s.connect_node_url.source) },
+                "path": settings::path(&home).display().to_string(),
+            })
+        );
+    } else {
+        println!("{}", config_show_text(&s));
+    }
+    Ok(())
+}
+
+fn do_config_edit() -> Result<(), String> {
+    // Creates the commented template on first use, then hands the file to $EDITOR (default: vi).
+    let path = settings::ensure_template(&goethe_home())?;
+    let editor = std::env::var("EDITOR").unwrap_or_else(|_| "vi".to_string());
+    let status = std::process::Command::new(&editor)
+        .arg(&path)
+        .status()
+        .map_err(|e| format!("could not run {editor} {}: {e}", path.display()))?;
+    if !status.success() {
+        return Err(format!("{editor} exited with {status}"));
+    }
+    let s = Settings::load(&goethe_home())?;
+    for w in &s.warnings {
+        eprintln!("{w}");
+    }
+    println!("saved {}", path.display());
+    Ok(())
 }
 
 fn do_learn(action: Option<&str>, models: &[String], print: Option<&str>, json: bool) -> Result<(), String> {

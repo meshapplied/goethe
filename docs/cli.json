@@ -2152,6 +2152,68 @@
       ]
     },
     {
+      "path": "goethe config",
+      "about": "The goethe.toml settings file: effective port, expose mode, default and fast models and connect URL, with their source; print its path, or edit it.",
+      "does": {
+        "risk": "read",
+        "needs": [],
+        "gives": [],
+        "confirms": false,
+        "terminal": false
+      },
+      "args": [
+        {
+          "id": "json",
+          "kind": "flag",
+          "long": "json",
+          "required": false,
+          "multiple": false,
+          "help": "Emit JSON."
+        }
+      ],
+      "commands": [
+        {
+          "path": "goethe config path",
+          "about": "Print the path to goethe.toml (it need not exist yet).",
+          "does": {
+            "risk": "read",
+            "needs": [],
+            "gives": [],
+            "confirms": false,
+            "terminal": false
+          }
+        },
+        {
+          "path": "goethe config status",
+          "about": "Effective port, expose mode, default and fast models and connect URL, each from env, the file or Goethe's default.",
+          "does": {
+            "risk": "read",
+            "needs": [],
+            "gives": [],
+            "confirms": false,
+            "terminal": false
+          },
+          "examples": [
+            "goethe config status"
+          ]
+        },
+        {
+          "path": "goethe config edit",
+          "about": "Open goethe.toml in $EDITOR, creating a commented template first if it does not exist yet.",
+          "does": {
+            "risk": "change",
+            "needs": [],
+            "gives": [],
+            "confirms": false,
+            "terminal": false
+          },
+          "examples": [
+            "goethe config edit"
+          ]
+        }
+      ]
+    },
+    {
       "path": "goethe completion",
       "about": "Tab completion for bash, zsh and fish: models, keys, GPUs and interfaces complete too.",
       "does": {

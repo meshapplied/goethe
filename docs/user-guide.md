@@ -508,6 +508,33 @@ The format is detected from the model files. `.bin` (PyTorch pickle) weights are
 
 ## Settings
 
+### goethe.toml
+
+The handful of settings people actually edit by hand live in `GOETHE_HOME/goethe.toml`: the API port, who may reach it (`local`, `vpn`, `public`), the default and fast models (used by `goethe run` and `goethe connect`), and the node URL for `goethe connect`. Everything in it is optional, and a missing key keeps Goethe's existing default. For every key, an environment variable wins over the file, which wins over Goethe's built-in default.
+
+```toml
+[api]
+port = 8443
+expose = "local"
+
+[models]
+default = "org/model-name"
+fast = "org/small-model-name"
+
+[connect]
+node_url = "https://node.example.com"
+```
+
+| Command | What it does |
+|---|---|
+| `goethe config path` | Print the path to `goethe.toml` |
+| `goethe config status` | The effective values and whether each comes from an environment variable, the file, or Goethe's default |
+| `goethe config edit` | Open it in `$EDITOR`, writing a commented template first if it does not exist |
+
+`goethed` and `goethe` read `goethe.toml` at startup; there is no hot reload, so `goethe down && goethe up` (or a reboot) picks up a change. Setting `[api] expose = "public"` in the file never opens the gateway by itself: Goethe still requires a client already on the allowlist from an earlier, explicit `goethe api expose public --allow <their-ip>/32 --yes`; without one it refuses to bind publicly and says so, the same fail-closed rule the command itself follows.
+
+### Environment variables
+
 Optional. Set them in your shell, or in `goethe.env` inside Goethe's folder so the background service picks them up.
 
 | Variable | What it changes |

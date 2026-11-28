@@ -34,6 +34,7 @@ Exit codes:
 - [API access](#api-access): `api`, `api keys`, `api expose`, `api allow`, `api domain`, `api share`
 - [Learning and traces](#learning-and-traces): `learn`, `trace`
 - [GPUs and system](#gpus-and-system): `gpu`, `doctor`, `update`, `uninstall`, `completion`, `--version`
+- [Settings](#settings): `config path`, `config status`, `config edit`
 - [Console](#console): `login`, `logout`, `remote`
 
 ## Start and stop
@@ -434,6 +435,37 @@ Checks the machine and the setup: GPU and driver, compiler, FFmpeg, Python envir
 | `--hardware` | Print the hardware profile instead of the checks |
 | `--fix` | Fix what doctor finds on this machine (NVIDIA driver, CUDA forward compatibility, a C++ compiler), asking before each change |
 | `--yes` | With `--fix`, make every change without asking |
+
+## Settings
+
+### `goethe config`
+
+The handful of settings people edit by hand live in `GOETHE_HOME/goethe.toml`, not state.db: the API port, who may reach it (`local`, `vpn` or `public`), the default and fast models (used by `goethe run` and by `goethe connect`), and the node URL used to connect to a Goethe server. Every key is optional, and a missing one keeps Goethe's existing default. Precedence is the same for every key: an environment variable wins over the file, which wins over the built-in default (`GOETHE_API_PORT`, `GOETHE_API_EXPOSE`, `GOETHE_DEFAULT_MODEL`, `GOETHE_FAST_MODEL`, `GOETHE_CONNECT_NODE_URL`). An unknown section or key is warned about once and otherwise ignored; it never fails the load. `goethed` and `goethe` read the file at startup, so a change needs `goethe down && goethe up` (or a reboot) to take effect; there is no hot reload.
+
+Setting `[api] expose = "public"` in the file never opens the gateway on its own: it still needs a client already on the allowlist from a prior `goethe api expose public --allow <their-ip>/32 --yes`, run from a terminal. Without one, Goethe refuses to bind publicly and names the setting that caused it.
+
+```toml
+[api]
+port = 8443
+expose = "local"
+
+[models]
+default = "org/model-name"
+fast = "org/small-model-name"
+
+[connect]
+node_url = "https://node.example.com"
+```
+
+| Command | Description |
+|---|---|
+| `goethe config path` | Print the path to `goethe.toml` (it need not exist yet) |
+| `goethe config status` | The effective port, expose mode, default and fast models and connect URL, each marked `env`, `file` or `default` |
+| `goethe config edit` | Open `goethe.toml` in `$EDITOR` (`vi` if unset), writing a commented template first if the file does not exist yet |
+
+| Option | Description |
+|---|---|
+| `--json` | With `status` (or no subcommand), JSON output |
 
 ### `goethe update [engine | rollback]`
 

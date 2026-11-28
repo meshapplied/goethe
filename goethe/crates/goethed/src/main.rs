@@ -10,6 +10,7 @@ use goethe_core::nginx;
 use goethe_core::paths::{ensure_layout, goethe_home, goethe_sock};
 use goethe_core::security;
 use goethe_core::ports;
+use goethe_core::settings;
 use goethe_core::shutdown;
 use goethe_core::supervisor::{self, LoadParams};
 use serde::Deserialize;
@@ -19,6 +20,25 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::time::Duration;
 use tokio::net::UnixListener as TokioUnixListener;
 use tokio::signal::unix::{signal, SignalKind};
+
+fn check_settings_file(home: &std::path::Path) {
+    // goethe.toml is read once at startup (no hot reload); a public expose named there never bypasses the allowlist.
+    let s = match settings::Settings::load(home) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("{e}");
+            return;
+        }
+    };
+    for w in &s.warnings {
+        eprintln!("{w}");
+    }
+    if s.api_expose.value == Some(goethe_core::configure::Mode::Public) {
+        if let Err(e) = settings::check_public_expose_allowed() {
+            eprintln!("{e}");
+        }
+    }
+}
 
 #[derive(Debug, Deserialize)]
 struct Request {
@@ -165,6 +185,7 @@ async fn main() {
         eprintln!("{e}");
         std::process::exit(1);
     });
+    check_settings_file(&home);
     match goethe_core::placement::ensure_hw_profile(&home) {
         Ok(true) => eprintln!("hardware profile written (missing or older than this boot)"),
         Ok(false) => {}
