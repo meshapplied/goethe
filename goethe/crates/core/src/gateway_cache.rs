@@ -30,6 +30,7 @@ pub struct Snapshot {
     keys: HashMap<String, Arc<ResolvedKey>>,
     routes: HashMap<String, Vec<Route>>,
     aliases: HashMap<String, String>,
+    pattern_aliases: Vec<(String, String)>,
     models: HashMap<String, i64>,
     trace: Arc<TraceConfig>,
     learn: Arc<LearnConfig>,
@@ -70,11 +71,19 @@ impl Snapshot {
     }
 
     pub fn resolve_model<'a>(&'a self, name: &'a str) -> &'a str {
-        // A real model id always wins over an alias spelled the same, so an alias can never hijack a model.
+        // A real model id always wins, then an exact alias, then the matching pattern with the longest literal prefix.
         if self.is_known(name) {
             return name;
         }
-        self.aliases.get(name).map(String::as_str).unwrap_or(name)
+        if let Some(id) = self.aliases.get(name) {
+            return id;
+        }
+        self.pattern_aliases
+            .iter()
+            .filter(|(pattern, _)| crate::alias::glob_match(pattern, name))
+            .max_by_key(|(pattern, _)| crate::alias::literal_prefix(pattern).len())
+            .map(|(_, id)| id.as_str())
+            .unwrap_or(name)
     }
 
     pub fn routes(&self, model_id: &str) -> &[Route] {
@@ -295,7 +304,11 @@ fn load_snapshot(con: &Connection, home: &Path) -> rusqlite::Result<Snapshot> {
     let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
     for row in rows {
         let (alias, model_id) = row?;
-        snap.aliases.insert(alias, model_id);
+        if crate::alias::is_pattern(&alias) {
+            snap.pattern_aliases.push((alias, model_id));
+        } else {
+            snap.aliases.insert(alias, model_id);
+        }
     }
     let mut stmt = tx.prepare(
         "SELECT model_id, COALESCE(CAST(strftime('%s', installed_at) AS INTEGER), 0), COALESCE(default_ctx, 0), local_path FROM installed_models",
@@ -499,6 +512,24 @@ mod tests {
         let snap = GatewayCache::open(dir.path()).exact();
         assert_eq!(snap.resolve_model("org/small"), "org/small");
         assert_eq!(snap.resolve_model("org/big"), "org/big");
+    }
+
+    #[test]
+    fn pattern_alias_resolves_by_longest_literal_prefix() {
+        let dir = tempfile::tempdir().unwrap();
+        let other = db::open(dir.path()).unwrap();
+        insert_instance(&other, "inst-a", "org/general", 30003, "RUNNING", None);
+        insert_instance(&other, "inst-b", "org/haiku", 30004, "RUNNING", None);
+        other
+            .execute(
+                "INSERT INTO model_aliases (alias, model_id) VALUES ('claude-*', 'org/general'), ('claude-haiku-*', 'org/haiku')",
+                [],
+            )
+            .unwrap();
+        let snap = GatewayCache::open(dir.path()).exact();
+        assert_eq!(snap.resolve_model("claude-haiku-4.5"), "org/haiku");
+        assert_eq!(snap.resolve_model("claude-opus-4.5"), "org/general");
+        assert_eq!(snap.resolve_model("gpt-4"), "gpt-4");
     }
 
     #[test]
