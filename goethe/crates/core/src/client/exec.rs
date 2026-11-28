@@ -278,8 +278,7 @@ fn db(home: &Path) -> Result<rusqlite::Connection, Failure> {
 }
 
 fn run(home: &Path, v: &Verified, engines: &Engines, now_ms: u64) -> Result<Option<Value>, Failure> {
-    // One action, through the functions the CLI and goethed's local RPC call; a sealed secret is the only secret that leaves.
-    let cmd_id = &v.command.cmd_id;
+    // One action, through the functions the CLI and goethed's local RPC call; the node never sees a raw key secret.
     let failed = |e: String| fail(Code::CmdFailed, e);
     match &v.action {
         Action::ModelLoad(a) => {
@@ -307,16 +306,15 @@ fn run(home: &Path, v: &Verified, engines: &Engines, now_ms: u64) -> Result<Opti
             Ok(None)
         }
         Action::KeyCreate(a) => {
-            sealable(&a.browser_pub, cmd_id)?;
             let models = a.models.as_ref().map(|m| m.join(","));
-            let (key_id, token) = crate::security::create_key(home, &a.name, None, a.expires.as_deref(), models.as_deref(), false).map_err(|e| fail(Code::RemoteArgs, e))?;
-            sealed(&a.browser_pub, cmd_id, &key_id, &token)
+            let key_id = crate::security::create_key_from_hash(home, &a.name, &a.key_hash, &a.prefix, a.expires.as_deref(), models.as_deref())
+                .map_err(|e| fail(Code::RemoteArgs, e))?;
+            Ok(Some(json!({ "key_id": key_id })))
         }
         Action::KeyRotate(a) => {
-            sealable(&a.browser_pub, cmd_id)?;
             not_admin(home, &a.key_id, "gets a new secret only at the machine (goethe api keys rotate)")?;
-            let token = crate::security::rotate_secret(home, &a.key_id).map_err(failed)?;
-            sealed(&a.browser_pub, cmd_id, &a.key_id, &token)
+            crate::security::rotate_from_hash(home, &a.key_id, &a.key_hash, &a.prefix).map_err(failed)?;
+            Ok(Some(json!({ "key_id": a.key_id })))
         }
         Action::KeyRevoke(a) => {
             not_admin(home, &a.key_id, "is revoked only at the machine (goethe api keys)")?;
@@ -331,22 +329,12 @@ fn run(home: &Path, v: &Verified, engines: &Engines, now_ms: u64) -> Result<Opti
     }
 }
 
-fn sealable(browser_pub: &str, cmd_id: &str) -> Result<(), Failure> {
-    // Checked before a secret exists, so a key the browser could never open is not made or rotated.
-    goethe_proto::seal(browser_pub, cmd_id, "", b"").map(|_| ()).ok_or_else(|| fail(Code::RemoteArgs, "the one-time browser key is not a P-256 point"))
-}
-
-fn sealed(browser_pub: &str, cmd_id: &str, key_id: &str, token: &str) -> Result<Option<Value>, Failure> {
-    let s = goethe_proto::seal(browser_pub, cmd_id, key_id, token.as_bytes()).ok_or_else(|| fail(Code::CmdFailed, "sealing the secret failed"))?;
-    Ok(Some(json!({ "key_id": key_id, "prefix": &token[..14], "sealed": s })))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::client::link::{Credentials, Secret, Workspace};
-    use goethe_proto::testkit::{Browser, Passkey};
-    use goethe_proto::{Command, Sealed, COMMAND_SCHEMA};
+    use goethe_proto::testkit::Passkey;
+    use goethe_proto::{Command, COMMAND_SCHEMA};
 
     const NOW: u64 = 1_800_000_000_000;
 
@@ -517,34 +505,32 @@ mod tests {
         assert_eq!(refusal(&send(h.path(), &member.sign(&[after]).remove(0), NOW)), Some(Refusal::KeyUnknown));
     }
 
-    fn opened(browser: Browser, events: &[CommandEvent], cmd_id: &str) -> (String, String) {
-        let r = done(events).1.unwrap();
-        let sealed: Sealed = serde_json::from_value(r["sealed"].clone()).unwrap();
-        let key_id = r["key_id"].as_str().unwrap().to_string();
-        let secret = String::from_utf8(browser.open(&sealed, cmd_id, &key_id).unwrap()).unwrap();
-        assert!(secret.starts_with(r["prefix"].as_str().unwrap()));
-        (key_id, secret)
+    fn hash_of(secret: &str) -> String {
+        crate::security::token_hash(secret)
     }
 
     #[test]
-    fn a_new_or_rotated_secret_reaches_only_the_browser_that_asked() {
+    fn create_and_rotate_store_only_the_hash_the_caller_sends() {
         let h = linked();
         let pk = pinned(h.path(), Kind::Keys);
-        let browser = Browser::new();
-        let create = json!({ "name": "phone", "models": ["org/m"], "browser_pub": browser.public_b64() });
+        let secret = "goethe_sk_0123456789abcdef";
+        let create = json!({ "name": "phone", "models": ["org/m"], "key_hash": hash_of(secret), "prefix": &secret[..14] });
         let events = send(h.path(), &pk.sign(&[cmd("c1", "api.key.create", create)]).remove(0), NOW);
-        let (key_id, secret) = opened(browser, &events, "c1");
+        let (ok, result, _) = done(&events);
+        assert!(ok);
+        let key_id = result.unwrap()["key_id"].as_str().unwrap().to_string();
         let stored = std::fs::read_to_string(h.path().join(SEEN_FILE)).unwrap();
-        assert!(!stored.contains(&secret), "the outcome keeps only the sealed secret");
+        assert!(!stored.contains(secret), "the raw secret never reaches the node");
         let con = crate::db::open(h.path()).unwrap();
         let (hash, admin, scope): (String, bool, String) = con.query_row("SELECT token_hash, is_admin, model_scope FROM api_keys WHERE key_id = ?1", [&key_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
-        assert_eq!((hash, admin, scope.as_str()), (crate::security::token_hash(&secret), false, "org/m"));
-        let browser = Browser::new();
-        let rotate = json!({ "key_id": key_id, "browser_pub": browser.public_b64() });
-        let (_, fresh) = opened(browser, &send(h.path(), &pk.sign(&[cmd("c2", "api.key.rotate", rotate)]).remove(0), NOW), "c2");
-        assert_ne!(fresh, secret);
+        assert_eq!((hash, admin, scope.as_str()), (hash_of(secret), false, "org/m"));
+        let fresh = "goethe_sk_fedcba9876543210";
+        let rotate = json!({ "key_id": key_id, "key_hash": hash_of(fresh), "prefix": &fresh[..14] });
+        assert!(done(&send(h.path(), &pk.sign(&[cmd("c2", "api.key.rotate", rotate)]).remove(0), NOW)).0);
+        let hash: String = con.query_row("SELECT token_hash FROM api_keys WHERE key_id = ?1", [&key_id], |r| r.get(0)).unwrap();
+        assert_eq!(hash, hash_of(fresh));
         let (admin_id, _) = crate::security::create_key(h.path(), "ops", None, None, None, true).unwrap();
-        let rotate = json!({ "key_id": admin_id, "browser_pub": Browser::new().public_b64() });
+        let rotate = json!({ "key_id": admin_id, "key_hash": hash_of("goethe_sk_aaaaaaaaaaaaaaaa"), "prefix": "goethe_sk_aaaa" });
         assert_eq!(done(&send(h.path(), &pk.sign(&[cmd("c3", "api.key.rotate", rotate)]).remove(0), NOW)).2.as_deref(), Some("REMOTE_ARGS"));
         let revoke = json!({ "key_id": admin_id });
         assert_eq!(done(&send(h.path(), &pk.sign(&[cmd("c4", "api.key.revoke", revoke)]).remove(0), NOW)).2.as_deref(), Some("REMOTE_ARGS"));

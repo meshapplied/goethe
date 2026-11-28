@@ -1,11 +1,8 @@
-// Test helpers (feature testkit): a software passkey that signs like a browser, and the browser that opens a sealed secret.
+// Test helpers (feature testkit): a software passkey that signs commands like a browser would.
 
 use crate::command::{prepare, Command, SignedCommand, TrustEntry};
-use crate::seal::{aad, aead_key, Sealed};
 use crate::webauthn::{Assertion, USER_PRESENT, USER_VERIFIED};
-use crate::{b64, sha256, unb64, Kind, CONSOLE_ORIGIN, RP_ID};
-use ring::aead::{Aad, Nonce};
-use ring::agreement::{agree_ephemeral, EphemeralPrivateKey, UnparsedPublicKey, ECDH_P256};
+use crate::{b64, sha256, Kind, CONSOLE_ORIGIN, RP_ID};
 use ring::rand::SystemRandom;
 use ring::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_ASN1_SIGNING};
 
@@ -59,38 +56,5 @@ impl Passkey {
             .into_iter()
             .map(|body_b64| SignedCommand { manifest_b64: p.manifest_b64.clone(), body_b64, assertion: assertion.clone() })
             .collect()
-    }
-}
-
-pub struct Browser {
-    key: EphemeralPrivateKey,
-    public: Vec<u8>,
-}
-
-impl Browser {
-    pub fn new() -> Self {
-        let key = EphemeralPrivateKey::generate(&ECDH_P256, &SystemRandom::new()).expect("p256 key");
-        let public = key.compute_public_key().expect("public key").as_ref().to_vec();
-        Browser { key, public }
-    }
-
-    pub fn public_b64(&self) -> String {
-        b64(&self.public)
-    }
-
-    pub fn open(self, sealed: &Sealed, cmd_id: &str, key_id: &str) -> Option<Vec<u8>> {
-        // The WebCrypto side: same ECDH, HKDF and AES-GCM, decrypting in memory.
-        let peer = unb64(&sealed.node_pub)?;
-        let key = agree_ephemeral(self.key, &UnparsedPublicKey::new(&ECDH_P256, peer), |z| aead_key(z, cmd_id)).ok()??;
-        let nonce: [u8; 12] = unb64(&sealed.nonce_b64)?.try_into().ok()?;
-        let mut buf = unb64(&sealed.ct_b64)?;
-        let plain = key.open_in_place(Nonce::assume_unique_for_key(nonce), Aad::from(aad(cmd_id, key_id)), &mut buf).ok()?;
-        Some(plain.to_vec())
-    }
-}
-
-impl Default for Browser {
-    fn default() -> Self {
-        Self::new()
     }
 }

@@ -305,21 +305,8 @@ fn authenticate(
 }
 
 fn client_token(headers: &HeaderMap) -> Option<&str> {
-    // Bearer in Authorization or x-litellm-api-key, else a bare key in x-litellm-api-key, x-api-key (Anthropic) or api-key (Azure).
-    let get = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
-    get(AUTHORIZATION.as_str())
-        .and_then(parse_bearer)
-        .or_else(|| get("x-litellm-api-key").map(|v| parse_bearer(v).unwrap_or(v.trim())))
-        .or_else(|| get("x-api-key").or_else(|| get("api-key")).map(str::trim))
-        .filter(|t| !t.is_empty() && !t.contains(|c: char| c.is_ascii_whitespace()))
-}
-
-fn parse_bearer(raw: &str) -> Option<&str> {
-    // "Bearer <token>": case-insensitive scheme, any surrounding or separating whitespace, one token.
-    let (scheme, rest) = raw.trim().split_once(|c: char| c.is_ascii_whitespace())?;
-    let token = rest.trim();
-    (scheme.eq_ignore_ascii_case("bearer") && !token.is_empty() && !token.contains(|c: char| c.is_ascii_whitespace()))
-        .then_some(token)
+    // X-Goethe-Key first; Authorization/x-litellm-api-key/x-api-key/api-key only carry a goethe key, never a vendor credential.
+    crate::goethe_key::extract(headers)
 }
 
 fn gcra_check(tats: &mut HashMap<String, Instant>, key_id: &str, rpm: i64, now: Instant) -> Option<u64> {
@@ -1753,19 +1740,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn bearer_parsing() {
-        assert_eq!(parse_bearer("Bearer abc"), Some("abc"));
-        assert_eq!(parse_bearer("bearer abc"), Some("abc"));
-        assert_eq!(parse_bearer("BEARER   abc  "), Some("abc"));
-        assert_eq!(parse_bearer("  Bearer\tabc"), Some("abc"));
-        assert_eq!(parse_bearer("Bearer"), None);
-        assert_eq!(parse_bearer("Bearer "), None);
-        assert_eq!(parse_bearer("Basic abc"), None);
-        assert_eq!(parse_bearer("Bearer a b"), None);
-        assert_eq!(parse_bearer("Bearerabc"), None);
-    }
-
-    #[test]
     fn the_model_of_a_transcription_upload_is_its_form_field() {
         let body = b"--XyZ\r\nContent-Disposition: form-data; name=\"file\"; filename=\"model.wav\"\r\nContent-Type: audio/wav\r\n\r\nRIFF..model..\r\n\
 --XyZ\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\norg/asr\r\n--XyZ\r\nContent-Disposition: form-data; name=\"language\"\r\n\r\nen\r\n--XyZ--\r\n";
@@ -1961,21 +1935,6 @@ mod tests {
         assert!(api_route("/v1").is_none() && api_route("/v1x/models").is_none() && api_route("/metrics").is_none());
         assert!(is_anthropic("/messages") && is_anthropic("/v1/messages/count_tokens") && !is_anthropic("/v1/responses"));
 
-        let with = |pairs: &[(&'static str, &'static str)]| {
-            let mut h = HeaderMap::new();
-            for (k, v) in pairs {
-                h.insert(*k, HeaderValue::from_static(v));
-            }
-            h
-        };
-        assert_eq!(client_token(&with(&[("authorization", "Bearer a")])), Some("a"));
-        assert_eq!(client_token(&with(&[("x-litellm-api-key", "Bearer b")])), Some("b"));
-        assert_eq!(client_token(&with(&[("x-litellm-api-key", "b2")])), Some("b2"));
-        assert_eq!(client_token(&with(&[("x-api-key", "c")])), Some("c"));
-        assert_eq!(client_token(&with(&[("api-key", "d")])), Some("d"));
-        assert_eq!(client_token(&with(&[("authorization", "Basic z"), ("x-api-key", "c")])), Some("c"));
-        assert_eq!(client_token(&with(&[("x-api-key", "a b")])), None);
-        assert_eq!(client_token(&HeaderMap::new()), None);
     }
 
     #[tokio::test]

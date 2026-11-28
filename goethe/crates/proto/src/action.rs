@@ -149,7 +149,8 @@ pub struct KeyCreate {
     pub models: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires: Option<String>,
-    pub browser_pub: String,
+    pub key_hash: String,
+    pub prefix: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -162,7 +163,8 @@ pub struct KeyRef {
 #[serde(deny_unknown_fields)]
 pub struct KeyRotate {
     pub key_id: String,
-    pub browser_pub: String,
+    pub key_hash: String,
+    pub prefix: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -278,9 +280,9 @@ impl Action {
             Action::ModelUnload(a) => !a.instance_id.is_empty(),
             Action::ModelRemove(a) => !a.model_id.is_empty(),
             Action::GpuAllow(a) | Action::GpuDeny(a) => !a.gpus.is_empty(),
-            Action::KeyCreate(a) => !a.name.is_empty() && p256_point(&a.browser_pub),
+            Action::KeyCreate(a) => !a.name.is_empty() && key_hash_valid(&a.key_hash) && prefix_valid(&a.prefix),
             Action::KeyRevoke(a) | Action::TrustRemove(a) => !a.key_id.is_empty(),
-            Action::KeyRotate(a) => !a.key_id.is_empty() && p256_point(&a.browser_pub),
+            Action::KeyRotate(a) => !a.key_id.is_empty() && key_hash_valid(&a.key_hash) && prefix_valid(&a.prefix),
             Action::Expose(_) | Action::UpdateRollback(_) => true,
             Action::Allow(a) => a.add.as_deref().unwrap_or_default().iter().all(|c| !everyone(c)),
             Action::Share(a) => {
@@ -301,6 +303,16 @@ fn everyone(cidr: &str) -> bool {
 
 fn p256_point(text: &str) -> bool {
     unb64(text).is_some_and(|b| b.len() == 65 && b[0] == 4)
+}
+
+fn key_hash_valid(text: &str) -> bool {
+    // The browser-computed SHA-256 of a secret it keeps to itself: 64 lowercase hex characters.
+    text.len() == 64 && text.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn prefix_valid(text: &str) -> bool {
+    // goethe_sk_ plus four hex characters, enough to recognize a key without revealing it.
+    text.len() == 14 && text.starts_with("goethe_sk_") && text[10..].bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 #[cfg(test)]
