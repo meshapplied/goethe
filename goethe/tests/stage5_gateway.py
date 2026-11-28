@@ -208,16 +208,19 @@ def _gateway(goethe: Path, home: Path, gpu: int, g2: int) -> None:
             "models list includes pattern alias",
         )
         gemini_body = json.dumps({"contents": [{"role": "user", "parts": [{"text": "hi"}]}]}).encode()
-        code, gbody = http_post(f"{base}/v1beta/models/ma-anything:generateContent", gemini_body, {"x-goog-api-key": token})
+        goog_key = {"x-goog-api-key": token}
+        v1beta = f"{base}/v1beta/models"
+        code, gbody = http_post(f"{v1beta}/ma-anything:generateContent", gemini_body, goog_key)
         check(code == 200, f"gemini generateContent via pattern alias, got {code}: {gbody!r}")
         gjson = json.loads(gbody)
         gtext = gjson.get("candidates", [{}])[0].get("content", {}).get("parts", [{}])[0].get("text", "")
         check("model=ma" in gtext, "gemini reply carries the engine's own text")
-        code, _ = http_post(f"{base}/v1beta/models/ma:generateContent", gemini_body, {"x-goog-api-key": "goethe_sk_not_real"})
+        bad_key = {"x-goog-api-key": "goethe_sk_not_real"}
+        code, _ = http_post(f"{v1beta}/ma:generateContent", gemini_body, bad_key)
         check(code == 401, "gemini rejects an unrecognized key")
-        code, _ = http_post(f"{base}/v1beta/models/ma:generateContent", gemini_body, {"Authorization": f"Bearer {token}"})
+        code, _ = http_post(f"{v1beta}/ma:generateContent", gemini_body, {"Authorization": f"Bearer {token}"})
         check(code == 401, "gemini ignores a bearer header, only x-goog-api-key or ?key= count")
-        code, gbody = http_post(f"{base}/v1beta/models/missing-xyz:generateContent", gemini_body, {"x-goog-api-key": token})
+        code, gbody = http_post(f"{v1beta}/missing-xyz:generateContent", gemini_body, goog_key)
         check(
             code == 404 and json.loads(gbody).get("error", {}).get("status") == "NOT_FOUND",
             "gemini unknown model is a Gemini-shaped 404",
