@@ -22,7 +22,7 @@ use tokio::net::UnixListener as TokioUnixListener;
 use tokio::signal::unix::{signal, SignalKind};
 
 fn check_settings_file(home: &std::path::Path) {
-    // goethe.toml is read once at startup (no hot reload); a public expose named there never bypasses the allowlist.
+    // goethe.toml is read once at startup (no hot reload); bad values and unknown keys are reported, never fatal.
     let s = match settings::Settings::load(home) {
         Ok(s) => s,
         Err(e) => {
@@ -32,11 +32,6 @@ fn check_settings_file(home: &std::path::Path) {
     };
     for w in &s.warnings {
         eprintln!("{w}");
-    }
-    if s.api_expose.value == Some(goethe_core::configure::Mode::Public) {
-        if let Err(e) = settings::check_public_expose_allowed() {
-            eprintln!("{e}");
-        }
     }
 }
 

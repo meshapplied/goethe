@@ -50,19 +50,6 @@ pub struct ConnectDefaults {
     pub fast_model: Option<String>,
 }
 
-pub fn read_connect_defaults(doc_text: Option<&str>) -> ConnectDefaults {
-    // goethe.toml's [connect] table, if the file parses; absent or malformed yields no defaults.
-    let Some(text) = doc_text else {
-        return ConnectDefaults { model: None, fast_model: None };
-    };
-    let Ok(table) = text.parse::<toml::Table>() else {
-        return ConnectDefaults { model: None, fast_model: None };
-    };
-    let connect = table.get("connect").and_then(|v| v.as_table());
-    let get = |k: &str| connect.and_then(|t| t.get(k)).and_then(|v| v.as_str()).map(String::from);
-    ConnectDefaults { model: get("model"), fast_model: get("fast_model") }
-}
-
 pub fn pick_models(
     available: &[ModelSize],
     cli_model: Option<&str>,
@@ -93,8 +80,8 @@ pub fn pick_models(
 pub const MARKER_BEGIN: &str = "# goethe connect: begin";
 pub const MARKER_END: &str = "# goethe connect: end";
 
-pub fn codex_merge(existing: &str, node_url: &str, header_mode: bool) -> Result<String, String> {
-    // Adds [model_providers.goethe] and [profiles.goethe]; never touches any other table, including the user's default provider.
+pub fn codex_merge(existing: &str, node_url: &str, key: &str) -> Result<String, String> {
+    // Adds [model_providers.goethe] (goethe key in X-Goethe-Key) and [profiles.goethe]; never touches any other table, including the user's default provider.
     let mut doc = existing.parse::<DocumentMut>().map_err(|e| format!("~/.codex/config.toml: {e}"))?;
     let providers = doc.entry("model_providers").or_insert(table());
     let providers = providers.as_table_mut().ok_or("model_providers is not a table in ~/.codex/config.toml")?;
@@ -102,13 +89,9 @@ pub fn codex_merge(existing: &str, node_url: &str, header_mode: bool) -> Result<
     goethe_provider["name"] = value("goethe");
     goethe_provider["base_url"] = value(format!("{node_url}/v1"));
     goethe_provider["wire_api"] = value("chat");
-    if header_mode {
-        let mut headers = toml_edit::Table::new();
-        headers["X-Goethe-Key"] = value("env:GOETHE_API_KEY");
-        goethe_provider["http_headers"] = Item::Table(headers);
-    } else {
-        goethe_provider["env_key"] = value("GOETHE_API_KEY");
-    }
+    let mut headers = toml_edit::InlineTable::new();
+    headers.insert("X-Goethe-Key", key.into());
+    goethe_provider["http_headers"] = value(headers);
     providers["goethe"] = Item::Table(goethe_provider);
 
     let profiles = doc.entry("profiles").or_insert(table());
@@ -139,17 +122,30 @@ pub fn codex_remove(existing: &str) -> Result<String, String> {
     Ok(doc.to_string())
 }
 
+pub fn shell_quote(v: &str) -> String {
+    // Single-quotes a value for /bin/sh so node URLs, keys and model ids from a remote node can never run as code.
+    format!("'{}'", v.replace('\'', "'\\''"))
+}
+
 pub fn claude_launcher(node_url: &str, key: &str, model: &str, fast_model: &str) -> String {
     // A session-scoped exec wrapper: the normal claude login and ~/.claude/settings.json are never touched.
     format!(
-        "#!/bin/sh\n# goethe connect: launches claude against this goethe node for this session only\nexport ANTHROPIC_BASE_URL={node_url}\nexport ANTHROPIC_AUTH_TOKEN={key}\nexport ANTHROPIC_MODEL={model}\nexport ANTHROPIC_DEFAULT_HAIKU_MODEL={fast_model}\nexport CLAUDE_CODE_SUBAGENT_MODEL={fast_model}\nexec claude \"$@\"\n"
+        "#!/bin/sh\n# goethe connect: launches claude against this goethe node for this session only\nexport ANTHROPIC_BASE_URL={}\nexport ANTHROPIC_AUTH_TOKEN={}\nexport ANTHROPIC_MODEL={}\nexport ANTHROPIC_DEFAULT_HAIKU_MODEL={}\nexport CLAUDE_CODE_SUBAGENT_MODEL={}\nexec claude \"$@\"\n",
+        shell_quote(node_url),
+        shell_quote(key),
+        shell_quote(model),
+        shell_quote(fast_model),
+        shell_quote(fast_model)
     )
 }
 
 pub fn gemini_launcher(node_url: &str, key: &str, model: &str) -> String {
     // A session-scoped exec wrapper: ~/.gemini auth is never touched.
     format!(
-        "#!/bin/sh\n# goethe connect: launches gemini against this goethe node for this session only\nexport GOOGLE_GEMINI_BASE_URL={node_url}\nexport GEMINI_API_KEY={key}\nexport GEMINI_MODEL={model}\nexec gemini \"$@\"\n"
+        "#!/bin/sh\n# goethe connect: launches gemini against this goethe node for this session only\nexport GOOGLE_GEMINI_BASE_URL={}\nexport GEMINI_API_KEY={}\nexport GEMINI_MODEL={}\nexec gemini \"$@\"\n",
+        shell_quote(node_url),
+        shell_quote(key),
+        shell_quote(model)
     )
 }
 
@@ -203,48 +199,27 @@ mod tests {
     }
 
     #[test]
-    fn reads_connect_section_from_goethe_toml() {
-        let text = "[connect]\nmodel = \"org/big\"\nfast_model = \"org/small\"\n";
-        let d = read_connect_defaults(Some(text));
-        assert_eq!(d.model.as_deref(), Some("org/big"));
-        assert_eq!(d.fast_model.as_deref(), Some("org/small"));
-    }
-
-    #[test]
-    fn missing_or_malformed_goethe_toml_yields_no_defaults() {
-        assert_eq!(read_connect_defaults(None), ConnectDefaults { model: None, fast_model: None });
-        assert_eq!(read_connect_defaults(Some("not valid [[[")), ConnectDefaults { model: None, fast_model: None });
-    }
-
-    #[test]
     fn codex_merge_adds_provider_and_profile_without_touching_other_keys() {
         let existing = "model = \"gpt-5\"\n\n[model_providers.openai]\nname = \"OpenAI\"\n";
-        let merged = codex_merge(existing, "https://node.example/api", false).unwrap();
+        let merged = codex_merge(existing, "https://node.example/api", "goethe_sk_test").unwrap();
         assert!(merged.contains("model = \"gpt-5\""), "{merged}");
         assert!(merged.contains("[model_providers.openai]"), "{merged}");
         assert!(merged.contains("[model_providers.goethe]"), "{merged}");
         assert!(merged.contains("base_url = \"https://node.example/api/v1\""), "{merged}");
-        assert!(merged.contains("env_key = \"GOETHE_API_KEY\""), "{merged}");
+        assert!(merged.contains("X-Goethe-Key = \"goethe_sk_test\""), "{merged}");
         assert!(merged.contains("[profiles.goethe]"), "{merged}");
     }
 
     #[test]
-    fn codex_merge_with_header_mode_sets_http_headers_not_env_key() {
-        let merged = codex_merge("", "https://node", true).unwrap();
-        assert!(merged.contains("X-Goethe-Key"), "{merged}");
-        assert!(!merged.contains("env_key"), "{merged}");
-    }
-
-    #[test]
     fn codex_merge_is_idempotent() {
-        let once = codex_merge("", "https://node", false).unwrap();
-        let twice = codex_merge(&once, "https://node", false).unwrap();
+        let once = codex_merge("", "https://node", "goethe_sk_test").unwrap();
+        let twice = codex_merge(&once, "https://node", "goethe_sk_test").unwrap();
         assert_eq!(once, twice);
     }
 
     #[test]
     fn codex_set_model_fills_profile_model() {
-        let merged = codex_merge("", "https://node", false).unwrap();
+        let merged = codex_merge("", "https://node", "goethe_sk_test").unwrap();
         let with_model = codex_set_model(&merged, "org/model").unwrap();
         assert!(with_model.contains("model = \"org/model\""), "{with_model}");
     }
@@ -252,7 +227,7 @@ mod tests {
     #[test]
     fn codex_remove_reverses_merge_and_keeps_user_keys() {
         let existing = "model = \"gpt-5\"\n\n[model_providers.openai]\nname = \"OpenAI\"\n\n[profiles.default]\nmodel_provider = \"openai\"\n";
-        let merged = codex_merge(existing, "https://node", false).unwrap();
+        let merged = codex_merge(existing, "https://node", "goethe_sk_test").unwrap();
         let removed = codex_remove(&merged).unwrap();
         assert!(!removed.contains("goethe"), "{removed}");
         assert!(removed.contains("model = \"gpt-5\""), "{removed}");
@@ -271,11 +246,11 @@ mod tests {
     fn claude_launcher_never_touches_login_and_sets_session_env() {
         let script = claude_launcher("https://node", "goethe_sk_x", "org/big", "org/small");
         assert!(script.starts_with("#!/bin/sh\n"));
-        assert!(script.contains("ANTHROPIC_BASE_URL=https://node"));
-        assert!(script.contains("ANTHROPIC_AUTH_TOKEN=goethe_sk_x"));
-        assert!(script.contains("ANTHROPIC_MODEL=org/big"));
-        assert!(script.contains("ANTHROPIC_DEFAULT_HAIKU_MODEL=org/small"));
-        assert!(script.contains("CLAUDE_CODE_SUBAGENT_MODEL=org/small"));
+        assert!(script.contains("ANTHROPIC_BASE_URL='https://node'"));
+        assert!(script.contains("ANTHROPIC_AUTH_TOKEN='goethe_sk_x'"));
+        assert!(script.contains("ANTHROPIC_MODEL='org/big'"));
+        assert!(script.contains("ANTHROPIC_DEFAULT_HAIKU_MODEL='org/small'"));
+        assert!(script.contains("CLAUDE_CODE_SUBAGENT_MODEL='org/small'"));
         assert!(script.contains("exec claude"));
         assert!(!script.contains("settings.json"));
     }
@@ -283,9 +258,9 @@ mod tests {
     #[test]
     fn gemini_launcher_sets_session_env_only() {
         let script = gemini_launcher("https://node", "goethe_sk_x", "org/big");
-        assert!(script.contains("GOOGLE_GEMINI_BASE_URL=https://node"));
-        assert!(script.contains("GEMINI_API_KEY=goethe_sk_x"));
-        assert!(script.contains("GEMINI_MODEL=org/big"));
+        assert!(script.contains("GOOGLE_GEMINI_BASE_URL='https://node'"));
+        assert!(script.contains("GEMINI_API_KEY='goethe_sk_x'"));
+        assert!(script.contains("GEMINI_MODEL='org/big'"));
         assert!(script.contains("exec gemini"));
     }
 
@@ -303,5 +278,15 @@ mod tests {
         assert_eq!(Harness::parse("Claude").unwrap(), Harness::Claude);
         assert_eq!(Harness::parse("CODEX").unwrap(), Harness::Codex);
         assert!(Harness::parse("chatgpt").is_err());
+    }
+
+    #[test]
+    fn launchers_quote_remote_values_so_they_never_run_as_code() {
+        let evil = "m$(touch /tmp/pwned)';rm -rf ~;'";
+        let script = claude_launcher("https://n", "goethe_sk_x", evil, evil);
+        assert!(script.contains(&shell_quote(evil)), "{script}");
+        assert!(!script.contains("=m$("), "{script}");
+        let out = std::process::Command::new("sh").arg("-c").arg(format!("x={}; printf %s \"$x\"", shell_quote(evil))).output().unwrap();
+        assert_eq!(String::from_utf8(out.stdout).unwrap(), evil);
     }
 }

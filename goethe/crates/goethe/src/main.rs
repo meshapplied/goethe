@@ -1591,7 +1591,6 @@ fn config_show_text(s: &Settings) -> String {
     };
     let mut lines = vec![
         field("api.port", s.api_port.value.map(|v| v.to_string()), s.api_port.source),
-        field("api.expose", s.api_expose.value.map(|m| format!("{m:?}").to_ascii_lowercase()), s.api_expose.source),
         field("models.default", s.models_default.value.clone(), s.models_default.source),
         field("models.fast", s.models_fast.value.clone(), s.models_fast.source),
         field("connect.node_url", s.connect_node_url.value.clone(), s.connect_node_url.source),
@@ -1615,7 +1614,6 @@ fn do_config_show(json: bool) -> Result<(), String> {
             serde_json::json!({
                 "api": {
                     "port": field(s.api_port.value.map(|v| v.to_string()), s.api_port.source),
-                    "expose": field(s.api_expose.value.map(|m| format!("{m:?}").to_ascii_lowercase()), s.api_expose.source),
                 },
                 "models": {
                     "default": field(s.models_default.value.clone(), s.models_default.source),

@@ -531,7 +531,7 @@ node_url = "https://node.example.com"
 | `goethe config status` | The effective values and whether each comes from an environment variable, the file, or Goethe's default |
 | `goethe config edit` | Open it in `$EDITOR`, writing a commented template first if it does not exist |
 
-`goethed` and `goethe` read `goethe.toml` at startup; there is no hot reload, so `goethe down && goethe up` (or a reboot) picks up a change. Setting `[api] expose = "public"` in the file never opens the gateway by itself: Goethe still requires a client already on the allowlist from an earlier, explicit `goethe api expose public --allow <their-ip>/32 --yes`; without one it refuses to bind publicly and says so, the same fail-closed rule the command itself follows.
+`goethed` and `goethe` read `goethe.toml` at startup; there is no hot reload, so `goethe down && goethe up` (or a reboot) picks up a change. Network exposure is not a file setting: use `goethe api expose`, which keeps its allowlist and confirmation rules.
 
 ### Environment variables
 

@@ -1,6 +1,8 @@
 // goethe connect: wires each coding harness (Codex, Claude, Gemini, Cursor) to this node, next to its own vendor auth.
 
 use goethe_core::connect::{self, ConnectDefaults, Harness, ModelSize};
+use goethe_core::settings::Settings;
+use std::os::unix::fs::OpenOptionsExt;
 use goethe_core::paths::{goethe_home, write_private};
 use goethe_core::{nginx, security};
 use serde_json::Value;
@@ -21,7 +23,11 @@ pub struct ConnectOpts {
 pub fn run(opts: ConnectOpts) -> Result<(), String> {
     // One pass per harness; a dry run reports what would change without touching any file.
     let home = goethe_home();
-    let node_url = opts.node_url.clone().unwrap_or_else(|| format!("https://{}", nginx::gateway_connect_addr(&home)));
+    let node_url = opts
+        .node_url
+        .clone()
+        .or_else(|| Settings::load(&home).ok().and_then(|s| s.connect_node_url.value))
+        .unwrap_or_else(|| format!("https://{}", nginx::gateway_connect_addr(&home)));
     for harness in &opts.targets {
         if opts.remove {
             remove_harness(*harness, &home)?;
@@ -30,11 +36,6 @@ pub fn run(opts: ConnectOpts) -> Result<(), String> {
         apply_harness(*harness, &home, &node_url, &opts)?;
     }
     Ok(())
-}
-
-fn goethe_toml_text(home: &Path) -> Option<String> {
-    // goethe.toml's [connect] defaults, read as plain text so connect.rs stays free of I/O.
-    std::fs::read_to_string(home.join("goethe.toml")).ok()
 }
 
 fn key_for(opts: &ConnectOpts) -> Result<String, String> {
@@ -82,7 +83,10 @@ fn local_loaded_ids() -> Vec<String> {
 }
 
 fn defaults(home: &Path) -> ConnectDefaults {
-    connect::read_connect_defaults(goethe_toml_text(home).as_deref())
+    match Settings::load(home) {
+        Ok(s) => ConnectDefaults { model: s.models_default.value, fast_model: s.models_fast.value },
+        Err(_) => ConnectDefaults { model: None, fast_model: None },
+    }
 }
 
 fn resolve_models(opts: &ConnectOpts, node_url: &str, key: &str) -> Result<(String, String), String> {
@@ -117,7 +121,7 @@ fn apply_harness(h: Harness, home: &Path, node_url: &str, opts: &ConnectOpts) ->
 fn apply_codex(home: &Path, node_url: &str, key: &str, opts: &ConnectOpts) -> Result<(), String> {
     let path = dirs_home().join(".codex/config.toml");
     let existing = std::fs::read_to_string(&path).unwrap_or_default();
-    let merged = connect::codex_merge(&existing, node_url, false)?;
+    let merged = connect::codex_merge(&existing, node_url, key)?;
     let (model, _) = resolve_models(opts, node_url, key)?;
     let merged = connect::codex_set_model(&merged, &model)?;
     if opts.dry_run {
@@ -126,7 +130,7 @@ fn apply_codex(home: &Path, node_url: &str, key: &str, opts: &ConnectOpts) -> Re
     }
     backup_once(&path)?;
     atomic_write_text(&path, &merged)?;
-    println!("codex: added profile 'goethe' to {} (model {model}); run codex --profile goethe or /model goethe", path.display());
+    println!("codex: added profile 'goethe' to {} (model {model}); run codex --profile goethe; the file now holds your goethe key and is mode 0600", path.display());
     let _ = home;
     Ok(())
 }
@@ -187,7 +191,13 @@ fn atomic_write_text(dest: &Path, text: &str) -> Result<(), String> {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
     let tmp = dest.with_extension("goethe.tmp");
-    let mut f = std::fs::File::create(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&tmp)
+        .map_err(|e| format!("{}: {e}", tmp.display()))?;
     f.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
     f.sync_all().map_err(|e| e.to_string())?;
     std::fs::rename(&tmp, dest).map_err(|e| format!("{}: {e}", dest.display()))
