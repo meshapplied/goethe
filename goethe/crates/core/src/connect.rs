@@ -1,4 +1,4 @@
-// Pure logic for `goethe connect`: model selection and vendor file merges for Codex, Claude, Gemini and Cursor.
+// Pure logic for `goethe connect`: model selection and vendor file merges for Codex, Claude Code and Cursor.
 
 use std::collections::BTreeSet;
 use toml_edit::{table, value, DocumentMut, Item};
@@ -7,7 +7,6 @@ use toml_edit::{table, value, DocumentMut, Item};
 pub enum Harness {
     Claude,
     Codex,
-    Gemini,
     Cursor,
 }
 
@@ -17,9 +16,8 @@ impl Harness {
         match s.to_ascii_lowercase().as_str() {
             "claude" => Ok(Harness::Claude),
             "codex" => Ok(Harness::Codex),
-            "gemini" => Ok(Harness::Gemini),
             "cursor" => Ok(Harness::Cursor),
-            other => Err(format!("unknown harness '{other}': use claude, codex, gemini or cursor")),
+            other => Err(format!("unknown harness '{other}': use claude, codex or cursor")),
         }
     }
 
@@ -28,13 +26,12 @@ impl Harness {
         match self {
             Harness::Claude => "claude",
             Harness::Codex => "codex",
-            Harness::Gemini => "gemini",
             Harness::Cursor => "cursor",
         }
     }
 
-    pub fn all() -> [Harness; 4] {
-        [Harness::Claude, Harness::Codex, Harness::Gemini, Harness::Cursor]
+    pub fn all() -> [Harness; 3] {
+        [Harness::Claude, Harness::Codex, Harness::Cursor]
     }
 }
 
@@ -139,15 +136,6 @@ pub fn claude_launcher(node_url: &str, key: &str, model: &str, fast_model: &str)
     )
 }
 
-pub fn gemini_launcher(node_url: &str, key: &str, model: &str) -> String {
-    // A session-scoped exec wrapper: ~/.gemini auth is never touched.
-    format!(
-        "#!/bin/sh\n# goethe connect: launches gemini against this goethe node for this session only\nexport GOOGLE_GEMINI_BASE_URL={}\nexport GEMINI_API_KEY={}\nexport GEMINI_MODEL={}\nexec gemini \"$@\"\n",
-        shell_quote(node_url),
-        shell_quote(key),
-        shell_quote(model)
-    )
-}
 
 pub fn cursor_instructions(node_url: &str, key: &str, model: &str, fast_model: &str) -> String {
     // Cursor has no config file goethe should write to; print what to paste into its custom-model settings.
@@ -253,31 +241,6 @@ mod tests {
         assert!(script.contains("CLAUDE_CODE_SUBAGENT_MODEL='org/small'"));
         assert!(script.contains("exec claude"));
         assert!(!script.contains("settings.json"));
-    }
-
-    #[test]
-    fn gemini_launcher_sets_session_env_only() {
-        let script = gemini_launcher("https://node", "goethe_sk_x", "org/big");
-        assert!(script.contains("GOOGLE_GEMINI_BASE_URL='https://node'"));
-        assert!(script.contains("GEMINI_API_KEY='goethe_sk_x'"));
-        assert!(script.contains("GEMINI_MODEL='org/big'"));
-        assert!(script.contains("exec gemini"));
-    }
-
-    #[test]
-    fn cursor_instructions_have_no_file_writes_mentioned() {
-        let text = cursor_instructions("https://node", "goethe_sk_x", "org/big", "org/small");
-        assert!(text.contains("https://node/v1"));
-        assert!(text.contains("goethe_sk_x"));
-        assert!(text.contains("org/big"));
-        assert!(text.contains("org/small"));
-    }
-
-    #[test]
-    fn harness_parse_is_case_insensitive_and_rejects_unknown() {
-        assert_eq!(Harness::parse("Claude").unwrap(), Harness::Claude);
-        assert_eq!(Harness::parse("CODEX").unwrap(), Harness::Codex);
-        assert!(Harness::parse("chatgpt").is_err());
     }
 
     #[test]

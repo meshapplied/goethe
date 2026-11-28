@@ -1,8 +1,6 @@
 // API multiplexer on 127.0.0.1 (persisted mux port): OpenAI, Anthropic and LiteLLM routes, key auth, metering, tracing, session notes and upstream auth.
 
 use crate::curator::{self, Gates};
-use crate::gemini;
-use crate::header_hygiene;
 use goethe_core::db;
 use goethe_core::engines;
 use goethe_core::gateway_cache::{GatewayCache, Route, Snapshot};
@@ -215,132 +213,10 @@ async fn dispatch(m: MuxRef, req: Request<Incoming>, rid: &str) -> Response<MuxB
         "/health/liveliness" | "/health/liveness" => json_response(StatusCode::OK, json!("I'm alive!")),
         "/health/readiness" => json_response(StatusCode::OK, json!({"status": "healthy"})),
         p if p.starts_with("/health/admin") => health_admin(m, req.headers()).await,
-        p if p.starts_with("/v1beta/models/") => gemini_dispatch(m, req, &path, rid).await,
         _ => api(m, req, &path, rid, false).await,
     }
 }
 
-fn gemini_error_response(status: u16, body: Value) -> Response<MuxBody> {
-    json_response(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST), body)
-}
-
-fn gemini_client_token(headers: &HeaderMap, query: Option<&str>) -> Option<String> {
-    // Gemini CLI sends its key as x-goog-api-key or ?key=; only one of them is read, never both merged.
-    headers
-        .get("x-goog-api-key")
-        .and_then(|v| v.to_str().ok())
-        .map(str::to_string)
-        .or_else(|| query.and_then(|q| query_param(q, "key")))
-}
-
-fn gemini_stream_response(bytes: &Bytes) -> Response<MuxBody> {
-    // The engine's chat-completions SSE stream, line by line, into Gemini streaming chunks.
-    let text = String::from_utf8_lossy(bytes);
-    let mut out = String::new();
-    for line in text.lines() {
-        let Some(data) = line.strip_prefix("data: ").or_else(|| line.strip_prefix("data:")) else {
-            continue;
-        };
-        let data = data.trim();
-        if data.is_empty() || data == "[DONE]" {
-            continue;
-        }
-        let Ok(chunk) = serde_json::from_str::<Value>(data) else {
-            continue;
-        };
-        if let Some(g) = gemini::from_chat_chunk(&chunk) {
-            out.push_str("data: ");
-            out.push_str(&serde_json::to_string(&g).unwrap_or_default());
-            out.push_str("\n\n");
-        }
-    }
-    let mut resp = Response::new(full(out));
-    resp.headers_mut().insert(CONTENT_TYPE, HeaderValue::from_static("text/event-stream"));
-    resp
-}
-
-async fn gemini_dispatch(m: MuxRef, req: Request<Incoming>, path: &str, rid: &str) -> Response<MuxBody> {
-    // Gemini CLI against a local model: authenticate with a goethe key only, resolve through aliases, translate to and from chat completions; never reaches a vendor.
-    if req.method() != Method::POST {
-        return gemini_error_response(404, gemini::GeminiError::NotFound(format!("no such Gemini route: {path}")).body());
-    }
-    let Some((raw_model, stream)) = gemini::parse_target(path) else {
-        return gemini_error_response(404, gemini::GeminiError::NotFound(format!("no such Gemini route: {path}")).body());
-    };
-    let query = req.uri().query().map(str::to_string);
-    let client_token = gemini_client_token(req.headers(), query.as_deref());
-    let Some(key_raw) = client_token.as_deref().and_then(gemini::accepted_goethe_key) else {
-        return gemini_error_response(401, gemini::GeminiError::BadRequest("missing or invalid goethe key".to_string()).body());
-    };
-    let Some(key) = m.cache.resolve_token(key_raw) else {
-        return gemini_error_response(401, gemini::GeminiError::BadRequest("invalid goethe key".to_string()).body());
-    };
-    if security::key_expired(&key.expires_at) {
-        return gemini_error_response(401, gemini::GeminiError::BadRequest("key expired".to_string()).body());
-    }
-    let snap = m.cache.exact();
-    if !snap.has_key(&key) {
-        return gemini_error_response(401, gemini::GeminiError::BadRequest("key revoked".to_string()).body());
-    }
-    let model = snap.resolve_model(&raw_model).to_string();
-    if !snap.is_known(&model) || !security::model_allowed(&key.model_scope, &model) {
-        return gemini_error_response(404, gemini::GeminiError::NotFound(format!("model {raw_model} is not available")).body());
-    }
-    let routes = snap.routes(&model);
-    let Some(route) = routes.iter().find(|r| !r.draining).cloned() else {
-        return gemini_error_response(404, gemini::GeminiError::NotFound(format!("model {raw_model} has no live instance")).body());
-    };
-    let _ = header_hygiene::strip_vendor_headers(req.headers());
-    let body = match Limited::new(req.into_body(), m.max_body).collect().await {
-        Ok(c) => c.to_bytes(),
-        Err(_) => return gemini_error_response(400, gemini::GeminiError::BadRequest("could not read the request body".to_string()).body()),
-    };
-    let gemini_body: Value = match serde_json::from_slice(&body) {
-        Ok(v) => v,
-        Err(e) => {
-            return gemini_error_response(
-                400,
-                gemini::GeminiError::BadRequest(format!("request body is not valid JSON: {e}")).body(),
-            )
-        }
-    };
-    let chat_req = match gemini::to_chat_request(&model, &gemini_body, stream) {
-        Ok(v) => v,
-        Err(e) => return gemini_error_response(e.status(), e.body()),
-    };
-    let payload = Bytes::from(serde_json::to_vec(&chat_req).unwrap_or_default());
-    let mut builder = Request::builder()
-        .method(Method::POST)
-        .uri(format!("http://127.0.0.1:{}/v1/chat/completions", route.port))
-        .header(CONTENT_TYPE, "application/json")
-        .header(X_REQUEST_ID, rid);
-    if let Some(k) = &route.engine_key {
-        builder = builder.header(AUTHORIZATION, format!("Bearer {k}"));
-    }
-    let Ok(engine_req) = builder.body(Full::new(payload)) else {
-        return gemini_error_response(502, gemini::GeminiError::NotFound("invalid upstream request".to_string()).body());
-    };
-    let answer = tokio::time::timeout(goethe_core::nginx::UPSTREAM_TIMEOUT, m.client.request(engine_req)).await;
-    let resp = match answer {
-        Ok(Ok(r)) => r,
-        _ => return gemini_error_response(502, gemini::GeminiError::NotFound("engine unreachable".to_string()).body()),
-    };
-    let status = resp.status();
-    let bytes = match Limited::new(resp.into_body(), JSON_USAGE_CAP).collect().await {
-        Ok(c) => c.to_bytes(),
-        Err(_) => return gemini_error_response(502, gemini::GeminiError::NotFound("engine reply too large".to_string()).body()),
-    };
-    if !status.is_success() {
-        return gemini_error_response(502, gemini::GeminiError::NotFound("engine returned an error".to_string()).body());
-    }
-    if stream {
-        return gemini_stream_response(&bytes);
-    }
-    match serde_json::from_slice::<Value>(&bytes) {
-        Ok(chat_resp) => json_response(StatusCode::OK, gemini::from_chat_response(&chat_resp)),
-        Err(_) => gemini_error_response(502, gemini::GeminiError::NotFound("engine reply was not valid JSON".to_string()).body()),
-    }
-}
 
 enum Api {
     Models,
@@ -471,9 +347,9 @@ fn scoped_models<'a>(snap: &'a Snapshot, key: &ResolvedKey) -> Vec<&'a str> {
 }
 
 fn scoped_aliases<'a>(snap: &'a Snapshot, key: &ResolvedKey) -> Vec<(&'a str, &'a str)> {
-    // Aliases, exact or pattern, whose target is a model the key may use and that is currently serving.
+    // Exact aliases whose target the key may use and is serving; patterns are not model names, so they resolve but are not listed.
     let serving = scoped_models(snap, key);
-    snap.alias_pairs().into_iter().filter(|(_, target)| serving.contains(target)).collect()
+    snap.alias_pairs().into_iter().filter(|(alias, target)| !alias.contains('*') && serving.contains(target)).collect()
 }
 
 fn list_models(m: &Mux, key: &ResolvedKey) -> Response<MuxBody> {

@@ -552,7 +552,6 @@ Wires a coding harness to this node, next to its own vendor login; goethe is nev
 |---|---|
 | `codex` | Adds `[model_providers.goethe]` and `[profiles.goethe]` to `~/.codex/config.toml` (merged with `toml_edit`, unknown keys and formatting kept, atomic write, one-time `.goethe.bak`). Switch to it with `codex --profile goethe` or `/model`; the default provider and auth are untouched |
 | `claude` | Writes a launcher, `claude-goethe` (mode 0700, in `GOETHE_HOME/bin`), that execs `claude` with `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_MODEL`, `ANTHROPIC_DEFAULT_HAIKU_MODEL` and `CLAUDE_CODE_SUBAGENT_MODEL` set for that session only; `~/.claude/settings.json` and the normal login are untouched |
-| `gemini` | Writes a launcher, `gemini-goethe`, that execs `gemini` with `GOOGLE_GEMINI_BASE_URL`, `GEMINI_API_KEY` and `GEMINI_MODEL` set for that session only; `~/.gemini` auth is untouched |
 | `cursor` | Prints the base URL, key and model ids to add as a custom OpenAI-compatible model; Cursor has no local file goethe writes to |
 
 ```

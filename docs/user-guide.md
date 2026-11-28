@@ -102,12 +102,11 @@ cosign verify ghcr.io/meshapplied/goethe:<version> \
 
 ## API compatibility
 
-The API is at `https://<address>:<port>/v1`. It speaks four schemas at once, so OpenAI, Anthropic, LiteLLM and Gemini clients all work against the same address and key:
+The API is at `https://<address>:<port>/v1`. It speaks three schemas at once, so OpenAI, Anthropic and LiteLLM clients all work against the same address and key:
 
 - **OpenAI:** chat, completions, responses, embeddings, rerank and models.
 - **Anthropic:** `POST /v1/messages` and its token count. Errors on these routes use Anthropic's format.
 - **LiteLLM proxy:** every route also works without `/v1`, plus `/model/info`, `/model_group/info`, `/health/liveliness` and `/health/readiness`.
-- **Gemini:** `POST /v1beta/models/{model}:generateContent` and `:streamGenerateContent`, for the Gemini CLI and SDK, against your own goethe models only; Goethe never forwards these to Google.
 
 | Endpoint | Purpose |
 |---|---|
@@ -119,13 +118,11 @@ The API is at `https://<address>:<port>/v1`. It speaks four schemas at once, so 
 | `POST /v1/embeddings` | Embeddings, for embedding models |
 | `POST /v1/rerank` | Reranking, for reranker models |
 | `POST /v1/audio/transcriptions` | Speech to text (OpenAI multipart upload), for transcription models; the body limit is `GOETHE_MAX_BODY_MB` (default 10 MB, about 5 minutes of 16 kHz WAV) |
-| `GET /v1/models`, `GET /v1/models/{id}` | Models and aliases your key can use |
+| `GET /v1/models`, `GET /v1/models/{id}` | Loaded models and exact aliases your key can use (pattern aliases resolve but are not listed) |
 | `GET /model/info`, `GET /model_group/info` | Models in LiteLLM's format |
-| `POST /v1beta/models/{model}:generateContent` | Gemini generateContent, for one of your own models |
-| `POST /v1beta/models/{model}:streamGenerateContent` | Gemini generateContent with streaming (`?alt=sse`) |
 | `GET /health` | Up check, no key needed |
 
-Send the key in whichever header your client uses: `Authorization: Bearer <key>` (OpenAI), `x-api-key` (Anthropic), `x-litellm-api-key` (LiteLLM), `api-key` (Azure style), or `x-goog-api-key` / `?key=` (Gemini).
+Send the key in whichever header your client uses: `Authorization: Bearer <key>` (OpenAI), `x-api-key` (Anthropic), `x-litellm-api-key` (LiteLLM), `api-key` (Azure style). `X-Goethe-Key` works with every client and wins when a request also carries a vendor credential; the other headers count only when the value starts with `goethe_sk_`. Keys in the URL (`?key=`) are refused because URLs end up in access logs.
 
 The API uses HTTPS with a certificate Goethe creates for itself. Clients either skip verification (`curl -k`, `verify=False`) or trust `<goethe folder>/nginx/certs/server.crt`.
 
@@ -191,17 +188,6 @@ reply = litellm.completion(
 ```
 
 Or add Goethe to a LiteLLM proxy's `config.yaml` as an OpenAI-compatible backend (`model: openai/zai-org/GLM-5.3-Flash`, `api_base: https://<address>:8443/v1`).
-
-### Gemini CLI
-
-Point the Gemini CLI's OpenAI-compatible mode at Goethe, using `{model}` as it appears in `goethe api` (an installed id or an alias, pattern aliases included):
-
-```bash
-export GOOGLE_GEMINI_BASE_URL="https://<address>:8443"
-export GEMINI_API_KEY="goethe_sk_..."
-```
-
-Only a key starting with `goethe_sk_` is ever accepted from `x-goog-api-key` or `?key=`; anything else is refused rather than passed on. Function and tool calls are not translated yet: a request that uses them gets a clear 400 instead of a guess.
 
 ### Other tools
 

@@ -109,7 +109,7 @@ const CONNECT_HELP: &str = "Puts goethe next to a harness's own vendor login, ne
 \t→ goethe connect claude
 \t→ goethe connect --all
 
-codex gets a 'goethe' provider and profile in ~/.codex/config.toml (use with --profile goethe or /model); claude and gemini get a launcher (claude-goethe, gemini-goethe) that sets the goethe node and key for that session only; cursor prints what to paste into its custom model settings. Nothing changes the harness's own sign-in.
+codex gets a 'goethe' provider and profile in ~/.codex/config.toml (use with --profile goethe); claude gets a launcher (claude-goethe) that sets the goethe node and key for that session only; cursor prints what to paste into its custom model settings. Nothing changes the harness's own sign-in.
 
 goethe connect <harness> --remove undoes exactly what was added.";
 
@@ -354,9 +354,9 @@ enum Commands {
     },
     #[command(add = CmdMeta::destructive().says(&["log out", "sign out", "signout", "unlink", "disconnect"]), display_order = 20, about = "Unlink this node from the Goethe console and remove its local credentials.")]
     Logout,
-    #[command(add = CmdMeta::change().says(&["wire up", "hook up", "use with"]), display_order = 20, about = "Wire a coding harness (claude, codex, gemini, cursor) to this node, next to its own vendor login.", after_help = CONNECT_HELP)]
+    #[command(add = CmdMeta::change().says(&["wire up", "hook up", "use with"]), display_order = 20, about = "Wire a coding harness (claude, codex, cursor) to this node, next to its own vendor login.", after_help = CONNECT_HELP)]
     Connect {
-        #[arg(value_parser = ["claude", "codex", "gemini", "cursor"], value_name = "HARNESS", required_unless_present = "all", help = "The harness to connect.")]
+        #[arg(value_parser = ["claude", "codex", "cursor"], value_name = "HARNESS", required_unless_present = "all", help = "The harness to connect.")]
         harness: Option<String>,
         #[arg(long, help = "Connect every supported harness.")]
         all: bool,

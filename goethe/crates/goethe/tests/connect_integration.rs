@@ -72,8 +72,8 @@ fn claude_gets_a_launcher_with_session_only_env_and_never_touches_settings_json(
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let launcher = home.path().join("bin/claude-goethe");
     let script = fs::read_to_string(&launcher).unwrap();
-    assert!(script.contains("ANTHROPIC_BASE_URL=https://node.example"), "{script}");
-    assert!(script.contains("ANTHROPIC_AUTH_TOKEN=goethe_sk_test"), "{script}");
+    assert!(script.contains("ANTHROPIC_BASE_URL='https://node.example'"), "{script}");
+    assert!(script.contains("ANTHROPIC_AUTH_TOKEN='goethe_sk_test'"), "{script}");
     assert!(script.contains("exec claude"), "{script}");
     let mode = fs::metadata(&launcher).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o700);

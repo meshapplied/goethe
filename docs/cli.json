@@ -1989,7 +1989,7 @@
     },
     {
       "path": "goethe connect",
-      "about": "Wire a coding harness (claude, codex, gemini, cursor) to this node, next to its own vendor login.",
+      "about": "Wire a coding harness (claude, codex, cursor) to this node, next to its own vendor login.",
       "does": {
         "risk": "change",
         "needs": [],
@@ -2013,7 +2013,6 @@
           "possible_values": [
             "claude",
             "codex",
-            "gemini",
             "cursor"
           ],
           "help": "The harness to connect."

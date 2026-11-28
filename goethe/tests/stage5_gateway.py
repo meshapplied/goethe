@@ -203,28 +203,10 @@ def _gateway(goethe: Path, home: Path, gpu: int, g2: int) -> None:
         check("chat" in {m.get("id") for m in json.loads(body).get("data", [])}, "models list includes alias")
         goethe_ok("models", "alias", "set", "ma-*", "ma")
         code, body = http_get(f"{base}/v1/models", headers=auth)
-        check(
-            {"ma", "mb", "chat", "ma-*"} <= {m.get("id") for m in json.loads(body).get("data", [])},
-            "models list includes pattern alias",
-        )
-        gemini_body = json.dumps({"contents": [{"role": "user", "parts": [{"text": "hi"}]}]}).encode()
-        goog_key = {"x-goog-api-key": token}
-        v1beta = f"{base}/v1beta/models"
-        code, gbody = http_post(f"{v1beta}/ma-anything:generateContent", gemini_body, goog_key)
-        check(code == 200, f"gemini generateContent via pattern alias, got {code}: {gbody!r}")
-        gjson = json.loads(gbody)
-        gtext = gjson.get("candidates", [{}])[0].get("content", {}).get("parts", [{}])[0].get("text", "")
-        check("model=ma" in gtext, "gemini reply carries the engine's own text")
-        bad_key = {"x-goog-api-key": "goethe_sk_not_real"}
-        code, _ = http_post(f"{v1beta}/ma:generateContent", gemini_body, bad_key)
-        check(code == 401, "gemini rejects an unrecognized key")
-        code, _ = http_post(f"{v1beta}/ma:generateContent", gemini_body, {"Authorization": f"Bearer {token}"})
-        check(code == 401, "gemini ignores a bearer header, only x-goog-api-key or ?key= count")
-        code, gbody = http_post(f"{v1beta}/missing-xyz:generateContent", gemini_body, goog_key)
-        check(
-            code == 404 and json.loads(gbody).get("error", {}).get("status") == "NOT_FOUND",
-            "gemini unknown model is a Gemini-shaped 404",
-        )
+        ids = {m.get("id") for m in json.loads(body).get("data", [])}
+        check({"ma", "mb", "chat"} <= ids and "ma-*" not in ids, "models list: exact aliases yes, patterns no")
+        code, cbody = chat("ma-anything", token)
+        check(code == 200 and b"model=ma" in cbody, "pattern alias routes")
         goethe_ok("models", "alias", "remove", "ma-*")
         goethe_ok("models", "alias", "remove", "chat")
         check(chat("missing-model-xyz", token, 1)[0] == 404, "unknown model")

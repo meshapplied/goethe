@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+- `goethe connect claude|codex|cursor` (or `--all`) adds this node to a coding harness next to its own vendor login, never in front of it. The harness keeps talking to Anthropic or OpenAI directly with its own sign-in; it reaches goethe only when a goethe model is picked. Goethe never reads, writes, stores or forwards a third-party credential.
+  - Codex: a `goethe` provider and profile in `~/.codex/config.toml` (`codex --profile goethe`), with the goethe key in its `X-Goethe-Key` header; other providers and auth are untouched and the file is written 0600.
+  - Claude Code: a `claude-goethe` launcher in `GOETHE_HOME/bin` (0700) that sets the goethe address, key and models for that session only; `~/.claude` is never touched.
+  - Cursor: prints the base URL, key and model ids to add as custom OpenAI-compatible models.
+  - Models come from the node's `/v1/models` for that key; `--model` and `--fast-model` override, then `goethe.toml`, then the largest and smallest loaded models. `--node-url`, `--key`, `--dry-run`; `--remove` undoes exactly what was added. Writes are atomic with a one-time `.goethe.bak`, and launcher values are shell-quoted so a model id from a node can never run as code.
+- `X-Goethe-Key` authenticates every API route and wins over other headers. `Authorization: Bearer`, `x-api-key`, `x-litellm-api-key` and `api-key` count only when the value starts with `goethe_sk_`, so a vendor credential sent alongside is never taken for a goethe key.
+- Remote `api.key.create` and `api.key.rotate` carry only `key_hash` (sha256) and `prefix`: the console's browser makes the secret, the node never sees it, and nothing is sealed any more (the one-time browser key and sealed reply are gone). The node refuses any other shape, still never creates an admin key remotely and still refuses to rotate one.
+- Pattern aliases: `goethe models alias set 'claude-haiku-*' <model>` sends every matching name to that model. An exact alias wins over a pattern, the longest literal prefix wins among patterns, and a pattern that would tie with an existing one is refused when it is set. `goethe models alias` shows each alias's type.
+- `GET /v1/models` lists the loaded models and the exact aliases the key may use (pattern aliases resolve but are not listed).
+- `goethe.toml` in `GOETHE_HOME` holds the few settings worth editing by hand: `[api] port`, `[models] default` and `fast`, `[connect] node_url`. An environment variable wins over the file, the file over the default; unknown keys warn, bad values name the key and line. `goethe config path`, `goethe config status` (`--json`) and `goethe config edit` (creates a commented template). Read at start, no hot reload. Network exposure stays a command (`goethe api expose`) with its allowlist rules.
+- `url` 2.5.9 (RUSTSEC-2026-0592).
+
 ## 0.3.7 (2026-11-28)
 
 - Inkling-2-Mini (`thinkingmachines/Inkling-2-Mini`) runs on its goethe-engine kernel pack, with speculative decoding on by default. Measured on an RTX 5090, one request, 192 to 200 tokens:

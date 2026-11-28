@@ -1,4 +1,4 @@
-// goethe connect: wires each coding harness (Codex, Claude, Gemini, Cursor) to this node, next to its own vendor auth.
+// goethe connect: wires each coding harness (Codex, Claude Code, Cursor) to this node, next to its own vendor auth.
 
 use goethe_core::connect::{self, ConnectDefaults, Harness, ModelSize};
 use goethe_core::settings::Settings;
@@ -113,7 +113,6 @@ fn apply_harness(h: Harness, home: &Path, node_url: &str, opts: &ConnectOpts) ->
     match h {
         Harness::Codex => apply_codex(home, node_url, &key, opts),
         Harness::Claude => apply_claude(home, node_url, &key, opts),
-        Harness::Gemini => apply_gemini(home, node_url, &key, opts),
         Harness::Cursor => apply_cursor(node_url, &key, opts),
     }
 }
@@ -146,23 +145,6 @@ fn apply_claude(home: &Path, node_url: &str, key: &str, opts: &ConnectOpts) -> R
     write_launcher(&dest, &script)?;
     println!(
         "claude: wrote {} (contains your goethe key; keep it private). Add {} to PATH, then run claude-goethe instead of claude for this node.",
-        dest.display(),
-        dest.parent().unwrap().display()
-    );
-    Ok(())
-}
-
-fn apply_gemini(home: &Path, node_url: &str, key: &str, opts: &ConnectOpts) -> Result<(), String> {
-    let (model, _) = resolve_models(opts, node_url, key)?;
-    let script = connect::gemini_launcher(node_url, key, &model);
-    let dest = bin_dir(home).join("gemini-goethe");
-    if opts.dry_run {
-        println!("gemini: would write launcher {} (model {model})", dest.display());
-        return Ok(());
-    }
-    write_launcher(&dest, &script)?;
-    println!(
-        "gemini: wrote {} (contains your goethe key; keep it private). Add {} to PATH, then run gemini-goethe instead of gemini for this node.",
         dest.display(),
         dest.parent().unwrap().display()
     );
@@ -220,7 +202,6 @@ fn remove_harness(h: Harness, home: &Path) -> Result<(), String> {
             println!("codex: removed the goethe profile and provider from {}", path.display());
         }
         Harness::Claude => remove_launcher(&bin_dir(home).join("claude-goethe"), "claude"),
-        Harness::Gemini => remove_launcher(&bin_dir(home).join("gemini-goethe"), "gemini"),
         Harness::Cursor => println!("cursor: nothing was written locally; remove the custom model from Cursor's settings"),
     }
     Ok(())
