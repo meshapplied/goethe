@@ -1570,11 +1570,15 @@ fn allowlist_text(rows: &[String]) -> String {
 
 fn alias_text(rows: &[(String, String)]) -> String {
     if rows.is_empty() {
-        return goethe_core::term::commands("No aliases yet. Set one with:", &["goethe models alias set <alias> <model>"]);
+        return goethe_core::term::commands(
+            "No aliases yet. Set one with:",
+            &["goethe models alias set <alias> <model>", "goethe models alias set 'claude-haiku-*' <model>"],
+        );
     }
-    let mut table = goethe_core::term::Table::new(&["ALIAS", "MODEL"]);
+    let mut table = goethe_core::term::Table::new(&["ALIAS", "MODEL", "TYPE"]);
     for (a, m) in rows {
-        table.row(vec![a.clone(), m.clone()]);
+        let kind = if goethe_core::alias::is_pattern(a) { "pattern" } else { "exact" };
+        table.row(vec![a.clone(), m.clone(), kind.to_string()]);
     }
     table.render()
 }
