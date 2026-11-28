@@ -131,6 +131,8 @@ fn on_this_node_each_harness_gets_one_scoped_key_that_reruns_replace_and_remove_
     assert_eq!(keys.len(), 1, "{keys:?}");
     assert_eq!(keys[0].0, "connect-codex");
     assert!(keys[0].1.as_deref().is_some_and(|s| s.contains("org/big")), "{keys:?}");
+    assert!(!connect_local(home.path(), user_home.path(), &["codex", "--expires", "soon"]).status.success());
+    assert_eq!(connect_keys(home.path()), keys, "a failed rerun keeps the working key");
     assert!(connect_local(home.path(), user_home.path(), &["codex", "--remove"]).status.success());
     assert!(connect_keys(home.path()).is_empty());
 }

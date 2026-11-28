@@ -86,21 +86,24 @@ fn local_target(h: Harness, home: &Path, opts: &ConnectOpts) -> Result<Target, S
 }
 
 fn fresh_key(h: Harness, home: &Path, model: &str, fast: &str, expires: Option<&str>) -> Result<String, String> {
-    // Replaces this harness's previous connect key, so reruns never pile keys up.
-    revoke_connect_key(h, home)?;
+    // Makes the new key first, then revokes this harness's older ones, so a failed create leaves the old key working.
     let scope = if model == fast { model.to_string() } else { format!("{model},{fast}") };
-    security::create_key(home, &h.key_name(), None, expires, Some(&scope), false).map(|(_, token)| token)
+    let (key_id, token) = security::create_key(home, &h.key_name(), None, expires, Some(&scope), false)?;
+    revoke_connect_keys(h, home, Some(&key_id))?;
+    Ok(token)
 }
 
-fn revoke_connect_key(h: Harness, home: &Path) -> Result<(), String> {
+fn revoke_connect_keys(h: Harness, home: &Path, keep: Option<&str>) -> Result<usize, String> {
+    let mut n = 0;
     for k in security::key_list_detailed()? {
         if k["name"].as_str() == Some(h.key_name().as_str()) {
-            if let Some(id) = k["id"].as_str() {
+            if let Some(id) = k["id"].as_str().filter(|id| Some(*id) != keep) {
                 security::revoke_key(home, id)?;
+                n += 1;
             }
         }
     }
-    Ok(())
+    Ok(n)
 }
 
 fn local_models(home: &Path) -> Vec<ModelSize> {
@@ -206,7 +209,8 @@ fn remove_harness(h: Harness, home: &Path) -> Result<(), String> {
         }
         Harness::Cursor => println!("cursor: nothing was written locally; remove the custom model from Cursor's settings"),
     }
-    revoke_connect_key(h, home)?;
-    println!("{}: revoked key {}", h.name(), h.key_name());
+    if revoke_connect_keys(h, home, None)? > 0 {
+        println!("{}: revoked key {}", h.name(), h.key_name());
+    }
     Ok(())
 }

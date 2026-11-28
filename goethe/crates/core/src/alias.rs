@@ -19,7 +19,7 @@ pub fn is_pattern(alias: &str) -> bool {
 
 fn pattern_shape_ok(pattern: &str) -> Result<(), String> {
     // One trailing `*` after a literal prefix, so matching is a prefix test and the longest prefix always wins.
-    let prefix = &pattern[..pattern.len() - 1];
+    let prefix = pattern.strip_suffix('*').unwrap_or("");
     if prefix.is_empty() || prefix.contains('*') {
         return Err(format!("{pattern:?} is not a pattern: use a prefix followed by one trailing *, such as claude-haiku-*"));
     }
@@ -131,6 +131,7 @@ mod tests {
         assert!(pattern_shape_ok("claude-haiku-*").is_ok());
         assert!(pattern_shape_ok("*").is_err());
         assert!(pattern_shape_ok("claude-*-beta*").is_err());
+        assert!(pattern_shape_ok("a*é").is_err());
         assert!(!is_pattern("claude-*-beta"));
     }
 
