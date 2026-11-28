@@ -1,0 +1,108 @@
+// goethe connect against an isolated HOME and GOETHE_HOME: codex config merge, claude launcher, dry-run, and --remove.
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::process::Command;
+
+fn setup(home: &std::path::Path, user_home: &std::path::Path) {
+    // One installed and loaded model so goethe connect has something to pick from.
+    let con = goethe_core::db::open(home).unwrap();
+    con.execute(
+        "INSERT INTO installed_models (model_id, local_path, architecture, static_vram_gb, kv_bytes_per_token, default_ctx, default_max_conc, default_tp) VALUES ('org/big', 'models/org__big', 'dense', 1.0, 1, 4096, 1, 1)",
+        [],
+    )
+    .unwrap();
+    con.execute(
+        "INSERT INTO loaded_instances (instance_id, model_id, pid, pgid, internal_port, gpu_indices, allocated_vram_gb_per_gpu, mem_fraction_static, ctx_len, max_conc, status, engine_key) VALUES ('inst-1', 'org/big', 1, 1, 9, '0', 1.0, 0.5, 4096, 1, 'RUNNING', 'k')",
+        [],
+    )
+    .unwrap();
+    fs::create_dir_all(user_home.join(".codex")).unwrap();
+    fs::write(user_home.join(".codex/config.toml"), "model = \"gpt-5\"\n\n[model_providers.openai]\nname = \"OpenAI\"\n").unwrap();
+}
+
+fn connect(home: &std::path::Path, user_home: &std::path::Path, args: &[&str]) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_goethe"))
+        .args(["connect"])
+        .args(args)
+        .arg("--node-url")
+        .arg("https://node.example")
+        .arg("--key")
+        .arg("goethe_sk_test")
+        .env("GOETHE_HOME", home)
+        .env("HOME", user_home)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn codex_gets_a_goethe_profile_without_touching_the_users_default() {
+    let (home, user_home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    setup(home.path(), user_home.path());
+    let out = connect(home.path(), user_home.path(), &["codex"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let config = fs::read_to_string(user_home.path().join(".codex/config.toml")).unwrap();
+    assert!(config.contains("model = \"gpt-5\""), "{config}");
+    assert!(config.contains("[model_providers.openai]"), "{config}");
+    assert!(config.contains("[model_providers.goethe]"), "{config}");
+    assert!(config.contains("base_url = \"https://node.example/v1\""), "{config}");
+    assert!(config.contains("[profiles.goethe]"), "{config}");
+    assert!(config.contains("model = \"org/big\""), "{config}");
+    assert!(user_home.path().join(".codex/config.toml.goethe.bak").exists());
+}
+
+#[test]
+fn rerunning_codex_connect_is_idempotent() {
+    let (home, user_home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    setup(home.path(), user_home.path());
+    assert!(connect(home.path(), user_home.path(), &["codex"]).status.success());
+    let once = fs::read_to_string(user_home.path().join(".codex/config.toml")).unwrap();
+    assert!(connect(home.path(), user_home.path(), &["codex"]).status.success());
+    let twice = fs::read_to_string(user_home.path().join(".codex/config.toml")).unwrap();
+    assert_eq!(once, twice);
+}
+
+#[test]
+fn claude_gets_a_launcher_with_session_only_env_and_never_touches_settings_json() {
+    let (home, user_home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    setup(home.path(), user_home.path());
+    fs::create_dir_all(user_home.path().join(".claude")).unwrap();
+    fs::write(user_home.path().join(".claude/settings.json"), "{\"auth\": \"untouched\"}").unwrap();
+    let out = connect(home.path(), user_home.path(), &["claude"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let launcher = home.path().join("bin/claude-goethe");
+    let script = fs::read_to_string(&launcher).unwrap();
+    assert!(script.contains("ANTHROPIC_BASE_URL=https://node.example"), "{script}");
+    assert!(script.contains("ANTHROPIC_AUTH_TOKEN=goethe_sk_test"), "{script}");
+    assert!(script.contains("exec claude"), "{script}");
+    let mode = fs::metadata(&launcher).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o700);
+    let settings = fs::read_to_string(user_home.path().join(".claude/settings.json")).unwrap();
+    assert_eq!(settings, "{\"auth\": \"untouched\"}");
+}
+
+#[test]
+fn dry_run_writes_nothing() {
+    let (home, user_home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    setup(home.path(), user_home.path());
+    let before = fs::read_to_string(user_home.path().join(".codex/config.toml")).unwrap();
+    let out = connect(home.path(), user_home.path(), &["codex", "--dry-run"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let after = fs::read_to_string(user_home.path().join(".codex/config.toml")).unwrap();
+    assert_eq!(before, after);
+    assert!(!home.path().join("bin/claude-goethe").exists());
+}
+
+#[test]
+fn remove_reverses_exactly_what_connect_added() {
+    let (home, user_home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    setup(home.path(), user_home.path());
+    assert!(connect(home.path(), user_home.path(), &["codex"]).status.success());
+    assert!(connect(home.path(), user_home.path(), &["claude"]).status.success());
+    assert!(connect(home.path(), user_home.path(), &["codex", "--remove"]).status.success());
+    let config = fs::read_to_string(user_home.path().join(".codex/config.toml")).unwrap();
+    assert!(!config.contains("goethe"), "{config}");
+    assert!(config.contains("model = \"gpt-5\""), "{config}");
+    assert!(connect(home.path(), user_home.path(), &["claude", "--remove"]).status.success());
+    assert!(!home.path().join("bin/claude-goethe").exists());
+}

@@ -2,10 +2,12 @@
 
 mod ask;
 mod complete;
+mod connect_cmd;
 mod container;
 mod spec;
 use clap::{CommandFactory, Parser, Subcommand};
 use spec::{ArgMeta, CmdMeta, Fact::{Daemon, Gpu, Installed, Key, Loaded}};
+use goethe_core::connect::Harness;
 use goethe_core::alias;
 use goethe_core::config::{self, ConfigOpts};
 use goethe_core::db;
@@ -100,6 +102,16 @@ const REMOTE_HELP: &str = "Console commands are signed with a person's passkey a
 \t→ goethe remote trust remove <key-id>
 
 Kinds, least to most powerful: change, network, keys, update, destructive, trust. goethe remote alone shows the policy and the pinned passkeys.";
+
+const CONNECT_HELP: &str = "Puts goethe next to a harness's own vendor login, never in front of it:
+
+\t→ goethe connect codex
+\t→ goethe connect claude
+\t→ goethe connect --all
+
+codex gets a 'goethe' provider and profile in ~/.codex/config.toml (use with --profile goethe or /model); claude and gemini get a launcher (claude-goethe, gemini-goethe) that sets the goethe node and key for that session only; cursor prints what to paste into its custom model settings. Nothing changes the harness's own sign-in.
+
+goethe connect <harness> --remove undoes exactly what was added.";
 
 const SHARE_HELP: &str = "Examples:
 
@@ -342,6 +354,25 @@ enum Commands {
     },
     #[command(add = CmdMeta::destructive().says(&["log out", "sign out", "signout", "unlink", "disconnect"]), display_order = 20, about = "Unlink this node from the Goethe console and remove its local credentials.")]
     Logout,
+    #[command(add = CmdMeta::change().says(&["wire up", "hook up", "use with"]), display_order = 20, about = "Wire a coding harness (claude, codex, gemini, cursor) to this node, next to its own vendor login.", after_help = CONNECT_HELP)]
+    Connect {
+        #[arg(value_parser = ["claude", "codex", "gemini", "cursor"], value_name = "HARNESS", required_unless_present = "all", help = "The harness to connect.")]
+        harness: Option<String>,
+        #[arg(long, help = "Connect every supported harness.")]
+        all: bool,
+        #[arg(add = ArgMeta::of(spec::Value::Url), long = "node-url", value_name = "URL", help = "This node's API address (default: what goethe api shows).")]
+        node_url: Option<String>,
+        #[arg(add = ArgMeta::of(spec::Value::Key), long, value_name = "KEY", help = "A goethe_sk_... key scoped to models (default: create one).")]
+        key: Option<String>,
+        #[arg(add = ArgMeta::of(spec::Value::Model), long, value_name = "MODEL", help = "Default model (default: connect.model in goethe.toml, else the largest loaded model).")]
+        model: Option<String>,
+        #[arg(add = ArgMeta::of(spec::Value::Model), long = "fast-model", value_name = "MODEL", help = "Fast model (default: connect.fast_model in goethe.toml, else the smallest loaded model).")]
+        fast_model: Option<String>,
+        #[arg(long, help = "Undo what goethe connect added for this harness.")]
+        remove: bool,
+        #[arg(long = "dry-run", help = "Show what would change without writing anything.")]
+        dry_run: bool,
+    },
     #[command(add = CmdMeta::read(), display_order = 20, args_conflicts_with_subcommands = true, about = "Which console changes this node accepts, and the passkeys allowed to sign them; every kind is off until allowed here.", after_help = REMOTE_HELP)]
     Remote {
         #[command(subcommand)]
@@ -918,6 +949,7 @@ const HELP_SECTIONS: &[(&str, &[(&str, &str)])] = &[
         ("goethe uninstall", "remove Goethe and the models it installed"),
         ("goethe login", "link this node to the Goethe console (optional)"),
         ("goethe logout", "unlink it and remove its local credentials"),
+        ("goethe connect codex", "wire a coding harness to this node, next to its own vendor login"),
         ("goethe remote allow change", "accept signed console commands of a kind (deny refuses them)"),
         ("goethe completion install", "tab completion for your shell"),
         ("goethe ask REQUEST", "(experimental) turn a request in natural language into Goethe commands (also Ask on the main menu)"),
@@ -1263,6 +1295,14 @@ fn main() {
                 (r, _) => r,
             }
         }
+        Commands::Connect { harness, all, node_url, key, model, fast_model, remove, dry_run } => (|| {
+            let targets = if all {
+                Harness::all().to_vec()
+            } else {
+                vec![Harness::parse(harness.as_deref().ok_or("pass a harness or --all")?)?]
+            };
+            connect_cmd::run(connect_cmd::ConnectOpts { targets, node_url, key, model, fast_model, remove, dry_run })
+        })(),
         Commands::Logout => goethe_core::client::login::logout(),
         Commands::Remote { cmd } => do_remote(cmd),
         Commands::Setup { pkg_url, from, keep_file_url, platform_url, no_link } => goethe_core::setup::run(goethe_core::setup::Opts {

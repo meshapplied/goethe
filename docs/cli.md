@@ -35,7 +35,7 @@ Exit codes:
 - [Learning and traces](#learning-and-traces): `learn`, `trace`
 - [GPUs and system](#gpus-and-system): `gpu`, `doctor`, `update`, `uninstall`, `completion`, `--version`
 - [Settings](#settings): `config path`, `config status`, `config edit`
-- [Console](#console): `login`, `logout`, `remote`
+- [Console](#console): `login`, `logout`, `connect`, `remote`
 
 ## Start and stop
 
@@ -539,6 +539,35 @@ The credentials and the heartbeat state live in `GOETHE_HOME/platform/` (directo
 ### `goethe logout`
 
 Ends this node's login and deletes the local credentials. The console keeps the node, offline and with its token revoked, so the next `goethe login` to that workspace links the same node again; remove it on the console to delete it and its analytics. When the console cannot be reached, the local link is still removed and the node shows offline on the console.
+
+### `goethe connect`
+
+Wires a coding harness to this node, next to its own vendor login; goethe is never put in front of a harness's own provider, and no third-party credential is ever read, written or logged.
+
+| Harness | What changes |
+|---|---|
+| `codex` | Adds `[model_providers.goethe]` and `[profiles.goethe]` to `~/.codex/config.toml` (merged with `toml_edit`, unknown keys and formatting kept, atomic write, one-time `.goethe.bak`). Switch to it with `codex --profile goethe` or `/model`; the default provider and auth are untouched |
+| `claude` | Writes a launcher, `claude-goethe` (mode 0700, in `GOETHE_HOME/bin`), that execs `claude` with `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_MODEL`, `ANTHROPIC_DEFAULT_HAIKU_MODEL` and `CLAUDE_CODE_SUBAGENT_MODEL` set for that session only; `~/.claude/settings.json` and the normal login are untouched |
+| `gemini` | Writes a launcher, `gemini-goethe`, that execs `gemini` with `GOOGLE_GEMINI_BASE_URL`, `GEMINI_API_KEY` and `GEMINI_MODEL` set for that session only; `~/.gemini` auth is untouched |
+| `cursor` | Prints the base URL, key and model ids to add as a custom OpenAI-compatible model; Cursor has no local file goethe writes to |
+
+```
+goethe connect codex
+goethe connect --all
+goethe connect codex --remove
+```
+
+| Option | Description |
+|---|---|
+| `--all` | Connect every supported harness |
+| `--node-url <url>` | This node's API address (default: what `goethe api` shows) |
+| `--key <goethe_sk_...>` | A key scoped to models (default: create one, shown once) |
+| `--model <id>` | Default model (default: `connect.model` in `goethe.toml`, else the largest loaded model) |
+| `--fast-model <id>` | Fast model (default: `connect.fast_model` in `goethe.toml`, else the smallest loaded model) |
+| `--remove` | Undo exactly what `goethe connect` added for that harness |
+| `--dry-run` | Show what would change without writing anything |
+
+A launcher file holds the goethe key in plain text; `goethe connect` warns about this when it writes one, and the file is created at mode 0700. Every write is atomic (temp file then rename) and idempotent: running the same command again changes nothing further.
 
 ### `goethe remote`
 

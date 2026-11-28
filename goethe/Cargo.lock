@@ -423,6 +423,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "toml",
+ "toml_edit",
  "ureq",
  "webpki-roots 0.26.11",
 ]

@@ -1988,6 +1988,103 @@
       ]
     },
     {
+      "path": "goethe connect",
+      "about": "Wire a coding harness (claude, codex, gemini, cursor) to this node, next to its own vendor login.",
+      "does": {
+        "risk": "change",
+        "needs": [],
+        "gives": [],
+        "confirms": false,
+        "terminal": false
+      },
+      "examples": [
+        "goethe connect codex",
+        "goethe connect claude",
+        "goethe connect --all"
+      ],
+      "args": [
+        {
+          "id": "harness",
+          "kind": "positional",
+          "value_name": "HARNESS",
+          "value": "choice",
+          "required": false,
+          "multiple": false,
+          "possible_values": [
+            "claude",
+            "codex",
+            "gemini",
+            "cursor"
+          ],
+          "help": "The harness to connect."
+        },
+        {
+          "id": "all",
+          "kind": "flag",
+          "long": "all",
+          "required": false,
+          "multiple": false,
+          "help": "Connect every supported harness."
+        },
+        {
+          "id": "node_url",
+          "kind": "flag",
+          "long": "node-url",
+          "value_name": "URL",
+          "value": "url",
+          "required": false,
+          "multiple": false,
+          "help": "This node's API address (default: what goethe api shows)."
+        },
+        {
+          "id": "key",
+          "kind": "flag",
+          "long": "key",
+          "value_name": "KEY",
+          "value": "key",
+          "required": false,
+          "multiple": false,
+          "help": "A goethe_sk_... key scoped to models (default: create one)."
+        },
+        {
+          "id": "model",
+          "kind": "flag",
+          "long": "model",
+          "value_name": "MODEL",
+          "value": "model",
+          "required": false,
+          "multiple": false,
+          "help": "Default model (default: connect.model in goethe.toml, else the largest loaded model)."
+        },
+        {
+          "id": "fast_model",
+          "kind": "flag",
+          "long": "fast-model",
+          "value_name": "MODEL",
+          "value": "model",
+          "required": false,
+          "multiple": false,
+          "help": "Fast model (default: connect.fast_model in goethe.toml, else the smallest loaded model)."
+        },
+        {
+          "id": "remove",
+          "kind": "flag",
+          "long": "remove",
+          "required": false,
+          "multiple": false,
+          "help": "Undo what goethe connect added for this harness."
+        },
+        {
+          "id": "dry_run",
+          "kind": "flag",
+          "long": "dry-run",
+          "required": false,
+          "multiple": false,
+          "help": "Show what would change without writing anything."
+        }
+      ]
+    },
+    {
       "path": "goethe remote",
       "about": "Which console changes this node accepts, and the passkeys allowed to sign them; every kind is off until allowed here.",
       "does": {
