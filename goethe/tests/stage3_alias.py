@@ -24,8 +24,18 @@ def main() -> None:
         seed_installed_model(home, model_id, str(model_dir.relative_to(home)), 5.0, 512, 512, 2, 1)
         run_goethe([str(goethe), "models", "alias", "set", alias_name, model_id], env=env)
         lst = subprocess.check_output([str(goethe), "models", "alias"], env=env, text=True)
-        if [alias_name, model_id] not in [ln.split() for ln in lst.splitlines()]:
+        if [alias_name, model_id, "exact"] not in [ln.split() for ln in lst.splitlines()]:
             raise RuntimeError(f"alias list missing row: {lst!r}")
+
+        pattern_name = "fast-*"
+        run_goethe([str(goethe), "models", "alias", "set", pattern_name, model_id], env=env)
+        lst_pattern = subprocess.check_output([str(goethe), "models", "alias"], env=env, text=True)
+        if [pattern_name, model_id, "pattern"] not in [ln.split() for ln in lst_pattern.splitlines()]:
+            raise RuntimeError(f"pattern alias list missing row: {lst_pattern!r}")
+        rr_ambiguous = run([str(goethe), "models", "alias", "set", "fast-*-beta", model_id], env=env)
+        if rr_ambiguous.returncode == 0:
+            raise RuntimeError("an ambiguous pattern prefix should be refused")
+        run_goethe([str(goethe), "models", "alias", "remove", pattern_name], env=env)
         rr_bad = run([str(goethe), "models", "alias", "set", alias_name, "missing-model"], env=env)
         if rr_bad.returncode == 0:
             raise RuntimeError("alias set to missing model should fail")

@@ -199,6 +199,30 @@ def _gateway(goethe: Path, home: Path, gpu: int, g2: int) -> None:
         goethe_ok("models", "alias", "set", "chat", "ma")
         code, cbody = chat("chat", token)
         check(code == 200 and b"model=ma" in cbody, "alias routes")
+        code, body = http_get(f"{base}/v1/models", headers=auth)
+        check("chat" in {m.get("id") for m in json.loads(body).get("data", [])}, "models list includes alias")
+        goethe_ok("models", "alias", "set", "ma-*", "ma")
+        code, body = http_get(f"{base}/v1/models", headers=auth)
+        check(
+            {"ma", "mb", "chat", "ma-*"} <= {m.get("id") for m in json.loads(body).get("data", [])},
+            "models list includes pattern alias",
+        )
+        gemini_body = json.dumps({"contents": [{"role": "user", "parts": [{"text": "hi"}]}]}).encode()
+        code, gbody = http_post(f"{base}/v1beta/models/ma-anything:generateContent", gemini_body, {"x-goog-api-key": token})
+        check(code == 200, f"gemini generateContent via pattern alias, got {code}: {gbody!r}")
+        gjson = json.loads(gbody)
+        gtext = gjson.get("candidates", [{}])[0].get("content", {}).get("parts", [{}])[0].get("text", "")
+        check("model=ma" in gtext, "gemini reply carries the engine's own text")
+        code, _ = http_post(f"{base}/v1beta/models/ma:generateContent", gemini_body, {"x-goog-api-key": "goethe_sk_not_real"})
+        check(code == 401, "gemini rejects an unrecognized key")
+        code, _ = http_post(f"{base}/v1beta/models/ma:generateContent", gemini_body, {"Authorization": f"Bearer {token}"})
+        check(code == 401, "gemini ignores a bearer header, only x-goog-api-key or ?key= count")
+        code, gbody = http_post(f"{base}/v1beta/models/missing-xyz:generateContent", gemini_body, {"x-goog-api-key": token})
+        check(
+            code == 404 and json.loads(gbody).get("error", {}).get("status") == "NOT_FOUND",
+            "gemini unknown model is a Gemini-shaped 404",
+        )
+        goethe_ok("models", "alias", "remove", "ma-*")
         goethe_ok("models", "alias", "remove", "chat")
         check(chat("missing-model-xyz", token, 1)[0] == 404, "unknown model")
         rpm_token = _token(goethe_ok("api", "keys", "create", "rpm3", "--raw", "--rpm", "3"))
