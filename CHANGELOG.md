@@ -1,14 +1,6 @@
 # Changelog
 
-## Unreleased
-
-- The menu's last entry is Ask (experimental), "describe what you want in natural language", always shown; the Experimental tick box is gone. `goethe help` lists `goethe ask`.
-- A GPU denied while a model runs on it keeps serving that model, also after goethed or the watchdog restarts it; new models, automatic or with `--gpu`, stay off it until `goethe gpu allow`.
-- `goethe models`: featured models (heading in the theme's secondary color), installed, then the rest of the catalog, without the VRAM tiers. The ON THIS CLUSTER column says what one copy takes per GPU and its context (`26 GB / GPU, ctx 131072`), or `-` when it does not fit. The Install models page's Featured heading uses the same color.
-- The two meshapplied Qwen3.8 entries left the catalog.
-- An install names the runtime it fetches: `Pulling goethe-kernels`, `Pulling sglang` or `Pulling llama.cpp`, or `kernels recognised` when SGLang or llama.cpp is already there.
-
-## 0.3.7 (2026-11-27)
+## 0.3.7 (2026-11-28)
 
 - Inkling-2-Mini (`thinkingmachines/Inkling-2-Mini`) runs on its goethe-engine kernel pack, with speculative decoding on by default. Measured on an RTX 5090, one request, 192 to 200 tokens:
   - Code at the model's default temperature: 397 to 442 tok/s.
@@ -19,12 +11,11 @@
 - Kernel packs: goethe asks goethe-engine which variants a pack has, what each downloads, its context ceiling and how many requests its fastest path serves, and installs the variant that runs here. `goethe install MODEL --engine goethe-engine|sglang` pins the engine. `goethe load --numerics invariant|tolerance` picks exact or faster kernels and is kept with the load.
 - VRAM fit is one rule for install, `goethe models`, recommend and load. Auto starts at the model's maximum context, lowers concurrency first, and keeps a context floor per user (36k for reasoning models, 8k otherwise). A pinned `--ctx` or `--max-conc` is never changed; a `--ctx` above the model's maximum is refused. `goethe run` loads with the same automatic context as `goethe load`.
 - Install never guesses a context length (config.json under any of its usual keys, else the catalog, else `--ctx`) and refuses an architecture the pinned SGLang cannot serve before registering it.
-- The model catalog is built, signed and published by CI from its source in the repository; goethe keeps no copy, falls back to its last verified one, and installs from the Hub only with a verified catalog. Custom model code (`--trust-remote-code`) runs only where the catalog states it. NInfer is an ordinary catalog row, offered only on the GPUs its build runs on.
+- The model catalog is built, signed and published by CI from its source in the repository; goethe keeps no copy, falls back to its last verified one, and installs from the Hub only with a verified catalog. Custom model code (`--trust-remote-code`) runs only where the catalog states it.
 - Under SGLang the tool-call parser is picked from the model's chat template (`--tool-call-parser auto`); a model installed before keeps its card until `goethe install MODEL` runs again (no download).
 - The gateway refuses a route the model's engine does not serve, with the usual error, and waits up to an hour for a reply to start, so a long non-streamed request no longer ends in a 504 after 10 minutes.
 - Security: the engine API key reaches goethe-engine only through its environment, never its command line. goethed binds its socket owner-only without touching the process umask.
 - Failures are logged under fixed error codes (`MODEL_LOAD` among them) with one sentence on what to do, once a day each; a linked node reports them.
-- Ask is experimental: hidden from the menu and `goethe help` until ticked under Experimental.
 - `goethe models` and the menu's Install models page list featured models first (Inkling-2-Mini), then the rest. A model with a kernel pack for this machine is always offered there, and on a logged-in node it is sized as its pack loads (the pack's context and request lanes from the signed pack index, goethe-engine's overhead), the same as install.
 - The VRAM header over `goethe models` shows the memory free now, per allowed GPU, instead of each GPU's total.
 - A chat reply's `content` is a string from every engine (llama.cpp sent `null` for a reply that only reasons).
@@ -32,6 +23,11 @@
 - `goethe update --check` names the nginx goethe actually runs, as `goethe doctor` does.
 - Right after a release, when the package host's cache still holds the previous release's signature, `goethe update`, engine installs and the installer fetch the package list again past the cache instead of refusing with a signature mismatch.
 - `goethe remove` of a model in a folder of your own names the kept folder; a malformed model id is a usage error.
+- The menu's last entry is Ask (experimental), "describe what you want in natural language", always shown; the Experimental tick box is gone. `goethe help` lists `goethe ask`.
+- A GPU denied while a model runs on it keeps serving that model, also after goethed or the watchdog restarts it; new models, automatic or with `--gpu`, stay off it until `goethe gpu allow`.
+- `goethe models`: featured models (heading in the theme's secondary color), installed, then the rest of the catalog, without the VRAM tiers. The ON THIS CLUSTER column says what one copy takes per GPU and its context (`26 GB / GPU, ctx 131072`), or `-` when it does not fit. The Install models page's Featured heading uses the same color.
+- The two meshapplied Qwen3.8 entries left the catalog.
+- An install names the runtime it fetches: `Pulling goethe-kernels`, `Pulling sglang` or `Pulling llama.cpp`, or `kernels recognised` when SGLang or llama.cpp is already there.
 - Pins: SGLang upstream 4817721 (Inkling 2) with the Marlin patch ported; goethe-engine 0.3.11.
 
 ## 0.3.6 (2026-11-23)
