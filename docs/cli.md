@@ -138,9 +138,13 @@ Short model names for clients. Changing what an alias points to moves every clie
 
 | Command | Description |
 |---|---|
-| `goethe models alias` | List the aliases |
+| `goethe models alias` | List the aliases, with their type (exact or pattern) |
 | `goethe models alias set <alias> <model>` | Point an alias at an installed model; clients send the alias as the model |
 | `goethe models alias remove <alias>...` | Remove aliases |
+
+`<alias>` may be a glob pattern with `*`, such as `claude-haiku-*`, matching any client request whose model name starts with the literal text before the `*`. An exact alias always wins over a pattern; among patterns, the one with the longest literal prefix wins. Setting a pattern whose prefix is already used by another pattern is refused, since neither could win over the other.
+
+`GET /v1/models` lists every model a key may use alongside every alias, exact or pattern, that currently reaches one of them.
 
 To change the settings a model loads with, use [`goethe load`](#goethe-load---) with `--save`.
 
