@@ -362,8 +362,9 @@ mod tests {
         for (id, route, served) in [
             ("goethe-engine", "/chat/completions", true),
             ("goethe-engine", "/audio/transcriptions", true),
-            ("goethe-engine", "/messages", false),
-            ("goethe-engine", "/responses", false),
+            ("goethe-engine", "/messages", true),
+            ("goethe-engine", "/responses", true),
+            ("goethe-engine", "/rerank", false),
             ("sglang", "/messages", true),
             ("sglang", "/audio/transcriptions", false),
             ("llama.cpp", "/rerank", true),
