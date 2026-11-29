@@ -31,7 +31,6 @@ pub struct Snapshot {
     routes: HashMap<String, Vec<Route>>,
     aliases: HashMap<String, String>,
     pattern_aliases: Vec<(String, String)>,
-    claude_names: HashMap<String, String>,
     models: HashMap<String, i64>,
     trace: Arc<TraceConfig>,
     learn: Arc<LearnConfig>,
@@ -72,11 +71,11 @@ impl Snapshot {
     }
 
     pub fn resolve_model<'a>(&'a self, name: &'a str) -> &'a str {
-        // A real model id always wins, then an exact alias, then a model's automatic Claude Code name, then the matching pattern with the longest prefix.
+        // A real model id always wins, then an exact alias, then the matching pattern with the longest prefix.
         if self.is_known(name) {
             return name;
         }
-        if let Some(id) = self.aliases.get(name).or_else(|| self.claude_names.get(name)) {
+        if let Some(id) = self.aliases.get(name) {
             return id;
         }
         crate::alias::best_pattern(self.pattern_aliases.iter().map(|(p, m)| (p.as_str(), m.as_str())), name).unwrap_or(name)
@@ -334,7 +333,6 @@ fn load_snapshot(con: &Connection, home: &Path) -> rusqlite::Result<Snapshot> {
         if let Some(ctx) = u64::try_from(ctx).ok().filter(|c| *c > 0) {
             snap.contexts.insert(model_id.clone(), ctx);
         }
-        snap.claude_names.insert(crate::alias::claude_name(&model_id), model_id.clone());
         snap.models.insert(model_id, created);
     }
     let mut stmt = tx.prepare("SELECT model_id, MIN(ctx_len) FROM loaded_instances WHERE ctx_len > 0 GROUP BY model_id")?;
@@ -536,19 +534,6 @@ mod tests {
         assert_eq!(snap.resolve_model("claude-haiku-4.5"), "org/haiku");
         assert_eq!(snap.resolve_model("claude-opus-4.5"), "org/general");
         assert_eq!(snap.resolve_model("gpt-4"), "gpt-4");
-    }
-
-    #[test]
-    fn an_installed_model_answers_to_its_claude_name() {
-        let dir = tempfile::tempdir().unwrap();
-        let other = db::open(dir.path()).unwrap();
-        insert_instance(&other, "inst-a", "org/Big", 30006, "RUNNING", None);
-        other
-            .execute("INSERT INTO installed_models (model_id, local_path, architecture, static_vram_gb, kv_bytes_per_token, default_ctx,
-                      default_max_conc, default_tp) VALUES ('org/Big', 'models/big', 'dense', 1.0, 1, 512, 1, 1)", [])
-            .unwrap();
-        let snap = GatewayCache::open(dir.path()).exact();
-        assert_eq!(snap.resolve_model("claude-goethe-org-big"), "org/Big");
     }
 
     #[test]

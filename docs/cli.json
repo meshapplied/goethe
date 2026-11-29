@@ -731,6 +731,9 @@
                 "confirms": false,
                 "terminal": false
               },
+              "examples": [
+                "goethe models alias set fast MODEL"
+              ],
               "args": [
                 {
                   "id": "alias",
@@ -1985,111 +1988,6 @@
       ]
     },
     {
-      "path": "goethe connect",
-      "about": "Wire a coding harness (claude, codex) to this node, next to its own vendor login.",
-      "does": {
-        "risk": "change",
-        "needs": [],
-        "gives": [],
-        "confirms": false,
-        "terminal": false
-      },
-      "examples": [
-        "goethe connect claude",
-        "goethe connect codex",
-        "goethe connect --all"
-      ],
-      "args": [
-        {
-          "id": "harness",
-          "kind": "positional",
-          "value_name": "HARNESS",
-          "value": "choice",
-          "required": false,
-          "multiple": false,
-          "possible_values": [
-            "claude",
-            "codex"
-          ],
-          "help": "The harness to connect."
-        },
-        {
-          "id": "all",
-          "kind": "flag",
-          "long": "all",
-          "required": false,
-          "multiple": false,
-          "help": "Connect every supported harness."
-        },
-        {
-          "id": "node_url",
-          "kind": "flag",
-          "long": "node-url",
-          "value_name": "URL",
-          "value": "url",
-          "required": false,
-          "multiple": false,
-          "help": "Another node's API address, with --key and --model from that node (default: this node, or [connect] node_url in goethe.toml)."
-        },
-        {
-          "id": "key",
-          "kind": "flag",
-          "long": "key",
-          "value_name": "KEY",
-          "value": "key",
-          "required": false,
-          "multiple": false,
-          "help": "A goethe_sk_... key to use (default: a new key per harness, scoped to the loaded models)."
-        },
-        {
-          "id": "model",
-          "kind": "flag",
-          "long": "model",
-          "value_name": "MODEL",
-          "value": "model",
-          "required": false,
-          "multiple": false,
-          "help": "Default model (default: [models] default in goethe.toml, else the largest loaded model)."
-        },
-        {
-          "id": "fast_model",
-          "kind": "flag",
-          "long": "fast-model",
-          "value_name": "MODEL",
-          "value": "model",
-          "required": false,
-          "multiple": false,
-          "help": "Fast model (default: [models] fast in goethe.toml, else the smallest loaded model)."
-        },
-        {
-          "id": "expires",
-          "kind": "flag",
-          "long": "expires",
-          "value_name": "WHEN",
-          "value": "when",
-          "required": false,
-          "multiple": false,
-          "help": "Expiry of the new key, days from now like 90d or a date like 2026-12-31 (default: never)."
-        },
-        {
-          "id": "remove",
-          "kind": "flag",
-          "long": "remove",
-          "required": false,
-          "multiple": false,
-          "help": "Undo what goethe connect added for this harness."
-        },
-        {
-          "id": "dry_run",
-          "kind": "flag",
-          "long": "dry-run",
-          "required": false,
-          "multiple": false,
-          "help": "Check each harness without writing anything."
-        }
-      ]
-    },
-    {
       "path": "goethe remote",
       "about": "Which console changes this node accepts, and the passkeys allowed to sign them; every kind is off until allowed here.",
       "does": {
@@ -2255,7 +2153,7 @@
     },
     {
       "path": "goethe config",
-      "about": "The goethe.toml settings file: effective API port, default and fast models and connect node URL, with their source; print its path, or edit it.",
+      "about": "The goethe.toml settings file: effective API port with its source; print its path, or edit it.",
       "does": {
         "risk": "read",
         "needs": [],
@@ -2287,7 +2185,7 @@
         },
         {
           "path": "goethe config status",
-          "about": "Effective API port, default and fast models and connect node URL, each from env, the file or Goethe's default.",
+          "about": "Effective API port, from env, the file or Goethe's default.",
           "does": {
             "risk": "read",
             "needs": [],
