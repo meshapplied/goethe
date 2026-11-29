@@ -9,7 +9,7 @@ pub const ENGINE: super::Engine = super::Engine {
     overhead_gb: crate::calc::LIGHT_OVERHEAD_GB,
     layer: Some(crate::pyenv::Layer::Engine),
     params: None,
-    routes: &["/chat/completions", "/completions", "/embeddings", "/audio/transcriptions"],
+    routes: &["/chat/completions", "/completions", "/embeddings", "/audio/transcriptions", "/messages", "/messages/count_tokens", "/responses"],
     numerics: true,
     prebuilt: false,
     command: goethe_engine_command,

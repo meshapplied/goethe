@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Models on goethe-engine answer `/v1/messages`, `/v1/messages/count_tokens` and `/v1/responses`, so `claude-goethe` and `codex-goethe` work with them; before, the gateway refused those routes for goethe-engine models.
+
 ## 0.3.8 (2026-11-29)
 
 - Inkling-2-Mini runs on goethe-engine 0.3.14 with a new kernel pack. Measured on one RTX 5090 (sampled at temperature 0.7, 1,024 generated tokens): 513 tok/s on code and 314 on chat for one request, 855 tok/s in total for 8 concurrent requests, and the first token after 14 to 16 ms for one request.
