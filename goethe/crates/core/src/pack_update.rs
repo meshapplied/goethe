@@ -27,9 +27,9 @@ fn installed_manifest(dir: &Path) -> Option<String> {
     v["manifest_sha256"].as_str().map(String::from)
 }
 
-pub fn pending(index: &[u8], model_id: &str, arch: &str, installed: &str, have_overlays: &[String]) -> Option<Entry> {
-    // The index entry for this model and arch when it names another pack than the installed one, or overlays the installed one lacks; no network, the index is already local.
-    let e = crate::packs::entries(index, &[arch.to_string()], |r| r.eq_ignore_ascii_case(model_id)).into_iter().next()?;
+pub fn pending(index: &[u8], model_id: &str, arch: &str, engine: &str, installed: &str, have_overlays: &[String]) -> Option<Entry> {
+    // The pack `engine` would run for this model and arch (packs::best) when it is another than the installed one, or has overlays the installed one lacks; no network, the index is already local.
+    let e = crate::packs::best(index, model_id, &[arch.to_string()], engine)?;
     let new_overlays = e.overlays.iter().any(|o| o.base == installed && !have_overlays.contains(&o.file));
     (e.manifest_sha256 != installed || new_overlays).then_some(e)
 }
@@ -133,7 +133,7 @@ pub fn refresh(home: &Path, model_id: &str, dir: &Path, arch: &str, broker: &imp
     let Some(installed) = installed_manifest(dir) else { return Err(format!("{model_id}: no installed kernel pack to update")) };
     let have = installed_overlays(dir);
     let (index, serial) = verified_index(home, broker, run).map_err(|e| format!("{model_id}: {e}; the installed pack is kept"))?;
-    let Some(entry) = pending(&index, model_id, arch, &installed, &have) else { return Ok(Outcome::Unchanged) };
+    let Some(entry) = pending(&index, model_id, arch, crate::pyenv::ENGINE_VERSION, &installed, &have) else { return Ok(Outcome::Unchanged) };
     let engine = crate::packs::pack_engine_version(home);
     if !crate::packs::runnable_at(&entry, &engine) {
         let hint = if engine == crate::pyenv::ENGINE_VERSION { "goethe update" } else { "goethe update engine" };
@@ -256,7 +256,7 @@ pub fn run_all(check_only: bool) -> Result<(), String> {
         if check_only {
             let (index, _) = verified_index(&home, &broker, &run)?;
             let installed = installed_manifest(&dir).unwrap_or_default();
-            match pending(&index, &id, &arch, &installed, &installed_overlays(&dir)) {
+            match pending(&index, &id, &arch, crate::pyenv::ENGINE_VERSION, &installed, &installed_overlays(&dir)) {
                 Some(e) => println!("{id}: a newer kernel pack is available ({} bytes); goethe update installs it", e.size),
                 None => println!("{id}: kernel pack is current"),
             }
@@ -304,7 +304,7 @@ pub fn note_if_newer(home: &Path, model_id: &str) {
     let _ = std::fs::write(&marker, today.to_string());
     let Some(index) = crate::packs::catalog(home) else { return };
     let installed = installed_manifest(&dir).unwrap_or_default();
-    if pending(&index, model_id, &arch, &installed, &installed_overlays(&dir)).is_some() {
+    if pending(&index, model_id, &arch, crate::pyenv::ENGINE_VERSION, &installed, &installed_overlays(&dir)).is_some() {
         eprintln!("note: a newer kernel pack exists for {model_id}: goethe update installs it (a loaded copy keeps running until reloaded)");
     }
 }
@@ -492,18 +492,39 @@ mod tests {
     }
 
     #[test]
-    fn a_pack_that_needs_a_newer_engine_is_skipped_with_the_reason() {
+    fn a_pack_the_pin_runs_but_the_installed_engine_does_not_is_skipped_with_the_reason() {
         let v1 = pack_v("1", &[blob(1)]);
         let v2 = pack_v("2", &[blob(2)]);
-        let w = world(&v2, "99.0.0", Value::Null);
+        let w = world(&v2, crate::pyenv::ENGINE_VERSION, Value::Null);
         let (home, dir) = install(&v1);
+        let env = home.path().join("py-env");
+        std::fs::create_dir_all(env.join("bin")).unwrap();
+        std::fs::write(env.join("bin/python"), b"").unwrap();
+        std::fs::create_dir_all(env.join("lib/python3.11/site-packages/goethe_engine-0.0.1.dist-info")).unwrap();
         let b = broker(&w);
         match refresh(home.path(), "org/m-gguf", dir.path(), "sm_120a", &b, &engine(&w, &v1, false)).unwrap() {
-            Outcome::Skipped(why) => assert!(why.contains("needs goethe-engine 99.0.0") && why.contains("goethe update"), "{why}"),
+            Outcome::Skipped(why) => assert!(why.contains(&format!("needs goethe-engine {}", crate::pyenv::ENGINE_VERSION)) && why.contains("goethe update engine"), "{why}"),
             other => panic!("{other:?}"),
         }
         assert_eq!(b.fetched.get(), 0);
         assert_eq!(std::fs::read(dir.path().join(PACK_FILE)).unwrap(), v1.bytes);
+    }
+
+    #[test]
+    fn each_engine_gets_the_newest_pack_it_runs_and_no_update_for_one_it_cannot() {
+        // One model and arch, a build for engine 0.3.10 and a staged one for 0.3.13: (engine, installed, picked, pending).
+        let entry = |file: &str, sha: &str, min: &str| serde_json::json!({
+            "model": {"hf_repo": "org/M", "revision": "abc", "format": "safetensors"}, "arch": "sm_120a", "abi_major": 3,
+            "runtime": {"kind": "gc-c", "version": 1}, "min_engine": min, "tier": "base", "file": file, "manifest_sha256": sha, "size": 1, "sig": {}});
+        let (old, new) = ("a".repeat(64), "b".repeat(64));
+        let index = serde_json::json!({"schema": "gc-pack-index", "version": 3, "serial": 9,
+            "entries": [entry("m-old.gcpack", &old, "0.3.10"), entry("m-new.gcpack", &new, "0.3.13")]}).to_string().into_bytes();
+        let archs = ["sm_120a".to_string()];
+        for (engine, installed, picked, update) in [("0.3.11", &old, &old, None), ("0.3.11", &new, &old, Some(&old)), ("0.3.13", &old, &new, Some(&new)), ("0.3.13", &new, &new, None), ("0.3.9", &old, &old, None)] {
+            let best = crate::packs::best(&index, "org/m", &archs, engine).map(|e| e.manifest_sha256);
+            assert_eq!(best.as_ref(), (engine != "0.3.9").then_some(picked), "{engine}");
+            assert_eq!(pending(&index, "org/m", "sm_120a", engine, installed, &[]).map(|e| e.manifest_sha256).as_ref(), update, "{engine} {installed}");
+        }
     }
 
     #[test]
