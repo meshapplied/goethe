@@ -1995,8 +1995,8 @@
         "terminal": false
       },
       "examples": [
-        "goethe connect codex",
         "goethe connect claude",
+        "goethe connect codex",
         "goethe connect --all"
       ],
       "args": [
@@ -2085,7 +2085,7 @@
           "long": "dry-run",
           "required": false,
           "multiple": false,
-          "help": "Show what would change without writing anything."
+          "help": "Check each harness without writing anything."
         }
       ]
     },

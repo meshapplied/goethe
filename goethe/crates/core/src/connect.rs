@@ -45,9 +45,9 @@ pub fn pick_models(
 
 pub fn codex_merge(existing: &str, node_url: &str, key: &str, model: &str) -> Result<String, String> {
     // Adds [model_providers.goethe] (Responses API, goethe key in X-Goethe-Key, the node's Codex catalog for the /model picker) and [profiles.goethe] with its model; never touches any other table, including the user's default provider.
-    let mut doc = existing.parse::<DocumentMut>().map_err(|e| format!("~/.codex/config.toml: {e}"))?;
+    let mut doc = existing.parse::<DocumentMut>().map_err(|e| e.to_string())?;
     let providers = doc.entry("model_providers").or_insert(table());
-    let providers = providers.as_table_mut().ok_or("model_providers is not a table in ~/.codex/config.toml")?;
+    let providers = providers.as_table_mut().ok_or("model_providers is not a table")?;
     let mut goethe_provider = toml_edit::Table::new();
     goethe_provider["name"] = value("goethe");
     goethe_provider["base_url"] = value(format!("{node_url}/v1"));
@@ -58,7 +58,7 @@ pub fn codex_merge(existing: &str, node_url: &str, key: &str, model: &str) -> Re
     goethe_provider["http_headers"] = value(headers);
     providers["goethe"] = Item::Table(goethe_provider);
     let profiles = doc.entry("profiles").or_insert(table());
-    let profiles = profiles.as_table_mut().ok_or("profiles is not a table in ~/.codex/config.toml")?;
+    let profiles = profiles.as_table_mut().ok_or("profiles is not a table")?;
     let mut goethe_profile = toml_edit::Table::new();
     goethe_profile["model_provider"] = value("goethe");
     goethe_profile["model"] = value(model);
@@ -68,7 +68,7 @@ pub fn codex_merge(existing: &str, node_url: &str, key: &str, model: &str) -> Re
 
 pub fn codex_remove(existing: &str) -> Result<String, String> {
     // Reverses codex_merge: drops model_providers.goethe and profiles.goethe, leaving every other key untouched.
-    let mut doc = existing.parse::<DocumentMut>().map_err(|e| format!("~/.codex/config.toml: {e}"))?;
+    let mut doc = existing.parse::<DocumentMut>().map_err(|e| e.to_string())?;
     if let Some(t) = doc.get_mut("model_providers").and_then(Item::as_table_mut) {
         t.remove("goethe");
     }

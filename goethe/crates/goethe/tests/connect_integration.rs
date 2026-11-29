@@ -118,10 +118,10 @@ fn connect_local(home: &std::path::Path, user_home: &std::path::Path, args: &[&s
     Command::new(env!("CARGO_BIN_EXE_goethe")).arg("connect").args(args).env("GOETHE_HOME", home).env("HOME", user_home).output().unwrap()
 }
 
-fn connect_keys(home: &std::path::Path) -> Vec<(String, Option<String>)> {
+fn connect_keys(home: &std::path::Path) -> Vec<(String, Option<String>, String)> {
     let con = goethe_core::db::open(home).unwrap();
-    let mut stmt = con.prepare("SELECT name, model_scope FROM api_keys WHERE name LIKE 'connect-%'").unwrap();
-    stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().flatten().collect()
+    let mut stmt = con.prepare("SELECT name, model_scope, key_id FROM api_keys WHERE name LIKE 'connect-%'").unwrap();
+    stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap().flatten().collect()
 }
 
 #[test]
@@ -138,6 +138,15 @@ fn on_this_node_each_harness_gets_one_scoped_key_that_reruns_replace_and_remove_
     assert!(keys[0].1.as_deref().is_some_and(|s| s.contains("org/big")), "{keys:?}");
     assert!(!connect_local(home.path(), user_home.path(), &["codex", "--expires", "soon"]).status.success());
     assert_eq!(connect_keys(home.path()), keys, "a failed rerun keeps the working key");
+    let config = user_home.path().join(".codex/config.toml");
+    let good = fs::read_to_string(&config).unwrap();
+    fs::write(&config, "not = [toml").unwrap();
+    let out = connect_local(home.path(), user_home.path(), &["codex"]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(!out.status.success() && stdout.starts_with("codex: failed: ") && stdout.contains("config.toml"), "{stdout}");
+    assert!(out.stderr.is_empty(), "the failure is said once: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(connect_keys(home.path()), keys, "a harness that could not be written keeps its working key");
+    fs::write(&config, good).unwrap();
     assert!(connect_local(home.path(), user_home.path(), &["codex", "--remove"]).status.success());
     assert!(connect_keys(home.path()).is_empty());
 }

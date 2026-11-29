@@ -69,38 +69,55 @@ struct Target {
     fast: String,
     ctx: Option<u64>,
     ca: Option<String>,
+    scope: Vec<String>,
 }
 
-pub fn run(opts: ConnectOpts) -> Result<(), String> {
-    // A remote node needs --key and --model, since only that node knows its models; this node gets a fresh key per harness, scoped to the models loaded now.
+pub fn run(opts: ConnectOpts) -> Result<bool, String> {
+    // One line per harness, connected or failed; true when every harness was.
     let home = goethe_home();
     let remote = opts.node_url.clone().or_else(|| Settings::load(&home).ok().and_then(|s| s.connect_node_url.value));
-    let mut failed = Vec::new();
+    let mut all = true;
     for h in &opts.targets {
-        let done = if opts.remove {
-            remove_harness(*h, &home).map(|()| "removed")
-        } else {
-            h.dir()
-                .and_then(|dir| {
-                    let target = match &remote {
-                        Some(url) => remote_target(url, &opts)?,
-                        None => local_target(*h, &home, &opts)?,
-                    };
-                    apply_harness(*h, &dir, &home, &target, opts.dry_run)
-                })
-                .map(|()| if opts.dry_run { "would connect" } else { "connected" })
+        let done = match opts.remove {
+            true => remove_harness(*h, &home).map(|()| "removed"),
+            false => connect_one(*h, &home, remote.as_deref(), &opts).map(|()| if opts.dry_run { "would connect" } else { "connected" }),
         };
         match done {
             Ok(word) => println!("{}: {word}", h.label()),
             Err(e) => {
                 println!("{}: failed: {e}", h.label());
-                failed.push(h.label());
+                all = false;
             }
         }
     }
-    match failed.is_empty() {
-        true => Ok(()),
-        false => Err(format!("not {}: {}", if opts.remove { "removed" } else { "connected" }, failed.join(", "))),
+    Ok(all)
+}
+
+fn connect_one(h: Harness, home: &Path, remote: Option<&str>, opts: &ConnectOpts) -> Result<(), String> {
+    // A remote node needs --key and --model, since only that node knows its models; on this node a fresh key per harness, scoped to the models loaded now, replaces the old one only once the harness is written.
+    let dir = h.dir()?;
+    let mut t = match remote {
+        Some(url) => remote_target(url, opts)?,
+        None => local_target(home, opts)?,
+    };
+    if opts.dry_run {
+        return Ok(());
+    }
+    let new = match (remote, &opts.key) {
+        (None, None) => Some(security::create_key(home, &h.key_name(), None, opts.expires.as_deref(), Some(&t.scope.join(",")), false)?),
+        _ => None,
+    };
+    if let Some((_, token)) = &new {
+        t.key = token.clone();
+    }
+    let written = apply_harness(h, &dir, home, &t);
+    match (&new, written) {
+        (Some((id, _)), Ok(())) => revoke_connect_keys(h, home, Some(id)),
+        (Some((id, _)), Err(e)) => {
+            let _ = security::revoke_key(home, id);
+            Err(e)
+        }
+        (None, r) => r,
     }
 }
 
@@ -108,42 +125,26 @@ fn remote_target(node_url: &str, opts: &ConnectOpts) -> Result<Target, String> {
     let key = opts.key.clone().ok_or("a remote node needs --key <goethe_sk_...> made on that node")?;
     let model = opts.model.clone().ok_or("a remote node needs --model <id>; this machine cannot see its models")?;
     let fast = opts.fast_model.clone().unwrap_or_else(|| model.clone());
-    Ok(Target { node_url: node_url.trim_end_matches('/').to_string(), key, model, fast, ctx: None, ca: None })
+    Ok(Target { node_url: node_url.trim_end_matches('/').to_string(), key, model, fast, ctx: None, ca: None, scope: Vec::new() })
 }
 
-fn local_target(h: Harness, home: &Path, opts: &ConnectOpts) -> Result<Target, String> {
-    // Every loaded model goes into the key's scope (and so the harness's picker); the main and fast models are the defaults; the node's own TLS certificate is trusted by the launchers.
+fn local_target(home: &Path, opts: &ConnectOpts) -> Result<Target, String> {
+    // Every loaded model is in scope (and so in the harness's picker); the main and fast models are the defaults; the launchers trust the node's own TLS certificate.
     let loaded = local_models(home);
     let (model, fast) = connect::pick_models(&loaded, opts.model.as_deref(), opts.fast_model.as_deref(), &defaults(home))?;
-    let models: Vec<String> = loaded.iter().map(|m| m.id.clone()).collect();
     let ctx = loaded.iter().filter(|m| m.id == model || m.id == fast).map(|m| m.ctx).filter(|c| *c > 0).min();
-    let key = match (&opts.key, opts.dry_run) {
-        (Some(k), _) => k.clone(),
-        (None, true) => "goethe_sk_<created on run>".to_string(),
-        (None, false) => fresh_key(h, home, &models, opts.expires.as_deref())?,
-    };
     let ca = Some(home.join("nginx/certs/server.crt")).filter(|c| c.is_file()).map(|c| c.display().to_string());
-    Ok(Target { node_url: format!("https://{}", nginx::gateway_connect_addr(home)), key, model, fast, ctx, ca })
+    let scope = loaded.into_iter().map(|m| m.id).collect();
+    Ok(Target { node_url: format!("https://{}", nginx::gateway_connect_addr(home)), key: opts.key.clone().unwrap_or_default(), model, fast, ctx, ca, scope })
 }
 
-fn fresh_key(h: Harness, home: &Path, models: &[String], expires: Option<&str>) -> Result<String, String> {
-    // Makes the new key first, then revokes this harness's older ones, so a failed create leaves the old key working.
-    let (key_id, token) = security::create_key(home, &h.key_name(), None, expires, Some(&models.join(",")), false)?;
-    revoke_connect_keys(h, home, Some(&key_id))?;
-    Ok(token)
-}
-
-fn revoke_connect_keys(h: Harness, home: &Path, keep: Option<&str>) -> Result<usize, String> {
-    let mut n = 0;
+fn revoke_connect_keys(h: Harness, home: &Path, keep: Option<&str>) -> Result<(), String> {
     for k in security::key_list_detailed()? {
-        if k["name"].as_str() == Some(h.key_name().as_str()) {
-            if let Some(id) = k["id"].as_str().filter(|id| Some(*id) != keep) {
-                security::revoke_key(home, id)?;
-                n += 1;
-            }
+        if let Some(id) = k["id"].as_str().filter(|id| k["name"].as_str() == Some(h.key_name().as_str()) && Some(*id) != keep) {
+            security::revoke_key(home, id)?;
         }
     }
-    Ok(n)
+    Ok(())
 }
 
 fn local_models(home: &Path) -> Vec<ModelSize> {
@@ -167,15 +168,12 @@ fn defaults(home: &Path) -> ConnectDefaults {
     }
 }
 
-fn apply_harness(h: Harness, dir: &Path, home: &Path, t: &Target, dry_run: bool) -> Result<(), String> {
-    // Writes nothing on a dry run; the launcher sits in GOETHE_HOME/bin beside goethe, so it is on PATH wherever goethe is.
-    if dry_run {
-        return Ok(());
-    }
+fn apply_harness(h: Harness, dir: &Path, home: &Path, t: &Target) -> Result<(), String> {
+    // Codex's goethe profile and provider, then the launcher, in GOETHE_HOME/bin beside goethe, so it is on PATH wherever goethe is.
     if h == Harness::Codex {
         let path = dir.join("config.toml");
         let existing = std::fs::read_to_string(&path).unwrap_or_default();
-        let merged = connect::codex_merge(&existing, &t.node_url, &t.key, &t.model)?;
+        let merged = connect::codex_merge(&existing, &t.node_url, &t.key, &t.model).map_err(|e| format!("{}: {e}", path.display()))?;
         backup_once(&path)?;
         write_file(&path, merged.as_bytes())?;
     }
@@ -209,7 +207,7 @@ fn remove_harness(h: Harness, home: &Path) -> Result<(), String> {
     if let (Harness::Codex, Ok(dir)) = (h, h.dir()) {
         let path = dir.join("config.toml");
         if let Ok(existing) = std::fs::read_to_string(&path) {
-            write_file(&path, connect::codex_remove(&existing)?.as_bytes())?;
+            write_file(&path, connect::codex_remove(&existing).map_err(|e| format!("{}: {e}", path.display()))?.as_bytes())?;
         }
     }
     let path = home.join(format!("bin/{}-goethe", h.name()));
@@ -217,5 +215,5 @@ fn remove_harness(h: Harness, home: &Path) -> Result<(), String> {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("{}: {e}", path.display())),
         _ => {}
     }
-    revoke_connect_keys(h, home, None).map(|_| ())
+    revoke_connect_keys(h, home, None)
 }

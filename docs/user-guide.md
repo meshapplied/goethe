@@ -530,7 +530,6 @@ node_url = "https://node.example.com"
 | `goethe config status` | The effective values and whether each comes from an environment variable, the file, or Goethe's default |
 | `goethe config edit` | Open it in `$EDITOR`, writing a commented template first if it does not exist |
 
-
 ### Environment variables
 
 Optional. Set them in your shell, or in `goethe.env` inside Goethe's folder so the background service picks them up.

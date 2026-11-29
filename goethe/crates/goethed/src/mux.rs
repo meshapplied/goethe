@@ -358,10 +358,6 @@ fn model_object(snap: &Snapshot, id: &str) -> Value {
     json!({"id": id, "object": "model", "created": snap.created(id), "owned_by": "goethe"})
 }
 
-fn alias_object(snap: &Snapshot, alias: &str, target: &str) -> Value {
-    json!({"id": alias, "object": "model", "created": snap.created(target), "owned_by": "goethe"})
-}
-
 fn revoked() -> Response<MuxBody> {
     error(StatusCode::UNAUTHORIZED, "Invalid or missing Goethe API key", "auth_error", "invalid_api_key")
 }
@@ -395,6 +391,8 @@ fn list_models(m: &Mux, key: &ResolvedKey, headers: &HeaderMap) -> Response<MuxB
     if !snap.has_key(key) {
         return revoked();
     }
+    metrics::record_request("", 200, 0.0, 0, 0);
+    m.cache.record_usage(&key.key_id, 0, 0);
     if headers.get(CLIENT_HEADER).is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"claude-code")) {
         let data: Vec<Value> = chat_models(&snap, key)
             .into_iter()
@@ -403,9 +401,11 @@ fn list_models(m: &Mux, key: &ResolvedKey, headers: &HeaderMap) -> Response<MuxB
         return json_response(StatusCode::OK, json!({"data": data, "has_more": false}));
     }
     let mut data: Vec<Value> = scoped_models(&snap, key).into_iter().map(|id| model_object(&snap, id)).collect();
-    data.extend(scoped_aliases(&snap, key).into_iter().map(|(alias, target)| alias_object(&snap, alias, target)));
-    metrics::record_request("", 200, 0.0, 0, 0);
-    m.cache.record_usage(&key.key_id, 0, 0);
+    data.extend(scoped_aliases(&snap, key).into_iter().map(|(alias, target)| {
+        let mut o = model_object(&snap, target);
+        o["id"] = json!(alias);
+        o
+    }));
     json_response(StatusCode::OK, json!({"object": "list", "data": data}))
 }
 

@@ -102,17 +102,15 @@ const REMOTE_HELP: &str = "Console commands are signed with a person's passkey a
 
 Kinds, least to most powerful: change, network, keys, update, destructive, trust. goethe remote alone shows the policy and the pinned passkeys.";
 
-const CONNECT_HELP: &str = "Puts goethe next to a harness's own vendor login, never in front of it:
+const CONNECT_HELP: &str = "Connects goethe to a coding harness, next to its own vendor login:
 
-\t→ goethe connect codex
 \t→ goethe connect claude
+\t→ goethe connect codex
 \t→ goethe connect --all
 
-codex gets a 'goethe' provider and profile in ~/.codex/config.toml and a launcher, codex-goethe; claude gets a launcher, claude-goethe. Each launcher sends its session to goethe, trusting this node's TLS certificate for that session, and its /model lists this node's models. Plain codex and claude keep their own sign-in and vendor; goethe never sees it.
+Then run claude-goethe or codex-goethe: that session uses this node, and /model lists its models. Plain claude and codex are unchanged.
 
-It prints one line per harness, connected or failed (a harness whose own directory, ~/.claude or ~/.codex, is missing is not installed).
-Each harness gets its own key, connect-<harness>, scoped to the models loaded now and replaced on the next run; run it again after loading another model.
-goethe connect <harness> --remove undoes the file change and revokes that key.";
+Each harness gets a key scoped to the models loaded now; run connect again after loading another model. --remove undoes it and revokes the key.";
 
 const SHARE_HELP: &str = "Examples:
 
@@ -373,7 +371,7 @@ enum Commands {
         expires: Option<String>,
         #[arg(long, help = "Undo what goethe connect added for this harness.")]
         remove: bool,
-        #[arg(long = "dry-run", help = "Show what would change without writing anything.")]
+        #[arg(long = "dry-run", help = "Check each harness without writing anything.")]
         dry_run: bool,
     },
     #[command(add = CmdMeta::read(), display_order = 20, args_conflicts_with_subcommands = true, about = "Which console changes this node accepts, and the passkeys allowed to sign them; every kind is off until allowed here.", after_help = REMOTE_HELP)]
@@ -1299,7 +1297,10 @@ fn main() {
         }
         Commands::Connect { harness, all, node_url, key, model, fast_model, expires, remove, dry_run } => {
             let targets = if all { connect_cmd::Harness::ALL.to_vec() } else { harness.into_iter().collect() };
-            connect_cmd::run(connect_cmd::ConnectOpts { targets, node_url, key, model, fast_model, expires, remove, dry_run })
+            match connect_cmd::run(connect_cmd::ConnectOpts { targets, node_url, key, model, fast_model, expires, remove, dry_run }) {
+                Ok(false) => std::process::exit(1),
+                r => r.map(|_| ()),
+            }
         }
         Commands::Logout => goethe_core::client::login::logout(),
         Commands::Remote { cmd } => do_remote(cmd),
@@ -1588,16 +1589,13 @@ fn config_show_text(s: &Settings) -> String {
     let field = |label: &str, value: Option<String>, source: Source| {
         format!("{label}: {} ({})", value.unwrap_or_else(|| "unset".to_string()), source.label())
     };
-    let mut lines = vec![
+    [
         field("api.port", s.api_port.value.map(|v| v.to_string()), s.api_port.source),
         field("models.default", s.models_default.value.clone(), s.models_default.source),
         field("models.fast", s.models_fast.value.clone(), s.models_fast.source),
         field("connect.node_url", s.connect_node_url.value.clone(), s.connect_node_url.source),
-    ];
-    for w in &s.warnings {
-        lines.push(w.clone());
-    }
-    lines.join("\n")
+    ]
+    .join("\n")
 }
 
 fn do_config_show(json: bool) -> Result<(), String> {
