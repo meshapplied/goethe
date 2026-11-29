@@ -2,9 +2,8 @@
 
 use std::path::{Path, PathBuf};
 
-const KNOWN_SECTIONS: [&str; 3] = ["api", "models", "connect"];
-const KNOWN_KEYS: [(&str, &str); 4] =
-    [("api", "port"), ("models", "default"), ("models", "fast"), ("connect", "node_url")];
+const KNOWN_SECTIONS: [&str; 1] = ["api"];
+const KNOWN_KEYS: [(&str, &str); 1] = [("api", "port")];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
@@ -38,9 +37,6 @@ impl<T> Field<T> {
 #[derive(Clone, Debug)]
 pub struct Settings {
     pub api_port: Field<u16>,
-    pub models_default: Field<String>,
-    pub models_fast: Field<String>,
-    pub connect_node_url: Field<String>,
     pub warnings: Vec<String>,
 }
 
@@ -55,13 +51,6 @@ const TEMPLATE: &str = r#"# goethe.toml: the handful of settings people actually
 
 [api]
 # port = 8443        # same variable as GOETHE_PUBLIC_PORT; an env var always wins over this file
-
-[models]
-# default = "org/model-name"
-# fast = "org/small-model-name"
-
-[connect]
-# node_url = "https://node.example.com"
 "#;
 
 pub fn template() -> &'static str {
@@ -90,24 +79,6 @@ fn line_for(text: &str, section: &str, key: &str) -> usize {
 
 fn invalid(section: &str, key: &str, line: usize, why: &str) -> String {
     format!("goethe.toml: [{section}] {key} at line {line}: {why}")
-}
-
-fn str_field(table: &toml::Table, text: &str, section: &str, key: &str, env: &str) -> Result<Field<String>, String> {
-    if let Ok(v) = std::env::var(env) {
-        if !v.is_empty() {
-            return Ok(Field { value: Some(v), source: Source::Env });
-        }
-    }
-    let Some(sec) = table.get(section).and_then(|v| v.as_table()) else {
-        return Ok(Field::absent());
-    };
-    let Some(v) = sec.get(key) else {
-        return Ok(Field::absent());
-    };
-    match v.as_str() {
-        Some(s) if !s.trim().is_empty() => Ok(Field { value: Some(s.trim().to_string()), source: Source::File }),
-        _ => Err(invalid(section, key, line_for(text, section, key), "must be a non-empty string")),
-    }
 }
 
 fn port_field(table: &toml::Table, text: &str) -> Result<Field<u16>, String> {
@@ -158,9 +129,6 @@ impl Settings {
         };
         Ok(Settings {
             api_port: port_field(&table, &text)?,
-            models_default: str_field(&table, &text, "models", "default", "GOETHE_DEFAULT_MODEL")?,
-            models_fast: str_field(&table, &text, "models", "fast", "GOETHE_FAST_MODEL")?,
-            connect_node_url: str_field(&table, &text, "connect", "node_url", "GOETHE_CONNECT_NODE_URL")?,
             warnings: unknown_key_warnings(&table),
         })
     }
@@ -199,16 +167,10 @@ mod tests {
     fn parses_known_keys() {
         let _guard = ENV_LOCK.lock().unwrap();
         let dir = tempfile::tempdir().unwrap();
-        write(
-            dir.path(),
-            "[api]\nport = 9000\n[models]\ndefault = \"org/big\"\nfast = \"org/small\"\n[connect]\nnode_url = \"https://n\"\n",
-        );
+        write(dir.path(), "[api]\nport = 9000\n");
         let s = Settings::load(dir.path()).unwrap();
         assert_eq!(s.api_port.value, Some(9000));
         assert_eq!(s.api_port.source, Source::File);
-        assert_eq!(s.models_default.value.as_deref(), Some("org/big"));
-        assert_eq!(s.models_fast.value.as_deref(), Some("org/small"));
-        assert_eq!(s.connect_node_url.value.as_deref(), Some("https://n"));
     }
 
     #[test]
