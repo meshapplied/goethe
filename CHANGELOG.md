@@ -1,7 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.3.8 (2026-11-29)
 
+- Inkling-2-Mini runs on goethe-engine 0.3.14 with a new kernel pack. Measured on one RTX 5090 (sampled at temperature 0.7, 1,024 generated tokens): 513 tok/s on code and 314 on chat for one request, 855 tok/s in total for 8 concurrent requests, and the first token after 14 to 16 ms for one request.
+  - Speculative decoding now batches: 2, 4 or 8 concurrent requests each draft 4 tokens and are verified in one step, with every request getting exactly the tokens it would get alone.
+- Per model, goethe uses the newest kernel pack its goethe-engine can run, and `goethe update` no longer offers a pack the installed engine cannot run, so a pack that needs a newer engine can be published next to the older one.
+- goethe-engine 0.3.14: `pack check` proves that a pair sampling with rejection keeps the model's own distribution (a chi-square test on the device), and pack index entries carry each variant's maximum context and lanes.
+- The container image is published by its own workflow after a release (same ghcr.io tags; the cosign identity for new images is `image.yml`, as the verify command in the user guide shows).
 - `goethe connect claude|codex` (or `--all`) adds goethe to a coding harness next to its own vendor login. Plain `codex` and `claude` keep their sign-in and vendor; a session started through goethe (`codex-goethe`, `claude-goethe`) goes to goethe. Each launcher trusts the node's own TLS certificate for its session only (certificate checks stay on). Goethe never reads, writes, stores or forwards a third-party credential.
   - Codex: a `goethe` provider (Responses API, key in `X-Goethe-Key`) and profile in `~/.codex/config.toml`, and a `codex-goethe` launcher; other keys and formatting are kept, the file is mode 0600. Its `/model` lists the node's models, from the node's Codex catalog at `GET /v1/codex/models`.
   - Claude Code: a `claude-goethe` launcher in `GOETHE_HOME/bin` (0700) that sets the goethe address, key and models for its session; `~/.claude` is untouched. Its `/model` lists the node's models: Claude Code discovers only ids containing `claude`, so each chat model also answers to `claude-goethe-<its id in lowercase>`, listed for the launcher's `X-Goethe-Client: claude-code` header. Its Opus, Sonnet and Haiku rows go to the node's models.
