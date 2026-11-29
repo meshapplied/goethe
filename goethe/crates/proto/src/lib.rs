@@ -1,10 +1,9 @@
-// Wire contract between goethed, the platform and the console: node state, signed commands, install-key proof, sealed secrets.
+// Wire contract between goethed, the platform and the console: node state, signed commands, install-key proof.
 
 mod action;
 mod command;
 mod install;
 mod route;
-mod seal;
 mod state;
 mod webauthn;
 
@@ -18,7 +17,6 @@ pub use action::{
 pub use command::{prepare, verify, Batch, BATCH_SCHEMA, COMMAND_SCHEMA, Command, CommandEvent, Expect, Policy, Prepared, Refusal, SignedCommand, TrustEntry, Verified};
 pub use install::{install_hash, verify_connect, InstallKey, CONNECT_UPGRADE, PROOF_HEADER};
 pub use route::{Usage, DISPATCH_HEADER, INSTANCE_HEADER, KEY_ID_HEADER, REQUEST_ID_HEADER, USAGE_TRAILER, USER_HEADER};
-pub use seal::{seal, Sealed};
 pub use state::{Instance, Remote, StateEvent, STATE_SCHEMA};
 pub use webauthn::{key_fingerprint, link_challenge, pair_challenge, verify as verify_assertion, Assertion, Pairing};
 

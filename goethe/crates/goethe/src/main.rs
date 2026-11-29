@@ -2,6 +2,7 @@
 
 mod ask;
 mod complete;
+mod connect_cmd;
 mod container;
 mod spec;
 use clap::{CommandFactory, Parser, Subcommand};
@@ -18,6 +19,7 @@ use goethe_core::paths::{ensure_layout, goethe_home, validate_model_id};
 use goethe_core::recommend;
 use goethe_core::rpc;
 use goethe_core::security;
+use goethe_core::settings::{self, Settings, Source};
 use goethe_core::shutdown;
 use goethe_core::learn;
 use goethe_core::trace;
@@ -99,6 +101,16 @@ const REMOTE_HELP: &str = "Console commands are signed with a person's passkey a
 \t→ goethe remote trust remove <key-id>
 
 Kinds, least to most powerful: change, network, keys, update, destructive, trust. goethe remote alone shows the policy and the pinned passkeys.";
+
+const CONNECT_HELP: &str = "Connects goethe to a coding harness, next to its own vendor login:
+
+\t→ goethe connect claude
+\t→ goethe connect codex
+\t→ goethe connect --all
+
+Then run claude-goethe or codex-goethe: that session uses this node, and /model lists its models. Plain claude and codex are unchanged.
+
+Each harness gets a key scoped to the models loaded now; run connect again after loading another model. --remove undoes it and revokes the key.";
 
 const SHARE_HELP: &str = "Examples:
 
@@ -341,6 +353,27 @@ enum Commands {
     },
     #[command(add = CmdMeta::destructive().says(&["log out", "sign out", "signout", "unlink", "disconnect"]), display_order = 20, about = "Unlink this node from the Goethe console and remove its local credentials.")]
     Logout,
+    #[command(add = CmdMeta::change().says(&["wire up", "hook up", "use with"]), display_order = 20, about = "Wire a coding harness (claude, codex) to this node, next to its own vendor login.", after_help = CONNECT_HELP)]
+    Connect {
+        #[arg(value_enum, value_name = "HARNESS", required_unless_present = "all", conflicts_with = "all", help = "The harness to connect.")]
+        harness: Option<connect_cmd::Harness>,
+        #[arg(long, help = "Connect every supported harness.")]
+        all: bool,
+        #[arg(add = ArgMeta::of(spec::Value::Url), long = "node-url", value_name = "URL", requires_all = ["key", "model"], help = "Another node's API address, with --key and --model from that node (default: this node, or [connect] node_url in goethe.toml).")]
+        node_url: Option<String>,
+        #[arg(add = ArgMeta::of(spec::Value::Key), long, value_name = "KEY", help = "A goethe_sk_... key to use (default: a new key per harness, scoped to the loaded models).")]
+        key: Option<String>,
+        #[arg(add = ArgMeta::of(spec::Value::Model), long, value_name = "MODEL", help = "Default model (default: [models] default in goethe.toml, else the largest loaded model).")]
+        model: Option<String>,
+        #[arg(add = ArgMeta::of(spec::Value::Model), long = "fast-model", value_name = "MODEL", help = "Fast model (default: [models] fast in goethe.toml, else the smallest loaded model).")]
+        fast_model: Option<String>,
+        #[arg(add = ArgMeta::of(spec::Value::When), long, value_name = "WHEN", help = "Expiry of the new key, days from now like 90d or a date like 2026-12-31 (default: never).")]
+        expires: Option<String>,
+        #[arg(long, help = "Undo what goethe connect added for this harness.")]
+        remove: bool,
+        #[arg(long = "dry-run", help = "Check each harness without writing anything.")]
+        dry_run: bool,
+    },
     #[command(add = CmdMeta::read(), display_order = 20, args_conflicts_with_subcommands = true, about = "Which console changes this node accepts, and the passkeys allowed to sign them; every kind is off until allowed here.", after_help = REMOTE_HELP)]
     Remote {
         #[command(subcommand)]
@@ -364,6 +397,13 @@ enum Commands {
         #[arg(long, help = "Exit 0 when goethed runs (the image's health check).")]
         check: bool,
     },
+    #[command(add = CmdMeta::read(), display_order = 20, about = "The goethe.toml settings file: effective API port, default and fast models and connect node URL, with their source; print its path, or edit it.", args_conflicts_with_subcommands = true)]
+    Config {
+        #[command(subcommand)]
+        cmd: Option<ConfigCommands>,
+        #[arg(long, help = "Emit JSON.")]
+        json: bool,
+    },
     #[command(add = CmdMeta::read(), display_order = 21, about = "Tab completion for bash, zsh and fish: models, keys, GPUs and interfaces complete too.")]
     Completion {
         #[arg(long, global = true, value_parser = ["bash", "zsh", "fish"], help = "The shell (default: yours, from $SHELL).")]
@@ -385,6 +425,16 @@ enum ApiCommands {
     Domain(DomainArgs),
     #[command(add = CmdMeta::network().says(&["open"]), about = "Open the API on a public address for a while, for chosen API keys; stop closes it.", after_help = SHARE_HELP)]
     Share(ShareArgs),
+}
+
+#[derive(Subcommand)]
+enum ConfigCommands {
+    #[command(add = CmdMeta::read(), about = "Print the path to goethe.toml (it need not exist yet).")]
+    Path,
+    #[command(add = CmdMeta::read(), about = "Effective API port, default and fast models and connect node URL, each from env, the file or Goethe's default.")]
+    Status,
+    #[command(add = CmdMeta::change(), about = "Open goethe.toml in $EDITOR, creating a commented template first if it does not exist yet.")]
+    Edit,
 }
 
 #[derive(Subcommand)]
@@ -871,7 +921,6 @@ const HELP_SECTIONS: &[(&str, &[(&str, &str)])] = &[
         ("goethe models", "installed and catalog models"),
         ("goethe models recommend", "catalog models that fit your GPUs"),
         ("goethe models scan FOLDER", "register a folder you put in GOETHE_HOME/models"),
-        ("goethe models alias set fast MODEL", "a short name clients can use (remove fast drops it)"),
         ("goethe logs MODEL -f", "follow a model's log (also goethed or gateway)"),
     ]),
     ("API and access", &[
@@ -894,10 +943,13 @@ const HELP_SECTIONS: &[(&str, &[(&str, &str)])] = &[
         ("goethe gpu deny gpu2", "keep new models off a GPU (allow gpu2 undoes it)"),
         ("goethe doctor", "check the machine and the setup, with a fix for each problem"),
         ("goethe doctor --hardware", "the hardware profile: GPUs and links, CPU, RAM, disk, OS"),
+        ("goethe config status", "effective port, default and fast models and connect URL, and where each comes from"),
+        ("goethe config edit", "edit goethe.toml ($EDITOR), creating a commented template first"),
         ("goethe update", "signed update of Goethe, its engines and kernel packs"),
         ("goethe uninstall", "remove Goethe and the models it installed"),
         ("goethe login", "link this node to the Goethe console (optional)"),
         ("goethe logout", "unlink it and remove its local credentials"),
+        ("goethe connect codex", "wire a coding harness to this node, next to its own vendor login"),
         ("goethe remote allow change", "accept signed console commands of a kind (deny refuses them)"),
         ("goethe completion install", "tab completion for your shell"),
         ("goethe ask REQUEST", "(experimental) turn a request in natural language into Goethe commands (also Ask on the main menu)"),
@@ -1177,6 +1229,11 @@ fn main() {
             dangerously_allow_all_inbound,
             port,
         ),
+        Commands::Config { cmd, json } => match cmd {
+            Some(ConfigCommands::Path) => do_config_path(),
+            Some(ConfigCommands::Status) | None => do_config_show(json),
+            Some(ConfigCommands::Edit) => do_config_edit(),
+        },
         Commands::Learn(LearnArgs { print, json, cmd }) => {
             let (action, model) = match cmd {
                 Some(LearnCommands::On(s)) => (Some("on"), s.model),
@@ -1236,6 +1293,13 @@ fn main() {
             match (login, lifetime) {
                 (Ok(()), Some(l)) if goethe_core::client::login::is_linked(&goethe_home()) => goethe_core::client::login::token_lifetime(&l),
                 (r, _) => r,
+            }
+        }
+        Commands::Connect { harness, all, node_url, key, model, fast_model, expires, remove, dry_run } => {
+            let targets = if all { connect_cmd::Harness::ALL.to_vec() } else { harness.into_iter().collect() };
+            match connect_cmd::run(connect_cmd::ConnectOpts { targets, node_url, key, model, fast_model, expires, remove, dry_run }) {
+                Ok(false) => std::process::exit(1),
+                r => r.map(|_| ()),
             }
         }
         Commands::Logout => goethe_core::client::login::logout(),
@@ -1507,11 +1571,78 @@ fn alias_text(rows: &[(String, String)]) -> String {
     if rows.is_empty() {
         return goethe_core::term::commands("No aliases yet. Set one with:", &["goethe models alias set <alias> <model>"]);
     }
-    let mut table = goethe_core::term::Table::new(&["ALIAS", "MODEL"]);
+    let mut table = goethe_core::term::Table::new(&["ALIAS", "MODEL", "TYPE"]);
     for (a, m) in rows {
-        table.row(vec![a.clone(), m.clone()]);
+        let kind = if goethe_core::alias::is_pattern(a) { "pattern" } else { "exact" };
+        table.row(vec![a.clone(), m.clone(), kind.to_string()]);
     }
     table.render()
+}
+
+fn do_config_path() -> Result<(), String> {
+    // One line, the file's path whether or not it exists yet: scriptable with $(goethe config path).
+    println!("{}", settings::path(&goethe_home()).display());
+    Ok(())
+}
+
+fn config_show_text(s: &Settings) -> String {
+    let field = |label: &str, value: Option<String>, source: Source| {
+        format!("{label}: {} ({})", value.unwrap_or_else(|| "unset".to_string()), source.label())
+    };
+    [
+        field("api.port", s.api_port.value.map(|v| v.to_string()), s.api_port.source),
+        field("models.default", s.models_default.value.clone(), s.models_default.source),
+        field("models.fast", s.models_fast.value.clone(), s.models_fast.source),
+        field("connect.node_url", s.connect_node_url.value.clone(), s.connect_node_url.source),
+    ]
+    .join("\n")
+}
+
+fn do_config_show(json: bool) -> Result<(), String> {
+    let home = goethe_home();
+    let s = Settings::load(&home)?;
+    for w in &s.warnings {
+        eprintln!("{w}");
+    }
+    if json {
+        let field = |value: Option<String>, source: Source| serde_json::json!({"value": value, "source": source.label()});
+        println!(
+            "{}",
+            serde_json::json!({
+                "api": {
+                    "port": field(s.api_port.value.map(|v| v.to_string()), s.api_port.source),
+                },
+                "models": {
+                    "default": field(s.models_default.value.clone(), s.models_default.source),
+                    "fast": field(s.models_fast.value.clone(), s.models_fast.source),
+                },
+                "connect": { "node_url": field(s.connect_node_url.value.clone(), s.connect_node_url.source) },
+                "path": settings::path(&home).display().to_string(),
+            })
+        );
+    } else {
+        println!("{}", config_show_text(&s));
+    }
+    Ok(())
+}
+
+fn do_config_edit() -> Result<(), String> {
+    // Creates the commented template on first use, then hands the file to $EDITOR (default: vi).
+    let path = settings::ensure_template(&goethe_home())?;
+    let editor = std::env::var("EDITOR").unwrap_or_else(|_| "vi".to_string());
+    let status = std::process::Command::new(&editor)
+        .arg(&path)
+        .status()
+        .map_err(|e| format!("could not run {editor} {}: {e}", path.display()))?;
+    if !status.success() {
+        return Err(format!("{editor} exited with {status}"));
+    }
+    let s = Settings::load(&goethe_home())?;
+    for w in &s.warnings {
+        eprintln!("{w}");
+    }
+    println!("saved {}", path.display());
+    Ok(())
 }
 
 fn do_learn(action: Option<&str>, models: &[String], print: Option<&str>, json: bool) -> Result<(), String> {

@@ -219,6 +219,7 @@ async fn dispatch(m: MuxRef, req: Request<Incoming>, rid: &str) -> Response<MuxB
 
 enum Api {
     Models,
+    CodexModels,
     Model(String),
     ModelInfo { group: bool },
     Proxy(String),
@@ -240,6 +241,7 @@ fn api_route(path: &str) -> Option<(Method, Api)> {
         "/chat/completions" | "/completions" | "/embeddings" | "/responses" | "/rerank" | "/messages"
         | "/messages/count_tokens" | "/audio/transcriptions" => Some((Method::POST, Api::Proxy(format!("/v1{tail}")))),
         "/models" => Some((Method::GET, Api::Models)),
+        "/codex/models" => Some((Method::GET, Api::CodexModels)),
         "/model/info" => Some((Method::GET, Api::ModelInfo { group: false })),
         "/model_group/info" => Some((Method::GET, Api::ModelInfo { group: true })),
         t => t.strip_prefix("/models/").map(|id| (Method::GET, Api::Model(percent_decode(id, false)))),
@@ -283,7 +285,8 @@ async fn api(m: MuxRef, req: Request<Incoming>, path: &str, rid: &str, public: b
         return rate_limited(retry);
     }
     match route {
-        Api::Models => list_models(m, &key),
+        Api::Models => list_models(m, &key, req.headers()),
+        Api::CodexModels => codex_models(m, &key),
         Api::Model(id) => get_model(m, &key, &id),
         Api::ModelInfo { group } => model_info(m, &key, group),
         Api::Proxy(upstream) => route_post(m, req, &upstream, Caller::Local { key: &key, public }, rid, None).await,
@@ -304,14 +307,23 @@ fn authenticate(
     Ok(key)
 }
 
+const GOETHE_PREFIX: &str = "goethe_sk_";
+
 fn client_token(headers: &HeaderMap) -> Option<&str> {
-    // Bearer in Authorization or x-litellm-api-key, else a bare key in x-litellm-api-key, x-api-key (Anthropic) or api-key (Azure).
+    // X-Goethe-Key wins; otherwise the first of Authorization, x-litellm-api-key, x-api-key, api-key that holds a goethe_sk_ key, so a vendor credential beside it is skipped.
     let get = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
-    get(AUTHORIZATION.as_str())
-        .and_then(parse_bearer)
-        .or_else(|| get("x-litellm-api-key").map(|v| parse_bearer(v).unwrap_or(v.trim())))
-        .or_else(|| get("x-api-key").or_else(|| get("api-key")).map(str::trim))
-        .filter(|t| !t.is_empty() && !t.contains(|c: char| c.is_ascii_whitespace()))
+    if let Some(v) = get("x-goethe-key").map(str::trim).filter(|t| !t.is_empty()) {
+        return Some(v);
+    }
+    [
+        get(AUTHORIZATION.as_str()).and_then(parse_bearer),
+        get("x-litellm-api-key").map(|v| parse_bearer(v).unwrap_or(v.trim())),
+        get("x-api-key").map(str::trim),
+        get("api-key").map(str::trim),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|t| t.starts_with(GOETHE_PREFIX) && !t.contains(|c: char| c.is_ascii_whitespace()))
 }
 
 fn parse_bearer(raw: &str) -> Option<&str> {
@@ -354,16 +366,82 @@ fn scoped_models<'a>(snap: &'a Snapshot, key: &ResolvedKey) -> Vec<&'a str> {
     snap.serving_models().into_iter().filter(|id| security::model_allowed(&key.model_scope, id)).collect()
 }
 
-fn list_models(m: &Mux, key: &ResolvedKey) -> Response<MuxBody> {
-    // Serving models in the key's scope; the exact snapshot also refuses a key revoked a moment ago.
+fn scoped_aliases<'a>(snap: &'a Snapshot, key: &ResolvedKey) -> Vec<(&'a str, &'a str)> {
+    // Exact aliases whose target the key may use and is serving; patterns resolve but are not model names, so they are not listed.
+    let serving = scoped_models(snap, key);
+    snap.alias_pairs().into_iter().filter(|(alias, target)| !goethe_core::alias::is_pattern(alias) && serving.contains(target)).collect()
+}
+
+const CLIENT_HEADER: &str = "x-goethe-client";
+
+const CODEX_PROMPT: &str = include_str!("codex_prompt.md");
+
+fn chat_models<'a>(snap: &'a Snapshot, key: &ResolvedKey) -> Vec<&'a str> {
+    // The models a coding harness can talk to: in the key's scope, serving, and neither embedding nor transcription models.
+    scoped_models(snap, key).into_iter().filter(|id| snap.task(id).is_none()).collect()
+}
+
+fn short_name(id: &str) -> &str {
+    id.rsplit('/').next().unwrap_or(id)
+}
+
+fn list_models(m: &Mux, key: &ResolvedKey, headers: &HeaderMap) -> Response<MuxBody> {
+    // Serving models in the key's scope plus the aliases that reach them; Claude Code (the claude-goethe launcher's header) gets each chat model under its automatic claude-goethe- name instead, since its discovery drops ids without "claude". The exact snapshot also refuses a key revoked a moment ago.
     let snap = m.cache.exact();
     if !snap.has_key(key) {
         return revoked();
     }
-    let data: Vec<Value> = scoped_models(&snap, key).into_iter().map(|id| model_object(&snap, id)).collect();
     metrics::record_request("", 200, 0.0, 0, 0);
     m.cache.record_usage(&key.key_id, 0, 0);
+    if headers.get(CLIENT_HEADER).is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"claude-code")) {
+        let data: Vec<Value> = chat_models(&snap, key)
+            .into_iter()
+            .map(|id| json!({"id": goethe_core::alias::claude_name(id), "type": "model", "display_name": short_name(id), "description": format!("{id} on goethe")}))
+            .collect();
+        return json_response(StatusCode::OK, json!({"data": data, "has_more": false}));
+    }
+    let mut data: Vec<Value> = scoped_models(&snap, key).into_iter().map(|id| model_object(&snap, id)).collect();
+    data.extend(scoped_aliases(&snap, key).into_iter().map(|(alias, target)| {
+        let mut o = model_object(&snap, target);
+        o["id"] = json!(alias);
+        o
+    }));
     json_response(StatusCode::OK, json!({"object": "list", "data": data}))
+}
+
+fn codex_models(m: &Mux, key: &ResolvedKey) -> Response<MuxBody> {
+    // Codex's model catalog (its ModelsResponse shape) for the chat models in the key's scope, so they show in Codex's /model picker; each carries Codex's own agent prompt (codex_prompt.md, Apache 2.0, see NOTICE), the one Codex gives a model it has no entry for.
+    let snap = m.cache.exact();
+    if !snap.has_key(key) {
+        return revoked();
+    }
+    let models: Vec<Value> = chat_models(&snap, key)
+        .into_iter()
+        .enumerate()
+        .map(|(i, id)| {
+            json!({
+                "slug": id,
+                "display_name": short_name(id),
+                "description": format!("{id} on goethe"),
+                "supported_reasoning_levels": [],
+                "shell_type": "unified_exec",
+                "visibility": "list",
+                "supported_in_api": true,
+                "priority": i,
+                "availability_nux": null,
+                "upgrade": null,
+                "support_verbosity": false,
+                "default_verbosity": null,
+                "apply_patch_tool_type": null,
+                "truncation_policy": {"mode": "bytes", "limit": 10000},
+                "experimental_supported_tools": [],
+                "model_messages": {"instructions_template": CODEX_PROMPT},
+                "context_window": snap.context_length(id),
+                "max_context_window": snap.context_length(id),
+            })
+        })
+        .collect();
+    json_response(StatusCode::OK, json!({"models": models}))
 }
 
 fn model_info(m: &Mux, key: &ResolvedKey, group: bool) -> Response<MuxBody> {
@@ -1765,6 +1843,36 @@ mod tests {
         assert_eq!(parse_bearer("Bearerabc"), None);
     }
 
+    fn headers(pairs: &[(&str, &str)]) -> HeaderMap {
+        let mut h = HeaderMap::new();
+        for (k, v) in pairs {
+            h.insert(HeaderName::from_bytes(k.as_bytes()).unwrap(), HeaderValue::from_str(v).unwrap());
+        }
+        h
+    }
+
+    #[test]
+    fn x_goethe_key_wins_over_every_other_header() {
+        let h = headers(&[("x-goethe-key", "goethe_sk_a"), ("authorization", "Bearer goethe_sk_b"), ("x-api-key", "sk-vendor")]);
+        assert_eq!(client_token(&h), Some("goethe_sk_a"));
+    }
+
+    #[test]
+    fn a_vendor_credential_in_one_header_does_not_hide_a_goethe_key_in_another() {
+        let h = headers(&[("authorization", "Bearer sk-vendor"), ("x-api-key", "goethe_sk_c")]);
+        assert_eq!(client_token(&h), Some("goethe_sk_c"));
+        let h = headers(&[("x-api-key", "sk-ant-vendor"), ("api-key", "goethe_sk_d")]);
+        assert_eq!(client_token(&h), Some("goethe_sk_d"));
+    }
+
+    #[test]
+    fn vendor_credentials_alone_are_never_a_goethe_key() {
+        for (k, v) in [("authorization", "Bearer sk-vendor"), ("x-litellm-api-key", "sk-x"), ("x-api-key", "sk-ant"), ("api-key", "azure")] {
+            assert_eq!(client_token(&headers(&[(k, v)])), None, "{k}");
+        }
+        assert_eq!(client_token(&headers(&[("x-litellm-api-key", "Bearer goethe_sk_e")])), Some("goethe_sk_e"));
+    }
+
     #[test]
     fn the_model_of_a_transcription_upload_is_its_form_field() {
         let body = b"--XyZ\r\nContent-Disposition: form-data; name=\"file\"; filename=\"model.wav\"\r\nContent-Type: audio/wav\r\n\r\nRIFF..model..\r\n\
@@ -1961,21 +2069,6 @@ mod tests {
         assert!(api_route("/v1").is_none() && api_route("/v1x/models").is_none() && api_route("/metrics").is_none());
         assert!(is_anthropic("/messages") && is_anthropic("/v1/messages/count_tokens") && !is_anthropic("/v1/responses"));
 
-        let with = |pairs: &[(&'static str, &'static str)]| {
-            let mut h = HeaderMap::new();
-            for (k, v) in pairs {
-                h.insert(*k, HeaderValue::from_static(v));
-            }
-            h
-        };
-        assert_eq!(client_token(&with(&[("authorization", "Bearer a")])), Some("a"));
-        assert_eq!(client_token(&with(&[("x-litellm-api-key", "Bearer b")])), Some("b"));
-        assert_eq!(client_token(&with(&[("x-litellm-api-key", "b2")])), Some("b2"));
-        assert_eq!(client_token(&with(&[("x-api-key", "c")])), Some("c"));
-        assert_eq!(client_token(&with(&[("api-key", "d")])), Some("d"));
-        assert_eq!(client_token(&with(&[("authorization", "Basic z"), ("x-api-key", "c")])), Some("c"));
-        assert_eq!(client_token(&with(&[("x-api-key", "a b")])), None);
-        assert_eq!(client_token(&HeaderMap::new()), None);
     }
 
     #[tokio::test]
@@ -2071,6 +2164,53 @@ mod tests {
         });
         tokio::task::yield_now().await;
         (port, seen)
+    }
+
+    async fn json_of(resp: Response<MuxBody>) -> Value {
+        serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn claude_code_and_codex_each_get_the_chat_models_in_their_own_shape() {
+        let dir = std::env::temp_dir().join(format!("goethe-mux-harness-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let con = goethe_core::db::open(&dir).unwrap();
+        for (inst, model, port) in [("i1", "org/Chat", 31001), ("i2", "org/embed", 31002)] {
+            con.execute(
+                &format!("INSERT INTO loaded_instances (instance_id, model_id, pid, pgid, internal_port, gpu_indices, allocated_vram_gb_per_gpu, mem_fraction_static, ctx_len, max_conc, status)
+                 VALUES ('{inst}', '{model}', 1, 1, {port}, '0', 1.0, 0.5, 4096, 1, 'RUNNING')"),
+                [],
+            )
+            .unwrap();
+            let local = format!("models/{inst}");
+            std::fs::create_dir_all(dir.join(&local)).unwrap();
+            let task = if model == "org/embed" { "task = \"embed\"" } else { "" };
+            std::fs::write(dir.join(&local).join("goethe_card.toml"), task).unwrap();
+            con.execute(
+                &format!("INSERT INTO installed_models (model_id, local_path, architecture, static_vram_gb, kv_bytes_per_token, default_ctx, default_max_conc, default_tp)
+                 VALUES ('{model}', '{local}', 'dense', 1.0, 1, 4096, 1, 1)"),
+                [],
+            )
+            .unwrap();
+        }
+        let (_, token) = goethe_core::security::create_key(&dir, "t", None, None, None, false).unwrap();
+        let m = test_mux_at(&dir);
+        let key = m.cache.resolve_token(&token).unwrap();
+        let mut claude = HeaderMap::new();
+        claude.insert(CLIENT_HEADER, HeaderValue::from_static("claude-code"));
+        let listed = json_of(list_models(m, &key, &claude)).await;
+        assert_eq!(listed["data"][0]["id"], "claude-goethe-org-chat");
+        assert_eq!(listed["data"][0]["display_name"], "Chat");
+        assert_eq!(listed["data"].as_array().unwrap().len(), 1, "no embedding model for a coding harness: {listed}");
+        assert_eq!(m.cache.exact().resolve_model("claude-goethe-org-chat"), "org/Chat");
+        let plain = json_of(list_models(m, &key, &HeaderMap::new())).await;
+        assert!(plain["data"].as_array().unwrap().iter().all(|e| !e["id"].as_str().unwrap().starts_with("claude-")), "{plain}");
+        let codex = json_of(codex_models(m, &key)).await;
+        let entry = &codex["models"][0];
+        assert_eq!((entry["slug"].as_str(), entry["visibility"].as_str(), entry["context_window"].as_u64()), (Some("org/Chat"), Some("list"), Some(4096)));
+        assert!(entry["model_messages"]["instructions_template"].as_str().is_some_and(|t| t.contains("Codex CLI")));
+        assert_eq!(codex["models"].as_array().unwrap().len(), 1);
     }
 
     fn test_mux(name: &str) -> MuxRef {

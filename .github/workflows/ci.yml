@@ -28,7 +28,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
-      - name: What the pull request touches (push/schedule/dispatch runs everything but the image, which runs nightly; a release builds and smokes its own)
+      - name: What the pull request touches (push/schedule/dispatch runs everything but the image, which runs nightly)
         id: flags
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
@@ -238,10 +238,35 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      # The tree build compiles goethe and nginx in containers; cargo deps and downloads, and the built nginx, are the slow part.
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cache/goethe-build/cargo
+            ~/.cache/goethe-build/rustup
+            goethe/target-portable
+          key: image-cargo-${{ hashFiles('goethe/Cargo.lock', 'goethe/rust-toolchain.toml') }}
+          restore-keys: image-cargo-
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: goethe/dist/cdn/bin/linux-x86_64/nginx
+          key: image-nginx-${{ hashFiles('goethe/packaging/nginx_versions.sh', 'goethe/packaging/build_nginx_linux.sh') }}
       - name: Release-shaped x86_64 tree from this checkout (unsigned, never published)
-        run: bash goethe/packaging/build_image_tree.sh "$RUNNER_TEMP/tree"
+        run: |
+          bash goethe/packaging/build_image_tree.sh "$RUNNER_TEMP/tree"
+          echo "VERSION=$(cat "$RUNNER_TEMP/tree/VERSION")" >>"$GITHUB_ENV"
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: The image from it
-        run: docker build --platform linux/amd64 -f goethe/packaging/Dockerfile --build-arg VERSION="$(cat "$RUNNER_TEMP/tree/VERSION")" -t goethe:ci "$RUNNER_TEMP/tree"
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ runner.temp }}/tree
+          file: goethe/packaging/Dockerfile
+          platforms: linux/amd64
+          build-args: VERSION=${{ env.VERSION }}
+          load: true
+          tags: goethe:ci
+          cache-from: type=gha,scope=image-ci
+          cache-to: type=gha,scope=image-ci,mode=max
       - name: The image without a GPU (start, health, GOETHE_SETUP, API key, refusals, restart, stop)
         run: bash goethe/tests/image_smoke.sh goethe:ci
 

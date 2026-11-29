@@ -16,7 +16,10 @@ pub fn ensure_service_ports(home: &Path) -> Result<(), String> {
         );
     }
 
-    let pub_explicit = env_port("GOETHE_PUBLIC_PORT")?;
+    let pub_explicit = match env_port("GOETHE_PUBLIC_PORT")? {
+        Some(p) => Some(p),
+        None => crate::settings::Settings::load(home).ok().and_then(|s| s.api_port.value),
+    };
     let pub_persisted = read_port_file(home, "nginx/public_port");
     let ours = pub_persisted.filter(|&p| pub_explicit.is_none_or(|e| e == p) && crate::nginx::master_running(home));
     let (public, pub_notice) = match ours {
@@ -32,7 +35,7 @@ pub fn ensure_service_ports(home: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn env_port(name: &str) -> Result<Option<u16>, String> {
+pub(crate) fn env_port(name: &str) -> Result<Option<u16>, String> {
     match std::env::var(name) {
         Ok(v) if v.trim().is_empty() => Ok(None),
         Ok(v) => v

@@ -339,8 +339,15 @@ pub fn offers_for(index: &[u8], model_id: &str, archs: &[String], engine: &str) 
 }
 
 pub fn sized(index: &[u8], model_id: &str, archs: &[String]) -> Option<Entry> {
-    // The first runnable pack of this model on these archs whose signed entry gives goethe-engine's pack plan numbers (context cap, lanes); None: no such pack, or an index that predates them.
-    entries(index, archs, |r| r.eq_ignore_ascii_case(model_id)).into_iter().find(|e| runnable(e) && (e.max_ctx.is_some() || e.lanes.is_some()))
+    // The pack of this model goethe installs on these archs when its signed entry gives goethe-engine's pack plan numbers (context cap, lanes); None: no such pack, or an index that predates them.
+    best(index, model_id, archs, crate::pyenv::ENGINE_VERSION).filter(|e| e.max_ctx.is_some() || e.lanes.is_some())
+}
+
+pub(crate) fn best(index: &[u8], model_id: &str, archs: &[String], engine: &str) -> Option<Entry> {
+    // The pack of model_id for `engine`: on the first of `archs` with an entry it runs, the runnable entry needing the newest engine (index order on ties), so a newer build is staged for newer engines only. O(entries x archs).
+    let es: Vec<Entry> = entries(index, archs, |r| r.eq_ignore_ascii_case(model_id)).into_iter().filter(|e| runnable_at(e, engine)).collect();
+    let arch = es.first()?.offer.arch.clone();
+    es.into_iter().filter(|e| e.offer.arch == arch).min_by_key(|e| std::cmp::Reverse(e.min_engine))
 }
 
 pub fn offers_any(index: &[u8], archs: &[String]) -> Vec<Offer> {
@@ -679,7 +686,7 @@ pub fn plan(home: &Path, model_id: &str, arch: &str, quant: Option<&str>, broker
     let v = |x: &str| x.to_string();
     let verified = run(&[v("index"), v("verify"), v("--index"), s(&ix), v("--sig"), s(&sg), v("--last-serial"), last_serial(home).to_string()])?.1;
     let serial = serde_json::from_str::<Value>(&verified).map_err(|e| format!("index verify: {e}"))?["serial"].as_u64().ok_or("index verify: no serial")?;
-    let Some(entry) = entries(&raw, &[arch.to_string()], |r| r.eq_ignore_ascii_case(model_id)).into_iter().find(runnable) else { return Ok(None) };
+    let Some(entry) = best(&raw, model_id, &[arch.to_string()], crate::pyenv::ENGINE_VERSION) else { return Ok(None) };
     let (prefix, _) = fetch_prefix(broker, &entry)?;
     let tmp = crate::paths::private_dir_in(&work, "plan")?;
     let pre = tmp.join("pack.prefix");

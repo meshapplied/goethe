@@ -5,7 +5,7 @@
   {"action":"model.load","args":{}},
   {"action":"model.load","args":{"model_id":"m","gpus":[]}},
   {"action":"gpu.allow","args":{"gpus":[]}},
-  {"action":"api.key.create","args":{"name":"x","browser_pub":"short"}},
+  {"action":"api.key.create","args":{"name":"x","key_hash":"short","prefix":"goethe_sk_ab12"}},
   {"action":"api.expose","args":{"mode":"everyone"}},
   {"action":"api.allow","args":{"add":["0.0.0.0/0"]}},
   {"action":"api.share","args":{"keys":["key_1"],"allow":[],"ttl_s":3600}},

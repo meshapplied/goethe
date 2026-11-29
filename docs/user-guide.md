@@ -92,11 +92,11 @@ Hosts that only offer environment fields set Goethe up with these:
 | `GOETHE_HF_TOKEN` | a Hugging Face token for gated models; only `install ... --hf-token` lines get it |
 | `GOETHE_AUTHKEY` | links the node to the Goethe console on first start (`msh_ak_...`) |
 
-Each release publishes the image signed with cosign. Check one with:
+Every published image is signed with cosign. Check one with:
 
 ```bash
 cosign verify ghcr.io/meshapplied/goethe:<version> \
-  --certificate-identity-regexp '^https://github.com/meshapplied/goethe/.github/workflows/release.yml@' \
+  --certificate-identity-regexp '^https://github.com/meshapplied/goethe/.github/workflows/(release|image).yml@' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
@@ -118,11 +118,11 @@ The API is at `https://<address>:<port>/v1`. It speaks three schemas at once, so
 | `POST /v1/embeddings` | Embeddings, for embedding models |
 | `POST /v1/rerank` | Reranking, for reranker models |
 | `POST /v1/audio/transcriptions` | Speech to text (OpenAI multipart upload), for transcription models; the body limit is `GOETHE_MAX_BODY_MB` (default 10 MB, about 5 minutes of 16 kHz WAV) |
-| `GET /v1/models`, `GET /v1/models/{id}` | Models your key can use |
+| `GET /v1/models`, `GET /v1/models/{id}` | Loaded models and exact aliases your key can use (pattern aliases resolve but are not listed) |
 | `GET /model/info`, `GET /model_group/info` | Models in LiteLLM's format |
 | `GET /health` | Up check, no key needed |
 
-Send the key in whichever header your client uses: `Authorization: Bearer <key>` (OpenAI), `x-api-key` (Anthropic), `x-litellm-api-key` (LiteLLM) or `api-key` (Azure style).
+Send the key in whichever header your client uses: `Authorization: Bearer <key>` (OpenAI), `x-api-key` (Anthropic), `x-litellm-api-key` (LiteLLM), `api-key` (Azure style). `X-Goethe-Key` works with every client and wins when a request also carries a vendor credential; the other headers count only when the value starts with `goethe_sk_`. Keys in the URL (`?key=`) are refused because URLs end up in access logs.
 
 The API uses HTTPS with a certificate Goethe creates for itself. Clients either skip verification (`curl -k`, `verify=False`) or trust `<goethe folder>/nginx/certs/server.crt`.
 
@@ -507,6 +507,30 @@ Dense, mixture-of-experts, hybrid (linear attention and Mamba) and vision-langua
 The format is detected from the model files. `.bin` (PyTorch pickle) weights are not supported; use the safetensors release of the model. GGUF models run with [optimised kernels](#add-models) (goethe-engine, logged-in nodes), or otherwise with llama.cpp when `llama-server` is in `engines/llama.cpp/bin` inside Goethe's folder (or named by `LLAMA_SERVER`): `goethe install` fetches one quantization (Q4_K_M, else Q8_0) and runs it on one GPU. `goethe install` says before downloading anything when a model is not supported.
 
 ## Settings
+
+### goethe.toml
+
+Settings people edit by hand live in `GOETHE_HOME/goethe.toml`: the API port, the default and fast models `goethe connect` picks, and the node URL `goethe connect` points harnesses at. Every key is optional; a missing one keeps the built-in default. An environment variable wins over the file, which wins over the default: `GOETHE_PUBLIC_PORT`, `GOETHE_DEFAULT_MODEL`, `GOETHE_FAST_MODEL`, `GOETHE_CONNECT_NODE_URL`. An unknown key or a bad value is reported and ignored; Goethe starts with the defaults. `goethed` and `goethe` read the file at startup, so a change needs `goethe down && goethe up`. Network exposure is not a file setting: use `goethe api expose`.
+
+```toml
+[api]
+port = 8443
+
+[models]
+default = "org/model-name"
+fast = "org/small-model-name"
+
+[connect]
+node_url = "https://node.example.com"
+```
+
+| Command | What it does |
+|---|---|
+| `goethe config path` | Print the path to `goethe.toml` |
+| `goethe config status` | The effective values and whether each comes from an environment variable, the file, or Goethe's default |
+| `goethe config edit` | Open it in `$EDITOR`, writing a commented template first if it does not exist |
+
+### Environment variables
 
 Optional. Set them in your shell, or in `goethe.env` inside Goethe's folder so the background service picks them up.
 
