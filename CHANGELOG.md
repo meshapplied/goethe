@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.9 (2026-11-29)
 
 - Models on goethe-engine answer `/v1/messages`, `/v1/messages/count_tokens` and `/v1/responses`, so `claude-goethe` and `codex-goethe` work with them; before, the gateway refused those routes for goethe-engine models.
 
