@@ -510,24 +510,17 @@ The format is detected from the model files. `.bin` (PyTorch pickle) weights are
 
 ### goethe.toml
 
-Settings people edit by hand live in `GOETHE_HOME/goethe.toml`: the API port, the default and fast models `goethe connect` picks, and the node URL `goethe connect` points harnesses at. Every key is optional; a missing one keeps the built-in default. An environment variable wins over the file, which wins over the default: `GOETHE_PUBLIC_PORT`, `GOETHE_DEFAULT_MODEL`, `GOETHE_FAST_MODEL`, `GOETHE_CONNECT_NODE_URL`. An unknown key or a bad value is reported and ignored; Goethe starts with the defaults. `goethed` and `goethe` read the file at startup, so a change needs `goethe down && goethe up`. Network exposure is not a file setting: use `goethe api expose`.
+The API port can be set by hand in `GOETHE_HOME/goethe.toml`. It is optional; without it Goethe keeps its built-in default, and `GOETHE_PUBLIC_PORT` wins over the file. An unknown key or a bad value is reported and ignored; Goethe starts with the defaults. `goethed` and `goethe` read the file at startup, so a change needs `goethe down && goethe up`. Network exposure is not a file setting: use `goethe api expose`.
 
 ```toml
 [api]
 port = 8443
-
-[models]
-default = "org/model-name"
-fast = "org/small-model-name"
-
-[connect]
-node_url = "https://node.example.com"
 ```
 
 | Command | What it does |
 |---|---|
 | `goethe config path` | Print the path to `goethe.toml` |
-| `goethe config status` | The effective values and whether each comes from an environment variable, the file, or Goethe's default |
+| `goethe config status` | The effective API port and whether it comes from the environment variable, the file, or Goethe's default |
 | `goethe config edit` | Open it in `$EDITOR`, writing a commented template first if it does not exist |
 
 ### Environment variables

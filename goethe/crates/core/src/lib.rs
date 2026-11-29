@@ -5,7 +5,6 @@ pub mod apple;
 pub mod calc;
 pub mod chooser;
 pub mod config;
-pub mod connect;
 pub mod db;
 pub mod hf;
 pub mod host_compiler;

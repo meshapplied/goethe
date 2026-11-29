@@ -29,13 +29,13 @@ Exit codes:
 ## Contents
 
 - [Start and stop](#start-and-stop): `goethe`, `start`, `up`, `status`, `down`
-- [Models](#models): `install`, `models`, `models recommend`, `models scan`, `models alias` (debugging), `remove`
+- [Models](#models): `install`, `models`, `models recommend`, `models scan`, `models alias`, `remove`
 - [Running models](#running-models): `load`, `unload`, `run`, `ps`, `logs`
 - [API access](#api-access): `api`, `api keys`, `api expose`, `api allow`, `api domain`, `api share`
 - [Learning and traces](#learning-and-traces): `learn`, `trace`
 - [GPUs and system](#gpus-and-system): `gpu`, `doctor`, `update`, `uninstall`, `completion`, `--version`
 - [Settings](#settings): `config path`, `config status`, `config edit`
-- [Console](#console): `login`, `logout`, `connect`, `remote`
+- [Console](#console): `login`, `logout`, `remote`
 
 ## Start and stop
 
@@ -144,7 +144,7 @@ Short model names for clients. Changing what an alias points to moves every clie
 
 `<alias>` may be a prefix ending in one `*`, such as `claude-haiku-*`: it matches every requested model name that starts with that prefix. An exact alias wins over a pattern, and the longest matching prefix wins among patterns.
 
-`GET /v1/models` lists every model a key may use alongside the exact aliases that currently reach one of them; patterns resolve but are not listed. `goethe connect` names models for harnesses on its own, so aliases are for debugging and special cases, and `goethe models alias` is left out of `goethe help`.
+`GET /v1/models` lists every model a key may use alongside the exact aliases that currently reach one of them; patterns resolve but are not listed.
 
 To change the settings a model loads with, use [`goethe load`](#goethe-load---) with `--save`.
 
@@ -444,24 +444,17 @@ Checks the machine and the setup: GPU and driver, compiler, FFmpeg, Python envir
 
 ### `goethe config`
 
-Settings people edit by hand live in `GOETHE_HOME/goethe.toml`: the API port, the default and fast models `goethe connect` picks, and the node URL `goethe connect` points harnesses at. Every key is optional; a missing one keeps the built-in default. An environment variable wins over the file, which wins over the default: `GOETHE_PUBLIC_PORT`, `GOETHE_DEFAULT_MODEL`, `GOETHE_FAST_MODEL`, `GOETHE_CONNECT_NODE_URL`. An unknown key or a bad value is reported and ignored; Goethe starts with the defaults. `goethed` and `goethe` read the file at startup, so a change needs `goethe down && goethe up`. Network exposure is not a file setting: use `goethe api expose`.
+The API port can be set by hand in `GOETHE_HOME/goethe.toml`. It is optional; without it Goethe keeps its built-in default, and `GOETHE_PUBLIC_PORT` wins over the file. An unknown key or a bad value is reported and ignored; Goethe starts with the defaults. `goethed` and `goethe` read the file at startup, so a change needs `goethe down && goethe up`. Network exposure is not a file setting: use `goethe api expose`.
 
 ```toml
 [api]
 port = 8443
-
-[models]
-default = "org/model-name"
-fast = "org/small-model-name"
-
-[connect]
-node_url = "https://node.example.com"
 ```
 
 | Command | Description |
 |---|---|
 | `goethe config path` | Print the path to `goethe.toml` (it need not exist yet) |
-| `goethe config status` | The effective API port, default and fast models and connect node URL, each marked `env`, `file` or `default` |
+| `goethe config status` | The effective API port, marked `env`, `file` or `default` |
 | `goethe config edit` | Open `goethe.toml` in `$EDITOR` (`vi` if unset), writing a commented template first if the file does not exist yet |
 
 | Option | Description |
@@ -540,41 +533,6 @@ The credentials and the heartbeat state live in `GOETHE_HOME/platform/` (directo
 ### `goethe logout`
 
 Ends this node's login and deletes the local credentials. The console keeps the node, offline and with its token revoked, so the next `goethe login` to that workspace links the same node again; remove it on the console to delete it and its analytics. When the console cannot be reached, the local link is still removed and the node shows offline on the console.
-
-### `goethe connect`
-
-Adds goethe to a coding harness next to its own vendor login. Plain `codex` and `claude` keep their own sign-in and vendor; goethe never reads, writes or logs a third-party credential. Starting a session through goethe (`codex-goethe`, `claude-goethe`) sends that whole session to goethe.
-
-| Harness | What changes |
-|---|---|
-| `codex` | Adds `[model_providers.goethe]` (Responses API, key in `X-Goethe-Key`, `model_catalog_url` at the node's Codex catalog) and `[profiles.goethe]` to Codex's `config.toml` (`CODEX_HOME`, else `~/.codex`), keeping every other key and its formatting; one-time `config.toml.goethe.bak`; file mode 0600. Writes `GOETHE_HOME/bin/codex-goethe` (mode 0700), which runs `codex --profile goethe`; its `/model` lists the node's models |
-| `claude` | Writes `GOETHE_HOME/bin/claude-goethe` (mode 0700), which runs `claude` against the node for that session, with gateway model discovery on; `~/.claude` is untouched. Its `/model` lists the node's models, and its Opus, Sonnet and Haiku rows stay on the node |
-
-Each harness gets one line, `claude code: connected` or `codex: failed: <why>`. A harness counts as installed when its own directory exists (`CLAUDE_CONFIG_DIR` or `~/.claude`, `CODEX_HOME` or `~/.codex`); goethe never creates it, so a harness that is not installed fails and nothing is written for it. The launchers sit in `GOETHE_HOME/bin`, beside `goethe`.
-
-Goethe's gateway certificate is its own (`GOETHE_HOME/nginx/certs/server.crt`), not one a public authority signed, so each launcher trusts that one file for its session only (`CODEX_CA_CERTIFICATE`, `NODE_EXTRA_CA_CERTS`), on top of the usual roots; certificate checks stay on, and plain `codex` and `claude` are unchanged. Against another node (`--node-url`) nothing is added: its certificate must be one the machine already trusts.
-
-```
-goethe connect codex
-goethe connect --all --expires 90d
-goethe connect claude --node-url https://gpu-box:8443 --key goethe_sk_... --model org/model
-goethe connect codex --remove
-```
-
-Against this node, each harness gets its own key, `connect-<harness>`, scoped to the models loaded now; the next run replaces it (run it again after loading another model) and `--remove` revokes it.
-
-Claude Code's model discovery keeps only model ids that contain `claude`, so every chat model also answers to an automatic name, `claude-goethe-` and its id in lowercase (`thinkingmachines/Inkling-2-Mini` is `claude-goethe-thinkingmachines-inkling-2-mini`). `GET /v1/models` lists those names, with each model's short name for display, only for requests with the header `X-Goethe-Client: claude-code`, which `claude-goethe` sends. Codex reads its catalog from `GET /v1/codex/models`. Both list the chat models the key may use, not embedding or transcription models. Another node's models are not visible from here, so `--node-url` needs `--key` and `--model` from that node.
-
-| Option | Description |
-|---|---|
-| `--all` | Connect every supported harness |
-| `--node-url <url>` | Another node's API address, with `--key` and `--model` (default: this node, or `[connect] node_url` in `goethe.toml`) |
-| `--key <goethe_sk_...>` | Use this key instead of creating one |
-| `--model <id>` | Default model (default: `[models] default` in `goethe.toml`, else the largest loaded model) |
-| `--fast-model <id>` | Fast model (default: `[models] fast`, else the smallest loaded model; on another node, `--model`) |
-| `--expires <when>` | When the new key stops working, as for `goethe api keys create` (default: never) |
-| `--remove` | Undo the file change and revoke that harness's key |
-| `--dry-run` | Check each harness without writing anything |
 
 ### `goethe remote`
 
