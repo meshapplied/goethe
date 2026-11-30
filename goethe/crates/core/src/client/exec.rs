@@ -692,7 +692,7 @@ mod tests {
     #[test]
     fn a_session_signed_read_runs_status_and_a_session_signed_write_is_refused() {
         use goethe_proto::testkit::SessionKey;
-        use goethe_proto::{Action, Session, SESSION_SCHEMA};
+        use goethe_proto::{Session, SESSION_SCHEMA};
         let h = linked();
         let pk = pinned(h.path(), Kind::Update);
         let sk = SessionKey::new();
@@ -735,7 +735,6 @@ mod tests {
             [CommandEvent::Refused { code, .. }] => assert_eq!(*code, Refusal::KeyCap),
             other => panic!("a session never signs a write: {other:?}"),
         }
-        let _ = Action::StatusRead(goethe_proto::Empty {});
     }
 
     #[test]

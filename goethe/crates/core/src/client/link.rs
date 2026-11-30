@@ -262,7 +262,7 @@ fn migrate(home: &Path) {
     }
 }
 
-fn read_private(path: &Path, cap: u64, in_private_dir: bool) -> Result<Option<String>, String> {
+pub(crate) fn read_private(path: &Path, cap: u64, in_private_dir: bool) -> Result<Option<String>, String> {
     // A regular file owned by this user and closed to group and others, in a directory that is too, or None when it does not exist.
     if in_private_dir {
         if let Some(dir) = path.parent() {

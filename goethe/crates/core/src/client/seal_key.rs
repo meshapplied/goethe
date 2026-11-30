@@ -4,7 +4,6 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use goethe_proto::SealKey;
 use serde::{Deserialize, Serialize};
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -23,14 +22,7 @@ fn path(home: &Path) -> PathBuf {
 }
 
 fn read_stored(home: &Path) -> Option<Stored> {
-    let p = path(home);
-    let meta = std::fs::symlink_metadata(&p).ok()?;
-    let uid = unsafe { libc::geteuid() };
-    if !meta.file_type().is_file() || meta.uid() != uid || meta.mode() & 0o077 != 0 {
-        return None;
-    }
-    let text = std::fs::read_to_string(&p).ok()?;
-    serde_json::from_str(&text).ok()
+    serde_json::from_str(&super::link::read_private(&path(home), 4096, false).ok()??).ok()
 }
 
 fn write_stored(home: &Path, s: &Stored) -> Result<(), String> {
@@ -60,11 +52,9 @@ pub fn rotate(home: &Path) -> Result<(SealKey, u64), String> {
     fresh(home, next)
 }
 
-
-pub fn signed_entry(home: &Path, node_id: &str, org_id: &str) -> Result<goethe_proto::SignedEntry, String> {
-    // The signed directory entry this node sends on its heartbeat: its current seal key at its current seq.
-    let (seal, seq) = load_or_create(home)?;
-    let key = super::link::node_key(home)?;
+pub fn directory_field(home: &Path, node_id: &str, org_id: &str) -> Option<crate::snapshot::Directory> {
+    // The heartbeat's `directory` block: this node's current seal key at its seq, signed by the install key (SPEC 1.5).
+    let (seal, seq) = load_or_create(home).ok()?;
     let entry = goethe_proto::DirectoryEntry {
         schema: goethe_proto::NODE_SCHEMA.into(),
         node_id: node_id.into(),
@@ -75,13 +65,7 @@ pub fn signed_entry(home: &Path, node_id: &str, org_id: &str) -> Result<goethe_p
         goethe_version: env!("CARGO_PKG_VERSION").into(),
         issued_ms: crate::sys::unix_ms(),
     };
-    Ok(key.sign_entry(&entry))
-}
-
-pub fn directory_field(home: &Path, node_id: &str, org_id: &str) -> Option<crate::snapshot::Directory> {
-    // The heartbeat's `directory` block: the signed entry bytes, its signature (so the install key still checks it), and the seq it carries (SPEC 1.5).
-    let signed = signed_entry(home, node_id, org_id).ok()?;
-    let (_, seq) = load_or_create(home).ok()?;
+    let signed = super::link::node_key(home).ok()?.sign_entry(&entry);
     Some(crate::snapshot::Directory { entry_b64: signed.entry_b64, sig_b64: signed.sig_b64, seq })
 }
 
@@ -91,6 +75,7 @@ mod tests {
 
     #[test]
     fn a_key_is_made_once_private_and_rotation_moves_the_seq() {
+        use std::os::unix::fs::MetadataExt;
         let h = tempfile::tempdir().unwrap();
         let (first, seq1) = load_or_create(h.path()).unwrap();
         assert_eq!(seq1, 1);
