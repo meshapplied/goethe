@@ -108,7 +108,9 @@ fn update_in(home: &Path, pkg: &str, tmp: &Path, opts: &UpdateOpts) -> Result<()
     swap_all(&staged)?;
     if bins {
         crate::service::refresh_unit(home);
-        let _ = crate::client::seal_key::rotate(home);
+        if let Err(e) = crate::client::seal_key::rotate(home) {
+            eprintln!("goethe update: the console result sealing key was not replaced ({e}); run goethe remote reseal");
+        }
     }
     if differs("SGLang") || differs("goethe-engine") {
         let _lock = pyenv::lock(home)?;

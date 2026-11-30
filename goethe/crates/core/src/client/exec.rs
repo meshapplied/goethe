@@ -74,19 +74,19 @@ fn claim(home: &Path, kind: Kind) -> Option<Claim> {
 
 pub fn handle(home: &Path, signed: &SignedCommand, emit: &mut dyn FnMut(CommandEvent)) {
     // Blocking: verify, check replay, run, and emit accepted or refused, progress, then done.
-    handle_with(home, signed.cmd_id().unwrap_or_default(), reply_pub_of(&signed.body_b64), checked_signed(home, signed, crate::sys::unix_ms()), &SUPERVISOR, crate::sys::unix_ms(), emit)
+    handle_with(home, signed.cmd_id().unwrap_or_default(), is_v2(&signed.body_b64), checked_signed(home, signed, crate::sys::unix_ms()), &SUPERVISOR, crate::sys::unix_ms(), emit)
 }
 
 pub fn handle_session(home: &Path, session: &SessionCommand, emit: &mut dyn FnMut(CommandEvent)) {
     // Blocking: the same flow as `handle`, for a session-signed read or data command.
-    handle_with(home, session.cmd_id().unwrap_or_default(), reply_pub_of(&session.body_b64), checked_session(home, session, crate::sys::unix_ms()), &SUPERVISOR, crate::sys::unix_ms(), emit)
+    handle_with(home, session.cmd_id().unwrap_or_default(), true, checked_session(home, session, crate::sys::unix_ms()), &SUPERVISOR, crate::sys::unix_ms(), emit)
 }
 
-fn handle_with(home: &Path, cmd_id: String, early_reply_pub: Option<String>, checked: Result<Verified, (Refusal, String)>, engines: &Engines, now_ms: u64, emit: &mut dyn FnMut(CommandEvent)) {
+fn handle_with(home: &Path, cmd_id: String, v2: bool, checked: Result<Verified, (Refusal, String)>, engines: &Engines, now_ms: u64, emit: &mut dyn FnMut(CommandEvent)) {
     // The replay check, the claim and the stored accepted event happen under one lock, so two copies of a command never both run.
     let v = match checked {
         Ok(v) => v,
-        Err((r, msg)) => return refuse(home, &cmd_id, r, &msg, early_reply_pub.as_deref(), emit),
+        Err((r, msg)) => return refuse(home, &cmd_id, r, &msg, v2, emit),
     };
     let kind = v.action.kind();
     let accepted = CommandEvent::Accepted { cmd_id: cmd_id.clone() };
@@ -94,7 +94,7 @@ fn handle_with(home: &Path, cmd_id: String, early_reply_pub: Option<String>, che
         let _guard = SEEN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut seen = match load_seen(home) {
             Ok(s) => s,
-            Err(e) => return refuse(home, &cmd_id, Refusal::Busy, &e, early_reply_pub.as_deref(), emit),
+            Err(e) => return refuse(home, &cmd_id, Refusal::Busy, &e, v2, emit),
         };
         match seen.iter_mut().find(|s| s.cmd_id == cmd_id) {
             Some(s) if s.body_sha256 != v.body_sha256 => Err(Refusal::Replay),
@@ -112,14 +112,14 @@ fn handle_with(home: &Path, cmd_id: String, early_reply_pub: Option<String>, che
                     keep(&mut seen, Seen { cmd_id: cmd_id.clone(), body_sha256: v.body_sha256.clone(), expires_ms: v.command.expires_ms, seen_ms: now_ms, events: vec![accepted.clone()] }, now_ms);
                     match save_seen(home, &seen) {
                         Ok(()) => Ok(Ok(c)),
-                        Err(e) => return refuse(home, &cmd_id, Refusal::Busy, &e, early_reply_pub.as_deref(), emit),
+                        Err(e) => return refuse(home, &cmd_id, Refusal::Busy, &e, v2, emit),
                     }
                 }
             },
         }
     };
     let _claim = match claimed {
-        Err(r) => return refuse(home, &cmd_id, r, "", v.reply_pub.as_deref(), emit),
+        Err(r) => return refuse(home, &cmd_id, r, "", v.reply_pub.is_some(), emit),
         Ok(Err(events)) => return events.into_iter().for_each(&mut *emit),
         Ok(Ok(c)) => c,
     };
@@ -133,9 +133,7 @@ fn handle_with(home: &Path, cmd_id: String, early_reply_pub: Option<String>, che
         }
         Err(f) => {
             errcode::record_at(home, f.code, &f.message);
-            let code = f.code.label().to_string();
-            let msg = f.message;
-            sealed_done(&v, &cmd_id, false, None, Some(code), Some(msg))
+            sealed_done(&v, &cmd_id, false, None, Some(f.code.label().into()), Some(f.message))
         }
     };
     let events = vec![accepted, progress, done.clone()];
@@ -145,13 +143,11 @@ fn handle_with(home: &Path, cmd_id: String, early_reply_pub: Option<String>, che
     emit(done);
 }
 
-fn reply_pub_of(body_b64: &str) -> Option<String> {
-    // Best-effort read of a v2 body's reply key before it verifies, so even a refusal can seal its message.
+fn is_v2(body_b64: &str) -> bool {
+    // Whether a passkey-signed body is command v2 (it names a reply key), read before it verifies so a refusal knows to carry its code only.
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     use base64::Engine;
-    let body = URL_SAFE_NO_PAD.decode(body_b64).ok()?;
-    let v: Value = serde_json::from_slice(&body).ok()?;
-    v.get("reply_pub")?.as_str().map(str::to_string)
+    URL_SAFE_NO_PAD.decode(body_b64).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).is_some_and(|v| v.get("reply_pub").is_some())
 }
 
 fn seal_to(reply_pub: &str, cmd_id: &str, node_id: &str, payload: &Value) -> Option<goethe_proto::Sealed> {
@@ -224,11 +220,11 @@ fn not_admin(home: &Path, key_id: &str, why: &str) -> Result<(), Failure> {
     }
 }
 
-fn refuse(home: &Path, cmd_id: &str, r: Refusal, detail: &str, reply_pub: Option<&str>, emit: &mut dyn FnMut(CommandEvent)) {
-    // Every refusal is logged under its code too, so it reaches the console like any other error. A v2 command (a known reply key) carries the code only, no free text, on the wire.
+fn refuse(home: &Path, cmd_id: &str, r: Refusal, detail: &str, v2: bool, emit: &mut dyn FnMut(CommandEvent)) {
+    // Every refusal is logged under its code too, so it reaches the console like any other error; a v2 refusal carries the code only on the wire.
     let message = if detail.is_empty() { refusal_text(r).to_string() } else { detail.to_string() };
     errcode::record_at(home, refusal_code(r), &message);
-    let wire_message = if reply_pub.is_some() { String::new() } else { message };
+    let wire_message = if v2 { String::new() } else { message };
     emit(CommandEvent::Refused { cmd_id: cmd_id.to_string(), code: r, message: wire_message });
 }
 
@@ -448,8 +444,7 @@ mod tests {
     fn send(home: &Path, signed: &SignedCommand, now: u64) -> Vec<CommandEvent> {
         let mut out = Vec::new();
         let cmd_id = signed.cmd_id().unwrap_or_default();
-        let reply_pub = reply_pub_of(&signed.body_b64);
-        handle_with(home, cmd_id, reply_pub, checked_signed(home, signed, now), &FAKE, now, &mut |e| out.push(e));
+        handle_with(home, cmd_id, is_v2(&signed.body_b64), checked_signed(home, signed, now), &FAKE, now, &mut |e| out.push(e));
         out
     }
 
@@ -714,8 +709,7 @@ mod tests {
         let mut out = Vec::new();
         let session_cmd = sk.sign(&status, &delegation);
         let cmd_id = session_cmd.cmd_id().unwrap();
-        let reply_pub = reply_pub_of(&session_cmd.body_b64);
-        handle_with(h.path(), cmd_id.clone(), reply_pub, checked_session(h.path(), &session_cmd, NOW), &FAKE, NOW, &mut |e| out.push(e));
+        handle_with(h.path(), cmd_id.clone(), true, checked_session(h.path(), &session_cmd, NOW), &FAKE, NOW, &mut |e| out.push(e));
         let (ok, result, _) = done(&out);
         assert!(ok && result.is_none());
         match out.last().unwrap() {
@@ -730,7 +724,7 @@ mod tests {
         let write = goethe_proto::CommandV2 { auth: goethe_proto::Auth::Session, batch_id: None, key_id: None, session_id: Some("s1".into()), ..v2_command(Kind::Change, "model.load", load("org/m"), &reply.public_b64()) };
         let mut rejected = Vec::new();
         let write_cmd = sk.sign(&write, &delegation);
-        handle_with(h.path(), write_cmd.cmd_id().unwrap(), reply_pub_of(&write_cmd.body_b64), checked_session(h.path(), &write_cmd, NOW), &FAKE, NOW, &mut |e| rejected.push(e));
+        handle_with(h.path(), write_cmd.cmd_id().unwrap(), true, checked_session(h.path(), &write_cmd, NOW), &FAKE, NOW, &mut |e| rejected.push(e));
         match rejected.as_slice() {
             [CommandEvent::Refused { code, .. }] => assert_eq!(*code, Refusal::KeyCap),
             other => panic!("a session never signs a write: {other:?}"),

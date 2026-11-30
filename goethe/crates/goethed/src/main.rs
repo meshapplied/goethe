@@ -200,7 +200,11 @@ async fn main() {
     }
     eprintln!("goethed listening on {}", sock.display());
     goethe_core::autostart::spawn_restore_background();
-    let stream = heartbeat::spawn(home.clone());
+    let mut stream = heartbeat::spawn(home.clone());
+    let dev_server = std::env::var("GOETHE_DEV_SERVER_URL").ok().filter(|u| !u.is_empty()).map(|u| tokio::sync::watch::channel(Some(u)));
+    if let Some((_, rx)) = &dev_server {
+        stream = rx.clone();
+    }
     if let Some(m) = mux::running() {
         tokio::spawn(goethe_core::client::connect::run(home.clone(), mux::gateway(m), stream));
     }
