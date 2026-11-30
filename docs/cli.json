@@ -2000,7 +2000,7 @@
       "commands": [
         {
           "path": "goethe remote allow",
-          "about": "Accept signed console commands of this kind: change, network, keys, update, destructive or trust.",
+          "about": "Accept signed console commands of this kind: read, change, network, keys, data, update, destructive or trust.",
           "does": {
             "risk": "network",
             "needs": [],

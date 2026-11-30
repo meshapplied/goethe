@@ -82,6 +82,7 @@ codes! {
     RemoteReplay = "REMOTE_REPLAY",
     RemoteBusy = "REMOTE_BUSY",
     RemoteSeal = "REMOTE_SEAL",
+    RemoteResultDropped = "REMOTE_RESULT_DROPPED",
     AskRan = "ASK_RAN",
     AskChanged = "ASK_CHANGED",
     AskDropped = "ASK_DROPPED",

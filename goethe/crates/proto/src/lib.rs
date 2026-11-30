@@ -16,7 +16,7 @@ pub use action::{
     Action, Allow, Empty, Expose, ExposeMode, Gpus, Kind, KeyCreate, KeyRef, KeyRotate, ModelInstall, ModelLoad, ModelRef,
     ModelUnload, Numerics, Share, TrustAdd, Update,
 };
-pub use command::{prepare, verify, verify_sealed, Batch, BATCH_SCHEMA, COMMAND_SCHEMA, Command, CommandEvent, Expect, Policy, Prepared, Refusal, SignedCommand, TrustEntry, Verified};
+pub use command::{prepare, verify, verify_sealed, Batch, BATCH_SCHEMA, COMMAND_SCHEMA, Command, CommandEvent, Expect, Policy, Prepared, Refusal, SignedCommand, TrustEntry, Verified, RESULT_DROPPED, RESULT_MAX_BYTES};
 pub use install::{install_hash, verify_connect, verify_entry, DirectoryEntry, InstallKey, SignedEntry, TlsPin, CONNECT_UPGRADE, NODE_SCHEMA, PROOF_HEADER};
 pub use route::{Usage, DISPATCH_HEADER, INSTANCE_HEADER, KEY_ID_HEADER, REQUEST_ID_HEADER, USAGE_TRAILER, USER_HEADER};
 pub use seal::{open_args, seal_args, Header as SealHeader, Opener, Purpose, SealKey, Sealed, Sealer, SEALED_SCHEMA};

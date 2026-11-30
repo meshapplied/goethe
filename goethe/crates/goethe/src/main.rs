@@ -464,7 +464,7 @@ enum UpdateCommands {
 
 #[derive(Subcommand)]
 enum RemoteCommands {
-    #[command(add = CmdMeta::network().says(&["enable", "accept", "permit"]), about = "Accept signed console commands of this kind: change, network, keys, update, destructive or trust.")]
+    #[command(add = CmdMeta::network().says(&["enable", "accept", "permit"]), about = "Accept signed console commands of this kind: read, change, network, keys, data, update, destructive or trust.")]
     Allow {
         #[arg(value_name = "KIND", value_parser = remote_kinds(), help = "The kind of change: read, change (load, unload, GPUs), network, keys, data, update, destructive or trust (pin passkeys).")]
         kind: String,
@@ -1310,7 +1310,10 @@ fn do_remote(cmd: Option<RemoteCommands>) -> Result<(), String> {
         Some(RemoteCommands::Trust(TrustArgs { cmd: Some(TrustCommands::Add { pairing }) })) => remote::add_pairing(&home, &pairing, now).map(|t| println!("Pinned {}", remote::key_line(&t))),
         Some(RemoteCommands::Trust(TrustArgs { cmd: Some(TrustCommands::Remove { key_id }) })) => remote::unpin(&home, &key_id, remote::LOCAL, now).map(|t| println!("Removed {}", remote::key_line(&t))),
         Some(RemoteCommands::Trust(_)) => remote::load(&home).map(|s| print!("{}", remote::trust_text(&s.trust))),
-        Some(RemoteCommands::Reseal) => goethe_core::client::seal_key::rotate(&home).map(|_| println!("Replaced the console result sealing key; the next heartbeat carries the new directory entry.")),
+        Some(RemoteCommands::Reseal) => goethe_core::client::seal_key::reseal(&home).map(|_| {
+            goethe_core::client::link::poke_daemon();
+            println!("Replaced the console result sealing key; the next heartbeat carries the new directory entry.")
+        }),
         Some(RemoteCommands::Status) | None => remote::status_text(&home).map(|t| print!("{t}")),
     }
 }

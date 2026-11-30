@@ -152,7 +152,7 @@ pub(crate) fn verify_passkey(signed: &SignedCommand, x: &Expect, seal_key: Optio
 }
 
 fn signed_passkey<'a>(signed: &SignedCommand, x: &Expect<'a>) -> Result<(CommandV2, Vec<u8>, &'a TrustEntry), Refusal> {
-    // Checks 1 to 3 of a v2 write: the body, its node, the batch and the passkey's assertion over it.
+    // Checks 1 to 3 of a v2 write: the body, its node, the batch and the passkey's assertion over it; the passkey is pinned for the person in `issued_by`.
     let body = unb64(&signed.body_b64).ok_or(Refusal::Args)?;
     let cmd = parse(&body, Auth::Passkey)?;
     if cmd.node_id != x.node_id || cmd.org_id != x.org_id {
@@ -174,7 +174,7 @@ fn signed_passkey<'a>(signed: &SignedCommand, x: &Expect<'a>) -> Result<(Command
         return Err(Refusal::Sig);
     }
     let signer = x.trust.iter().find(|t| t.key_id == key_id).ok_or(Refusal::KeyUnknown)?;
-    if !webauthn::verify(&signed.assertion, &signer.public_key, &sha256(&manifest), x.rp_id, x.origin) {
+    if !webauthn::verify(&signed.assertion, &signer.public_key, &sha256(&manifest), x.rp_id, x.origin) || signer.user_id != cmd.issued_by {
         return Err(Refusal::Sig);
     }
     Ok((cmd, body, signer))
@@ -187,7 +187,7 @@ pub fn verify_session(s: &SessionCommand, x: &Expect, seal_key: Option<&SealKey>
 }
 
 fn signed_session<'a>(s: &SessionCommand, x: &Expect<'a>) -> Result<(CommandV2, Vec<u8>, &'a TrustEntry), Refusal> {
-    // Checks 1 to 4 of a v2 read: the body, its node, the delegation chain and the session key's signature, and what a session may sign. The signature is ECDSA P-256 with SHA-256 over the body bytes, IEEE P1363 (r || s), as WebCrypto returns it.
+    // Checks 1 to 4 of a v2 read: the body, its node, the delegation chain and the session key's signature, and what a session may sign; the passkey is pinned for the person the delegation names. The signature is ECDSA P-256 with SHA-256 over the body bytes, IEEE P1363 (r || s), as WebCrypto returns it.
     let body = unb64(&s.body_b64).ok_or(Refusal::Args)?;
     let cmd = parse(&body, Auth::Session)?;
     if cmd.node_id != x.node_id || cmd.org_id != x.org_id {
@@ -207,7 +207,7 @@ fn signed_session<'a>(s: &SessionCommand, x: &Expect<'a>) -> Result<(CommandV2, 
         return Err(Refusal::Sig);
     }
     let signer = x.trust.iter().find(|t| t.key_id == d.key_id).ok_or(Refusal::KeyUnknown)?;
-    if !webauthn::verify(&s.delegation_assertion, &signer.public_key, &sha256(&delegation), x.rp_id, x.origin) {
+    if !webauthn::verify(&s.delegation_assertion, &signer.public_key, &sha256(&delegation), x.rp_id, x.origin) || signer.user_id != d.user_id {
         return Err(Refusal::Sig);
     }
     let session_pub = unb64(&d.session_pub).ok_or(Refusal::Sig)?;
@@ -352,6 +352,9 @@ mod tests {
             assert_eq!(verify_sealed(&pk.sign_v2(&[cmd])[0], &expect(&trust, ALL), None).map(|_| ()), Err(want), "{why}");
         }
         assert_eq!(verify_sealed(&pk.sign_v2(&[load()])[0], &expect(&trust, Policy { change: false, ..ALL }), None).map(|_| ()), Err(Refusal::Policy));
+        let other_person = [pk.trust("user2", Kind::Trust)];
+        assert_eq!(verify_sealed(&pk.sign_v2(&[load()])[0], &expect(&other_person, ALL), None).map(|_| ()), Err(Refusal::Sig), "issued_by names another person than the key's");
+        assert_eq!(relay_passkey(&pk.sign_v2(&[load()])[0], &expect(&other_person, ALL)).map(|_| ()), Err(Refusal::Sig));
         let low = [pk.trust("user1", Kind::Read)];
         assert_eq!(verify_sealed(&pk.sign_v2(&[load()])[0], &expect(&low, ALL), None).map(|_| ()), Err(Refusal::KeyCap));
 
@@ -395,6 +398,7 @@ mod tests {
         assert_eq!(check(status(), &delegation, &admin, &SessionKey::new()), Err(Refusal::Sig), "another browser key");
         assert_eq!(check(status(), &delegation, &[Passkey::new("k1").trust("user1", Kind::Trust)], &sk), Err(Refusal::Sig), "a delegation from another passkey under the same id");
         assert_eq!(check(status(), &delegation, &[], &sk), Err(Refusal::KeyUnknown), "an unpinned passkey");
+        assert_eq!(check(status(), &delegation, &[pk.trust("user2", Kind::Update)], &sk), Err(Refusal::Sig), "the passkey is pinned for another person");
         for (why, d) in [
             ("expired", Session { issued_ms: NOW - 7_200_000, expires_ms: NOW - 1, ..session(&sk) }),
             ("longer than 12 h", Session { expires_ms: NOW + SESSION_MAX_MS + 1, ..session(&sk) }),
