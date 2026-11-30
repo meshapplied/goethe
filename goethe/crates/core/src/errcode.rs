@@ -81,6 +81,7 @@ codes! {
     RemoteExpired = "REMOTE_EXPIRED",
     RemoteReplay = "REMOTE_REPLAY",
     RemoteBusy = "REMOTE_BUSY",
+    RemoteSeal = "REMOTE_SEAL",
     AskRan = "ASK_RAN",
     AskChanged = "ASK_CHANGED",
     AskDropped = "ASK_DROPPED",

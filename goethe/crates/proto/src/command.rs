@@ -8,7 +8,7 @@ use serde_json::Value;
 
 pub const COMMAND_SCHEMA: &str = "goethe.command.v1";
 pub const BATCH_SCHEMA: &str = "goethe.batch.v1";
-const CLOCK_SKEW_MS: u64 = 60_000;
+pub(crate) const CLOCK_SKEW_MS: u64 = 60_000;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -68,9 +68,14 @@ pub struct TrustEntry {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Policy {
+    /// `read` and `data` arrived with command v2; a policy stored before them has both off.
+    #[serde(default)]
+    pub read: bool,
     pub change: bool,
     pub network: bool,
     pub keys: bool,
+    #[serde(default)]
+    pub data: bool,
     pub update: bool,
     pub destructive: bool,
     pub trust: bool,
@@ -79,9 +84,11 @@ pub struct Policy {
 impl Policy {
     pub fn allows(&self, kind: Kind) -> bool {
         match kind {
+            Kind::Read => self.read,
             Kind::Change => self.change,
             Kind::Network => self.network,
             Kind::Keys => self.keys,
+            Kind::Data => self.data,
             Kind::Update => self.update,
             Kind::Destructive => self.destructive,
             Kind::Trust => self.trust,
@@ -111,6 +118,8 @@ pub enum Refusal {
     Replay,
     #[serde(rename = "REMOTE_BUSY")]
     Busy,
+    #[serde(rename = "REMOTE_SEAL")]
+    Seal,
 }
 
 impl Refusal {
@@ -126,6 +135,7 @@ impl Refusal {
             Refusal::Expired => "REMOTE_EXPIRED",
             Refusal::Replay => "REMOTE_REPLAY",
             Refusal::Busy => "REMOTE_BUSY",
+            Refusal::Seal => "REMOTE_SEAL",
         }
     }
 }
@@ -139,6 +149,7 @@ pub enum CommandEvent {
     Refused {
         cmd_id: String,
         code: Refusal,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
         message: String,
     },
     Progress {
@@ -173,10 +184,14 @@ pub struct Expect<'a> {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Verified {
+    /// For v2, the same fields read off the v2 body (`key_id` is the signing passkey's, `args` opened when sealed).
     pub command: Command,
     pub action: Action,
     pub signer: TrustEntry,
     pub body_sha256: String,
+    pub reply_pub: Option<String>,
+    pub auth: crate::Auth,
+    pub session_id: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -217,7 +232,16 @@ pub fn prepare(commands: &[Command]) -> Option<Prepared> {
 
 pub fn verify(signed: &SignedCommand, x: &Expect) -> Result<Verified, Refusal> {
     // Every check a node runs before acting, in order, except replay, which needs the node's memory of the commands it has seen.
+    verify_sealed(signed, x, None)
+}
+
+pub fn verify_sealed(signed: &SignedCommand, x: &Expect, seal_key: Option<&crate::SealKey>) -> Result<Verified, Refusal> {
+    // `verify` for a node that holds a seal key: v2 arguments sealed to it open; without the key they are refused (`REMOTE_SEAL`).
     let body = unb64(&signed.body_b64).ok_or(Refusal::Args)?;
+    let schema = serde_json::from_slice::<Value>(&body).ok().and_then(|v| v.get("schema")?.as_str().map(str::to_string));
+    if schema.as_deref() == Some(crate::COMMAND_V2_SCHEMA) {
+        return crate::v2::verify_passkey(signed, x, seal_key);
+    }
     let cmd: Command = serde_json::from_slice(&body).map_err(|_| Refusal::Args)?;
     if cmd.schema != COMMAND_SCHEMA {
         return Err(Refusal::Args);
@@ -257,7 +281,7 @@ pub fn verify(signed: &SignedCommand, x: &Expect) -> Result<Verified, Refusal> {
         return Err(Refusal::KeyCap);
     }
     let action = Action::parse(&cmd.action, &cmd.args).ok_or(Refusal::Args)?;
-    Ok(Verified { command: cmd, action, signer: signer.clone(), body_sha256 })
+    Ok(Verified { command: cmd, action, signer: signer.clone(), body_sha256, reply_pub: None, auth: crate::Auth::Passkey, session_id: None })
 }
 
 #[cfg(test)]
@@ -268,7 +292,7 @@ mod tests {
     use serde_json::json;
 
     const NOW: u64 = 1_800_000_000_000;
-    const ALL: Policy = Policy { change: true, network: true, keys: true, update: true, destructive: true, trust: true };
+    const ALL: Policy = Policy { read: true, change: true, network: true, keys: true, data: true, update: true, destructive: true, trust: true };
 
     fn cmd(node: &str, action: &str, args: Value) -> Command {
         Command {

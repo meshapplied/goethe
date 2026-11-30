@@ -83,9 +83,11 @@ pub fn set_allowed(home: &Path, kind: Kind, on: bool) -> Result<(), String> {
     change(home, |s| {
         let p = s.policy;
         s.policy = match kind {
+            Kind::Read => Policy { read: on, ..p },
             Kind::Change => Policy { change: on, ..p },
             Kind::Network => Policy { network: on, ..p },
             Kind::Keys => Policy { keys: on, ..p },
+            Kind::Data => Policy { data: on, ..p },
             Kind::Update => Policy { update: on, ..p },
             Kind::Destructive => Policy { destructive: on, ..p },
             Kind::Trust => Policy { trust: on, ..p },

@@ -15,5 +15,7 @@
   {"action":"goethe.update","args":{"version":"0.3.7"}},
   {"action":"goethe.update.rollback","args":{}},
   {"action":"trust.add","args":{"key_id":"cred-2","public_key":"BBKv0P4kp3XhXgzVgcdR9cUWbdaoLskd3UOUf9KYbKcMeqDm9ZCLvq8v5BCF5TfCZf7ZbWkOt5wLXPnpzcUrAhU","user_id":"user_3def","cap":"change"}},
-  {"action":"trust.remove","args":{"key_id":"cred-2"}}
+  {"action":"trust.remove","args":{"key_id":"cred-2"}},
+  {"action":"status.read","args":{}},
+  {"action":"logs.read","args":{"target":"qwen3-8b","lines":200}}
 ]
