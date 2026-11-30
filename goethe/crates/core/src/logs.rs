@@ -41,18 +41,48 @@ pub enum LogTarget<'a> {
     Model(&'a str),
 }
 
+fn target_paths(home: &Path, target: &LogTarget) -> Result<Vec<PathBuf>, String> {
+    Ok(match target {
+        LogTarget::Daemon => vec![home.join("logs/goethed.log")],
+        LogTarget::Gateway => {
+            let ngx = crate::nginx::nginx_prefix(home).join("logs");
+            vec![home.join("logs/gateway.log"), ngx.join("error.log"), ngx.join("access.log")]
+        }
+        LogTarget::Model(t) => vec![resolve_log_path(home, t)?],
+    })
+}
+
 pub fn run_logs(target: LogTarget, follow: bool, lines: usize) -> Result<(), String> {
     // Tail a model/instance log, the daemon log, or the gateway's goethe and nginx logs.
     let home = goethe_home();
-    let paths = match target {
-        LogTarget::Daemon => vec![home.join("logs/goethed.log")],
-        LogTarget::Gateway => {
-            let ngx = crate::nginx::nginx_prefix(&home).join("logs");
-            vec![home.join("logs/gateway.log"), ngx.join("error.log"), ngx.join("access.log")]
-        }
-        LogTarget::Model(t) => vec![resolve_log_path(&home, t)?],
-    };
+    let paths = target_paths(&home, &target)?;
     tail_files(&paths, lines, follow)
+}
+
+pub fn tail_text(home: &Path, target: &str, lines: usize) -> Result<String, String> {
+    // The same tail `goethe logs` prints, as one string for a remote `logs.read`; never follows.
+    let t = match target {
+        "goethed" | "daemon" => LogTarget::Daemon,
+        "gateway" => LogTarget::Gateway,
+        t => LogTarget::Model(t),
+    };
+    let paths = target_paths(home, &t)?;
+    let existing: Vec<&PathBuf> = paths.iter().filter(|p| p.is_file()).collect();
+    if existing.is_empty() {
+        let names: Vec<String> = paths.iter().map(|p| p.display().to_string()).collect();
+        return Err(format!("log not found: {}", names.join(", ")));
+    }
+    let many = existing.len() > 1;
+    let mut out = String::new();
+    for p in &existing {
+        if many {
+            out.push_str(&format!("==> {} <==
+", p.display()));
+        }
+        let (text, _, _) = last_lines(p, lines).map_err(|e| format!("{}: {e}", p.display()))?;
+        out.push_str(&String::from_utf8_lossy(&text));
+    }
+    Ok(out)
 }
 
 fn resolve_log_path(home: &Path, target: &str) -> Result<PathBuf, String> {

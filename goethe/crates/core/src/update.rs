@@ -108,6 +108,7 @@ fn update_in(home: &Path, pkg: &str, tmp: &Path, opts: &UpdateOpts) -> Result<()
     swap_all(&staged)?;
     if bins {
         crate::service::refresh_unit(home);
+        let _ = crate::client::seal_key::rotate(home);
     }
     if differs("SGLang") || differs("goethe-engine") {
         let _lock = pyenv::lock(home)?;

@@ -29,6 +29,15 @@ pub struct StateSnapshot {
     pub errors: Vec<crate::errcode::Event>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub remote: Option<goethe_proto::Remote>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub directory: Option<Directory>,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct Directory {
+    pub entry_b64: String,
+    pub sig_b64: String,
+    pub seq: u64,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -190,6 +199,7 @@ impl Collector {
             usage: con.as_ref().and_then(crate::usage_log::report),
             errors: con.as_ref().map(|c| crate::errcode::pending(home, &crate::errcode::sent_to(c))).unwrap_or_default(),
             remote: crate::client::link::load_credentials(home).ok().flatten().map(|_| crate::client::remote::status(home)),
+            directory: crate::client::link::load_credentials(home).ok().flatten().and_then(|c| crate::client::seal_key::directory_field(home, &c.node_id, &c.workspace.id)),
         }
     }
 

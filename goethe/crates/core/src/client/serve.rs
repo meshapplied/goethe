@@ -1,7 +1,7 @@
 // The node side of the reverse HTTP/2 connection: the platform asks, the node answers live state, commands and routed requests.
 
 use super::state::{self, Node};
-use goethe_proto::SignedCommand;
+use goethe_proto::{SessionCommand, SignedCommand};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::{Bytes, Frame, Incoming};
 use hyper::header::{HeaderValue, CONTENT_TYPE};
@@ -58,16 +58,27 @@ async fn route(node: Arc<Node>, gateway: Gateway, req: Request<Incoming>) -> Res
     }
 }
 
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum Envelope {
+    Signed(SignedCommand),
+    Session(SessionCommand),
+}
+
 async fn command(node: Arc<Node>, req: Request<Incoming>) -> Response<Body> {
     // Run on the blocking pool; each event is one NDJSON line the moment it is emitted, and the command finishes even if the stream is cancelled.
-    let Some(signed) = read::<SignedCommand>(req).await else {
+    let Some(envelope) = read::<Envelope>(req).await else {
         return empty(StatusCode::BAD_REQUEST);
     };
     let (tx, rx) = mpsc::channel(32);
     tokio::task::spawn_blocking(move || {
-        super::exec::handle(&node.home, &signed, &mut |event| {
+        let mut emit = |event| {
             let _ = tx.blocking_send(line(&event));
-        })
+        };
+        match envelope {
+            Envelope::Signed(signed) => super::exec::handle(&node.home, &signed, &mut emit),
+            Envelope::Session(session) => super::exec::handle_session(&node.home, &session, &mut emit),
+        }
     });
     ndjson(rx)
 }

@@ -173,12 +173,15 @@ fn jitter(d: Duration) -> Duration {
     d + Duration::from_millis(n % (d.as_millis() as u64 / 4 + 1))
 }
 
+const DEV_SERVER_VAR: &str = "GOETHE_DEV_SERVER_URL";
+
 pub async fn run(home: PathBuf, gateway: Gateway, mut url: watch::Receiver<Option<String>>) {
-    // Hold the connection while the console names the platform (a paid workspace): reconnect with backoff, wait an hour after 402, five minutes after 401.
+    // Hold the connection while the console names the platform (a paid workspace) or GOETHE_DEV_SERVER_URL names a dev one directly (same URL policy: https anywhere, http only on loopback): reconnect with backoff, wait an hour after 402, five minutes after 401.
+    let dev_server = std::env::var(DEV_SERVER_VAR).ok().filter(|u| !u.is_empty());
     let mut backoff = RETRY_MIN;
     let mut said = String::new();
     loop {
-        let Some(server) = url.borrow_and_update().clone() else {
+        let Some(server) = dev_server.clone().or_else(|| url.borrow_and_update().clone()) else {
             if url.changed().await.is_err() {
                 return;
             }
@@ -307,6 +310,22 @@ mod tests {
         let hello = tokio::time::timeout(Duration::from_secs(10), rx).await.expect("hello in time").unwrap();
         assert_eq!((hello["type"].as_str(), hello["node_id"].as_str()), (Some("hello"), Some("n1")));
         assert_eq!(hello["install_hash"].as_str(), Some(link::node_key(dir.path()).unwrap().hash().as_str()));
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn a_dev_server_url_dials_directly_without_waiting_for_a_heartbeat() {
+        let dir = tempfile::tempdir().unwrap();
+        let install_pub = linked(dir.path());
+        let (tx, rx) = oneshot::channel();
+        let url = fake_server(StatusCode::OK, install_pub, tx).await;
+        std::env::set_var(DEV_SERVER_VAR, &url);
+        let (_watch_tx, watch_rx) = watch::channel(None);
+        let home = dir.path().to_path_buf();
+        let task = tokio::spawn(async move { run(home, no_gateway(), watch_rx).await });
+        let hello = tokio::time::timeout(Duration::from_secs(10), rx).await.expect("hello in time").unwrap();
+        assert_eq!(hello["type"].as_str(), Some("hello"));
+        std::env::remove_var(DEV_SERVER_VAR);
         task.abort();
     }
 

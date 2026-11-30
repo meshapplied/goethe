@@ -71,6 +71,14 @@ pub struct SessionCommand {
     pub sig_b64: String,
 }
 
+impl SessionCommand {
+    pub fn cmd_id(&self) -> Option<String> {
+        // The command id before any check, so a refusal can name the command it refuses.
+        let body: Value = serde_json::from_slice(&unb64(&self.body_b64)?).ok()?;
+        body.get("cmd_id")?.as_str().map(str::to_string)
+    }
+}
+
 impl Session {
     fn reaches(&self, node_id: &str) -> bool {
         self.nodes == "*" || self.nodes.as_array().is_some_and(|a| a.iter().any(|n| n == node_id))
