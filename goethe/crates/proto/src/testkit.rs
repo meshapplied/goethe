@@ -1,10 +1,11 @@
 // Test helpers (feature testkit): a software passkey that signs commands like a browser would.
 
 use crate::command::{prepare, Command, SignedCommand, TrustEntry};
+use crate::v2::{prepare_v2, CommandV2, Session, SessionCommand};
 use crate::webauthn::{Assertion, USER_PRESENT, USER_VERIFIED};
 use crate::{b64, sha256, Kind, CONSOLE_ORIGIN, RP_ID};
 use ring::rand::SystemRandom;
-use ring::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_ASN1_SIGNING};
+use ring::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_ASN1_SIGNING, ECDSA_P256_SHA256_FIXED_SIGNING};
 
 pub struct Passkey {
     pair: EcdsaKeyPair,
@@ -56,5 +57,45 @@ impl Passkey {
             .into_iter()
             .map(|body_b64| SignedCommand { manifest_b64: p.manifest_b64.clone(), body_b64, assertion: assertion.clone() })
             .collect()
+    }
+
+    pub fn sign_v2(&self, commands: &[CommandV2]) -> Vec<SignedCommand> {
+        // v2 writes: one tap over the batch of v2 bodies, one signed command per node.
+        let p = prepare_v2(commands).expect("v2 commands share one batch");
+        let assertion = self.assert(&p.challenge, RP_ID, CONSOLE_ORIGIN, true);
+        p.bodies_b64.into_iter().map(|body_b64| SignedCommand { manifest_b64: p.manifest_b64.clone(), body_b64, assertion: assertion.clone() }).collect()
+    }
+
+    pub fn delegate(&self, session: &Session) -> (String, Assertion) {
+        // The tap that delegates reads to a session key: the delegation bytes and the assertion over their sha256.
+        let bytes = serde_json::to_vec(session).expect("a session serializes");
+        (b64(&bytes), self.assert(&sha256(&bytes), RP_ID, CONSOLE_ORIGIN, true))
+    }
+}
+
+pub struct SessionKey(EcdsaKeyPair);
+
+impl SessionKey {
+    pub fn new() -> Self {
+        let rng = SystemRandom::new();
+        let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).expect("p256 key");
+        SessionKey(EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rng).expect("p256 key"))
+    }
+
+    pub fn public_b64(&self) -> String {
+        b64(self.0.public_key().as_ref())
+    }
+
+    pub fn sign(&self, body: &CommandV2, delegation: &(String, Assertion)) -> SessionCommand {
+        // The session form of `body`, signed by this key under `delegation`.
+        let bytes = serde_json::to_vec(body).expect("a command serializes");
+        let sig = self.0.sign(&SystemRandom::new(), &bytes).expect("sign");
+        SessionCommand { body_b64: b64(&bytes), delegation_b64: delegation.0.clone(), delegation_assertion: delegation.1.clone(), sig_b64: b64(sig.as_ref()) }
+    }
+}
+
+impl Default for SessionKey {
+    fn default() -> Self {
+        Self::new()
     }
 }

@@ -527,6 +527,107 @@ mod tests {
         assert!(gaps.is_empty(), "missing help: {gaps:#?}");
     }
 
+    enum Remote {
+        Action(&'static str),
+        Planned(&'static str),
+        Never(&'static str),
+    }
+
+    #[test]
+    fn every_cli_command_is_in_the_remote_catalog_or_on_the_never_list() {
+        // A new CLI command fails here until it is classified; a planned action that lands in the catalog fails until its row says so.
+        use Remote::*;
+        const INTERACTIVE: &str = "an interactive terminal program";
+        const CHANNEL: &str = "a node that answers is up; this would cut the only channel back";
+        const LOCAL: &str = "the machine's own login or the developer's shell";
+        const POLICY: &str = "the node's policy is its owner's last word";
+        let table: &[(&str, Remote)] = &[
+            ("goethe", Never(INTERACTIVE)),
+            ("goethe start", Never(INTERACTIVE)),
+            ("goethe up", Never(CHANNEL)),
+            ("goethe down", Never(CHANNEL)),
+            ("goethe status", Action("status.read")),
+            ("goethe metrics", Planned("metrics.read")),
+            ("goethe ps", Planned("ps.read")),
+            ("goethe install", Action("model.install")),
+            ("goethe remove", Action("model.remove")),
+            ("goethe load", Action("model.load")),
+            ("goethe unload", Action("model.unload")),
+            ("goethe run", Never(INTERACTIVE)),
+            ("goethe models", Planned("models.read")),
+            ("goethe models recommend", Planned("models.read")),
+            ("goethe models scan", Planned("models.scan")),
+            ("goethe models alias", Planned("models.read")),
+            ("goethe models alias set", Planned("models.alias.set")),
+            ("goethe models alias remove", Planned("models.alias.remove")),
+            ("goethe logs", Action("logs.read")),
+            ("goethe api", Planned("api.read")),
+            ("goethe api keys", Planned("api.keys.read")),
+            ("goethe api keys create", Action("api.key.create")),
+            ("goethe api keys rotate", Action("api.key.rotate")),
+            ("goethe api keys revoke", Action("api.key.revoke")),
+            ("goethe api expose", Action("api.expose")),
+            ("goethe api expose local", Action("api.expose")),
+            ("goethe api expose vpn", Action("api.expose")),
+            ("goethe api expose public", Action("api.expose")),
+            ("goethe api allow", Planned("api.allow.read")),
+            ("goethe api allow add", Action("api.allow")),
+            ("goethe api allow remove", Action("api.allow")),
+            ("goethe api domain", Planned("api.domain.check")),
+            ("goethe api domain check", Planned("api.domain.check")),
+            ("goethe api share", Action("api.share")),
+            ("goethe api share stop", Planned("api.share.stop")),
+            ("goethe learn", Planned("learn.read")),
+            ("goethe learn on", Planned("learn.on")),
+            ("goethe learn off", Planned("learn.off")),
+            ("goethe learn status", Planned("learn.read")),
+            ("goethe trace", Planned("trace.read.status")),
+            ("goethe trace on", Planned("trace.on")),
+            ("goethe trace off", Planned("trace.off")),
+            ("goethe trace status", Planned("trace.read.status")),
+            ("goethe gpu", Planned("gpu.read")),
+            ("goethe gpu allow", Action("gpu.allow")),
+            ("goethe gpu deny", Action("gpu.deny")),
+            ("goethe doctor", Planned("doctor.run")),
+            ("goethe update", Action("goethe.update")),
+            ("goethe update engine", Action("goethe.update")),
+            ("goethe update rollback", Action("goethe.update.rollback")),
+            ("goethe uninstall", Never("irreversible, and removes the agent that could undo it")),
+            ("goethe login", Never(LOCAL)),
+            ("goethe logout", Never(CHANNEL)),
+            ("goethe remote", Planned("remote.read")),
+            ("goethe remote allow", Never(POLICY)),
+            ("goethe remote deny", Never(POLICY)),
+            ("goethe remote status", Planned("remote.read")),
+            ("goethe remote trust", Planned("remote.read")),
+            ("goethe remote trust list", Planned("remote.read")),
+            ("goethe remote trust add", Action("trust.add")),
+            ("goethe remote trust remove", Action("trust.remove")),
+            ("goethe config", Planned("config.set")),
+            ("goethe config path", Never("prints a local path, a way out of the catalog")),
+            ("goethe config status", Planned("config.read")),
+            ("goethe config edit", Never(INTERACTIVE)),
+            ("goethe completion", Never(LOCAL)),
+            ("goethe completion install", Never(LOCAL)),
+            ("goethe completion remove", Never(LOCAL)),
+            ("goethe completion status", Never(LOCAL)),
+        ];
+        let root = reference().expect("every example parses");
+        let mut all = Vec::new();
+        root.walk(&mut all);
+        let paths: Vec<&str> = all.iter().map(|n| n.path.as_str()).collect();
+        let unclassified: Vec<&str> = paths.iter().copied().filter(|p| !table.iter().any(|(t, _)| t == p)).collect();
+        assert!(unclassified.is_empty(), "classify these CLI commands for the console (remote action, planned action or never remote): {unclassified:?}");
+        for (path, how) in table {
+            assert!(paths.contains(path), "{path} is no longer a CLI command");
+            match how {
+                Action(a) => assert!(goethe_proto::Action::kind_of(a).is_some(), "{path}: {a} is not in the catalog"),
+                Planned(a) => assert!(goethe_proto::Action::kind_of(a).is_none(), "{path}: {a} is in the catalog now; mark it Action"),
+                Never(why) => assert!(!why.is_empty()),
+            }
+        }
+    }
+
     #[test]
     fn cli_json_is_current() {
         // docs/cli.json is generated from the CLI; a CLI change without a refreshed file fails here.

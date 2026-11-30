@@ -199,6 +199,7 @@ fn refusal_code(r: Refusal) -> Code {
         Refusal::Expired => Code::RemoteExpired,
         Refusal::Replay => Code::RemoteReplay,
         Refusal::Busy => Code::RemoteBusy,
+        Refusal::Seal => Code::RemoteSeal,
     }
 }
 
@@ -214,6 +215,7 @@ fn refusal_text(r: Refusal) -> &'static str {
         Refusal::Expired => "command expired or validity window too long",
         Refusal::Replay => "command id reused for a different command",
         Refusal::Busy => "a command of the same kind is already running",
+        Refusal::Seal => "reply key invalid or sealed arguments do not open for this node",
     }
 }
 
