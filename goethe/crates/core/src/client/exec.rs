@@ -3,7 +3,7 @@
 use super::remote;
 use crate::errcode::{self, Code};
 use crate::supervisor::LoadParams;
-use goethe_proto::{verify, Action, CommandEvent, Expect, Kind, Refusal, SignedCommand, TrustEntry, Verified, CONSOLE_ORIGIN, RP_ID};
+use goethe_proto::{verify_sealed, verify_session, Action, CommandEvent, Expect, Kind, Purpose, Refusal, Sealer, SessionCommand, SignedCommand, TrustEntry, Verified, CONSOLE_ORIGIN, RP_ID};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -11,9 +11,17 @@ use std::sync::Mutex;
 
 const SEEN_FILE: &str = "remote_cmds.json";
 const KEEP_OUTCOMES: usize = 256;
+const MAX_READS: usize = 4;
+const KEEP_RESULT_BYTES: usize = 64 * 1024;
 
 static SEEN_LOCK: Mutex<()> = Mutex::new(());
-static RUNNING: Mutex<Vec<(PathBuf, Kind)>> = Mutex::new(Vec::new());
+static RUNNING: Mutex<Vec<Running>> = Mutex::new(Vec::new());
+
+struct Running {
+    home: PathBuf,
+    kind: Kind,
+    cmd_id: String,
+}
 
 pub struct Engines {
     pub load: fn(LoadParams) -> Result<Value, String>,
@@ -53,36 +61,49 @@ fn fail(code: Code, message: impl Into<String>) -> Failure {
 
 struct Claim {
     home: PathBuf,
-    kind: Kind,
+    cmd_id: String,
 }
 
 impl Drop for Claim {
     fn drop(&mut self) {
-        RUNNING.lock().unwrap_or_else(|e| e.into_inner()).retain(|(h, k)| !(*h == self.home && *k == self.kind));
+        RUNNING.lock().unwrap_or_else(|e| e.into_inner()).retain(|r| !(r.home == self.home && r.cmd_id == self.cmd_id));
     }
 }
 
-fn claim(home: &Path, kind: Kind) -> Option<Claim> {
-    // One command of a kind at a time per home; None while another runs.
+fn is_read(kind: Kind) -> bool {
+    matches!(kind, Kind::Read | Kind::Data)
+}
+
+fn claim(home: &Path, kind: Kind, cmd_id: &str) -> Option<Claim> {
+    // Per home, one write of a kind at a time and up to four reads (SPEC 2 section 8); None while that is taken.
     let mut running = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
-    if running.iter().any(|(h, k)| h == home && *k == kind) {
+    let full = if is_read(kind) { running.iter().filter(|r| r.home == home && is_read(r.kind)).count() >= MAX_READS } else { running.iter().any(|r| r.home == home && r.kind == kind) };
+    if full {
         return None;
     }
-    running.push((home.to_path_buf(), kind));
-    Some(Claim { home: home.to_path_buf(), kind })
+    running.push(Running { home: home.to_path_buf(), kind, cmd_id: cmd_id.to_string() });
+    Some(Claim { home: home.to_path_buf(), cmd_id: cmd_id.to_string() })
+}
+
+fn is_running(home: &Path, cmd_id: &str) -> bool {
+    RUNNING.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|r| r.home == home && r.cmd_id == cmd_id)
 }
 
 pub fn handle(home: &Path, signed: &SignedCommand, emit: &mut dyn FnMut(CommandEvent)) {
     // Blocking: verify, check replay, run, and emit accepted or refused, progress, then done.
-    handle_with(home, signed, &SUPERVISOR, crate::sys::unix_ms(), emit)
+    handle_with(home, signed.cmd_id().unwrap_or_default(), is_v2(&signed.body_b64), checked_signed(home, signed, crate::sys::unix_ms()), &SUPERVISOR, crate::sys::unix_ms(), emit)
 }
 
-fn handle_with(home: &Path, signed: &SignedCommand, engines: &Engines, now_ms: u64, emit: &mut dyn FnMut(CommandEvent)) {
+pub fn handle_session(home: &Path, session: &SessionCommand, emit: &mut dyn FnMut(CommandEvent)) {
+    // Blocking: the same flow as `handle`, for a session-signed read or data command.
+    handle_with(home, session.cmd_id().unwrap_or_default(), true, checked_session(home, session, crate::sys::unix_ms()), &SUPERVISOR, crate::sys::unix_ms(), emit)
+}
+
+fn handle_with(home: &Path, cmd_id: String, v2: bool, checked: Result<Verified, (Refusal, String)>, engines: &Engines, now_ms: u64, emit: &mut dyn FnMut(CommandEvent)) {
     // The replay check, the claim and the stored accepted event happen under one lock, so two copies of a command never both run.
-    let cmd_id = signed.cmd_id().unwrap_or_default();
-    let v = match checked(home, signed, now_ms) {
+    let v = match checked {
         Ok(v) => v,
-        Err((r, msg)) => return refuse(home, &cmd_id, r, &msg, emit),
+        Err((r, msg)) => return refuse(home, &cmd_id, r, &msg, v2, emit),
     };
     let kind = v.action.kind();
     let accepted = CommandEvent::Accepted { cmd_id: cmd_id.clone() };
@@ -90,65 +111,125 @@ fn handle_with(home: &Path, signed: &SignedCommand, engines: &Engines, now_ms: u
         let _guard = SEEN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut seen = match load_seen(home) {
             Ok(s) => s,
-            Err(e) => return refuse(home, &cmd_id, Refusal::Busy, &e, emit),
+            Err(e) => return refuse(home, &cmd_id, Refusal::Busy, &e, v2, emit),
         };
         match seen.iter_mut().find(|s| s.cmd_id == cmd_id) {
             Some(s) if s.body_sha256 != v.body_sha256 => Err(Refusal::Replay),
             Some(s) if finished(&s.events) => Ok(Err(s.events.clone())),
-            Some(_) if RUNNING.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|(h, k)| h == home && *k == kind) => Err(Refusal::Busy),
+            Some(_) if is_running(home, &cmd_id) => Err(Refusal::Busy),
             Some(s) => {
-                s.events.push(CommandEvent::Done { cmd_id: cmd_id.clone(), ok: false, result: None, code: Some(Code::CmdFailed.label().into()), message: Some("goethed stopped before the command finished".into()) });
+                let message = (!v2).then(|| "goethed stopped before the command finished".to_string());
+                s.events.push(CommandEvent::Done { cmd_id: cmd_id.clone(), ok: false, result: None, code: Some(Code::CmdFailed.label().into()), message, sealed: None });
                 let events = s.events.clone();
                 let _ = save_seen(home, &seen);
                 Ok(Err(events))
             }
-            None => match claim(home, kind) {
+            None => match claim(home, kind, &cmd_id) {
                 None => Err(Refusal::Busy),
                 Some(c) => {
                     keep(&mut seen, Seen { cmd_id: cmd_id.clone(), body_sha256: v.body_sha256.clone(), expires_ms: v.command.expires_ms, seen_ms: now_ms, events: vec![accepted.clone()] }, now_ms);
                     match save_seen(home, &seen) {
                         Ok(()) => Ok(Ok(c)),
-                        Err(e) => return refuse(home, &cmd_id, Refusal::Busy, &e, emit),
+                        Err(e) => return refuse(home, &cmd_id, Refusal::Busy, &e, v2, emit),
                     }
                 }
             },
         }
     };
     let _claim = match claimed {
-        Err(r) => return refuse(home, &cmd_id, r, "", emit),
+        Err(r) => return refuse(home, &cmd_id, r, "", v2, emit),
         Ok(Err(events)) => return events.into_iter().for_each(&mut *emit),
         Ok(Ok(c)) => c,
     };
     emit(accepted.clone());
-    let progress = CommandEvent::Progress { cmd_id: cmd_id.clone(), phase: v.action.name().into(), pct: None, message: None };
+    let progress = CommandEvent::Progress { cmd_id: cmd_id.clone(), phase: v.action.name().into(), pct: None, message: None, sealed: None };
     emit(progress.clone());
     let done = match run(home, &v, engines, now_ms) {
         Ok(result) => {
             crate::client::link::state_changed();
-            CommandEvent::Done { cmd_id: cmd_id.clone(), ok: true, result, code: None, message: None }
+            sealed_done(&v, &cmd_id, true, result, None, None)
         }
         Err(f) => {
-            errcode::record_at(home, f.code, &f.message);
-            CommandEvent::Done { cmd_id: cmd_id.clone(), ok: false, result: None, code: Some(f.code.label().into()), message: Some(f.message) }
+            errcode::record_at(home, f.code, if v2 { v.action.name() } else { &f.message });
+            sealed_done(&v, &cmd_id, false, None, Some(f.code.label().into()), Some(f.message))
         }
     };
-    let events = vec![accepted, progress, done.clone()];
+    let done = match within(&done, goethe_proto::RESULT_MAX_BYTES) {
+        Some(d) => d,
+        None => {
+            errcode::record_at(home, Code::RemoteResultDropped, v.action.name());
+            code_only(&done)
+        }
+    };
+    let kept = within(&done, KEEP_RESULT_BYTES).unwrap_or_else(|| code_only(&done));
+    let events = vec![accepted, progress, kept];
     if let Err(e) = remember(home, Seen { cmd_id, body_sha256: v.body_sha256, expires_ms: v.command.expires_ms, seen_ms: now_ms, events }, now_ms) {
         errcode::record_at(home, Code::CmdFailed, &e);
     }
     emit(done);
 }
 
+fn is_v2(body_b64: &str) -> bool {
+    // Whether a passkey-signed body is command v2 by its schema, as `verify_sealed` tells them apart, read before it verifies so a refusal knows to carry its code only.
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use base64::Engine;
+    let body = URL_SAFE_NO_PAD.decode(body_b64).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok());
+    body.is_some_and(|v| v.get("schema").and_then(Value::as_str) == Some(goethe_proto::COMMAND_V2_SCHEMA))
+}
+
+fn within(done: &CommandEvent, max: usize) -> Option<CommandEvent> {
+    // The event when its wire form fits in `max` bytes.
+    (serde_json::to_vec(done).map_or(usize::MAX, |b| b.len()) <= max).then(|| done.clone())
+}
+
+fn code_only(done: &CommandEvent) -> CommandEvent {
+    // A done without its result or message: its own code, or REMOTE_RESULT_DROPPED when it had none.
+    match done {
+        CommandEvent::Done { cmd_id, ok, code, .. } => {
+            let code = code.clone().unwrap_or_else(|| goethe_proto::RESULT_DROPPED.into());
+            CommandEvent::Done { cmd_id: cmd_id.clone(), ok: *ok, result: None, code: Some(code), message: None, sealed: None }
+        }
+        other => other.clone(),
+    }
+}
+
+fn seal_to(reply_pub: &str, cmd_id: &str, node_id: &str, payload: &Value) -> Option<goethe_proto::Sealed> {
+    Sealer::new(reply_pub, Purpose::Result, cmd_id, node_id)?.seal(&serde_json::to_vec(payload).ok()?, true)
+}
+
+fn sealed_done(v: &Verified, cmd_id: &str, ok: bool, result: Option<Value>, code: Option<String>, message: Option<String>) -> CommandEvent {
+    match &v.reply_pub {
+        Some(reply) => {
+            let sealed = seal_to(reply, cmd_id, &v.command.node_id, &json!({ "result": result, "message": message }));
+            CommandEvent::Done { cmd_id: cmd_id.to_string(), ok, result: None, code, message: None, sealed }
+        }
+        None => CommandEvent::Done { cmd_id: cmd_id.to_string(), ok, result, code, message, sealed: None },
+    }
+}
+
 fn finished(events: &[CommandEvent]) -> bool {
     events.iter().any(|e| matches!(e, CommandEvent::Done { .. }))
 }
 
-fn checked(home: &Path, signed: &SignedCommand, now_ms: u64) -> Result<Verified, (Refusal, String)> {
-    // Every stateless check against this node's link and remote.json; a node that is not linked has no workspace, so every command is for another node.
+fn checked_signed(home: &Path, signed: &SignedCommand, now_ms: u64) -> Result<Verified, (Refusal, String)> {
+    // Every stateless check against this node's link, remote.json and seal key; a node that is not linked has no workspace, so every command is for another node.
     let creds = crate::client::link::load_credentials(home).ok().flatten().ok_or((Refusal::WrongNode, "this node is not linked".to_string()))?;
+    let seal = crate::client::seal_key::load_or_create(home).map_err(|e| (Refusal::Seal, e))?.0;
     let r = remote::status(home);
     let x = Expect { org_id: &creds.workspace.id, node_id: &creds.node_id, rp_id: RP_ID, origin: CONSOLE_ORIGIN, now_ms, policy: r.policy, trust: &r.trust };
-    let v = verify(signed, &x).map_err(|r| (r, String::new()))?;
+    finish_checked(verify_sealed(signed, &x, Some(&seal)).map_err(|r| (r, String::new()))?)
+}
+
+fn checked_session(home: &Path, session: &SessionCommand, now_ms: u64) -> Result<Verified, (Refusal, String)> {
+    // The same checks as `checked_signed`, for a session-delegated read or data command.
+    let creds = crate::client::link::load_credentials(home).ok().flatten().ok_or((Refusal::WrongNode, "this node is not linked".to_string()))?;
+    let seal = crate::client::seal_key::load_or_create(home).map_err(|e| (Refusal::Seal, e))?.0;
+    let r = remote::status(home);
+    let x = Expect { org_id: &creds.workspace.id, node_id: &creds.node_id, rp_id: RP_ID, origin: CONSOLE_ORIGIN, now_ms, policy: r.policy, trust: &r.trust };
+    finish_checked(verify_session(session, &x, Some(&seal)).map_err(|r| (r, String::new()))?)
+}
+
+fn finish_checked(v: Verified) -> Result<Verified, (Refusal, String)> {
     if !supported(&v.action) {
         return Err((Refusal::ActionUnknown, format!("{} is not run remotely by this goethe yet", v.action.name())));
     }
@@ -167,6 +248,8 @@ fn supported(a: &Action) -> bool {
             | Action::KeyRevoke(_)
             | Action::TrustAdd(_)
             | Action::TrustRemove(_)
+            | Action::StatusRead(_)
+            | Action::LogsRead(_)
     )
 }
 
@@ -180,11 +263,12 @@ fn not_admin(home: &Path, key_id: &str, why: &str) -> Result<(), Failure> {
     }
 }
 
-fn refuse(home: &Path, cmd_id: &str, r: Refusal, detail: &str, emit: &mut dyn FnMut(CommandEvent)) {
-    // Every refusal is logged under its code too, so it reaches the console like any other error.
-    let message = if detail.is_empty() { refusal_text(r).to_string() } else { detail.to_string() };
+fn refuse(home: &Path, cmd_id: &str, r: Refusal, detail: &str, v2: bool, emit: &mut dyn FnMut(CommandEvent)) {
+    // Every refusal is logged under its code too, so it reaches the console like any other error; a v2 refusal carries the code only, on the wire and in the log.
+    let message = if detail.is_empty() || v2 { refusal_text(r).to_string() } else { detail.to_string() };
     errcode::record_at(home, refusal_code(r), &message);
-    emit(CommandEvent::Refused { cmd_id: cmd_id.to_string(), code: r, message });
+    let wire_message = if v2 { String::new() } else { message };
+    emit(CommandEvent::Refused { cmd_id: cmd_id.to_string(), code: r, message: wire_message });
 }
 
 fn refusal_code(r: Refusal) -> Code {
@@ -327,6 +411,14 @@ fn run(home: &Path, v: &Verified, engines: &Engines, now_ms: u64) -> Result<Opti
             remote::pin(home, entry, &v.signer.key_id).map_err(failed).map(|()| None)
         }
         Action::TrustRemove(a) => remote::unpin(home, &a.key_id, &v.signer.key_id, now_ms).map_err(|e| fail(Code::RemoteArgs, e)).map(|_| None),
+        Action::StatusRead(_) => {
+            let mut c = crate::snapshot::Collector::new(crate::snapshot::now_rfc3339());
+            Ok(Some(serde_json::to_value(c.build(home, "status", None)).map_err(|e| fail(Code::CmdFailed, e.to_string()))?))
+        }
+        Action::LogsRead(a) => {
+            let lines = crate::logs::tail_text(home, &a.target, a.lines as usize).map_err(|e| fail(Code::RemoteArgs, e))?;
+            Ok(Some(json!({ "lines": lines })))
+        }
         other => Err(fail(Code::RemoteActionUnknown, format!("{} is not run remotely by this goethe yet", other.name()))),
     }
 }
@@ -394,7 +486,8 @@ mod tests {
 
     fn send(home: &Path, signed: &SignedCommand, now: u64) -> Vec<CommandEvent> {
         let mut out = Vec::new();
-        handle_with(home, signed, &FAKE, now, &mut |e| out.push(e));
+        let cmd_id = signed.cmd_id().unwrap_or_default();
+        handle_with(home, cmd_id, is_v2(&signed.body_b64), checked_signed(home, signed, now), &FAKE, now, &mut |e| out.push(e));
         out
     }
 
@@ -476,7 +569,7 @@ mod tests {
         let h = linked();
         let pk = pinned(h.path(), Kind::Trust);
         let signed = pk.sign(&[cmd("c1", "model.load", load("org/m"))]).remove(0);
-        let held = claim(h.path(), Kind::Change).unwrap();
+        let held = claim(h.path(), Kind::Change, "other").unwrap();
         assert_eq!(refusal(&send(h.path(), &signed, NOW)), Some(Refusal::Busy));
         assert!(done(&send(h.path(), &pk.sign(&[cmd("c2", "trust.remove", json!({ "key_id": "kx" }))]).remove(0), NOW)).2.is_some(), "another kind still runs");
         drop(held);
@@ -497,13 +590,19 @@ mod tests {
         assert_eq!(remote::load(h.path()).unwrap().log.last().unwrap().by, "k1");
         let mut by_member = cmd("c2", "model.load", load("org/m"));
         by_member.key_id = "k2".into();
+        let mut impostor = by_member.clone();
+        impostor.cmd_id = "c2x".into();
+        assert_eq!(refusal(&send(h.path(), &member.sign(&[impostor]).remove(0), NOW)), Some(Refusal::Sig), "k2 cannot sign as user1");
+        by_member.issued_by = "user2".into();
         assert!(done(&send(h.path(), &member.sign(&[by_member]).remove(0), NOW)).0, "the new key signs within its cap");
         let mut escalate = cmd("c3", "trust.add", json!({ "key_id": "k3", "public_key": member.public_key_b64(), "user_id": "user2", "cap": "trust" }));
         escalate.key_id = "k2".into();
+        escalate.issued_by = "user2".into();
         assert_eq!(refusal(&send(h.path(), &member.sign(&[escalate]).remove(0), NOW)), Some(Refusal::KeyCap));
         assert!(done(&send(h.path(), &owner.sign(&[cmd("c4", "trust.remove", json!({ "key_id": "k2" }))]).remove(0), NOW)).0);
         let mut after = cmd("c5", "model.load", load("org/m"));
         after.key_id = "k2".into();
+        after.issued_by = "user2".into();
         assert_eq!(refusal(&send(h.path(), &member.sign(&[after]).remove(0), NOW)), Some(Refusal::KeyUnknown));
     }
 
@@ -576,6 +675,194 @@ mod tests {
         std::fs::remove_file(h.path().join(SEEN_FILE)).unwrap();
         std::fs::create_dir(h.path().join(SEEN_FILE)).unwrap();
         assert_eq!(refusal(&send(h.path(), &pk.sign(&[cmd("c3", "model.load", load("org/m"))]).remove(0), NOW)), Some(Refusal::Busy), "an outcome that cannot be kept is not run");
+    }
+
+    fn v2_command(kind: Kind, action: &str, args: Value, reply: &str) -> goethe_proto::CommandV2 {
+        goethe_proto::CommandV2 {
+            schema: goethe_proto::COMMAND_V2_SCHEMA.into(),
+            cmd_id: "c1".into(),
+            batch_id: Some("b1".into()),
+            org_id: "org1".into(),
+            node_id: "n1".into(),
+            action: action.into(),
+            kind,
+            auth: goethe_proto::Auth::Passkey,
+            args: Some(args),
+            args_sealed: None,
+            reply_pub: reply.into(),
+            issued_by: "user1".into(),
+            key_id: Some("k1".into()),
+            session_id: None,
+            issued_ms: NOW,
+            expires_ms: NOW + 60_000,
+            rollout_id: None,
+        }
+    }
+
+    #[test]
+    fn a_v2_write_seals_its_result_and_leaves_the_clear_fields_empty() {
+        let h = linked();
+        let pk = pinned(h.path(), Kind::Change);
+        let reply = goethe_proto::SealKey::generate();
+        let signed = pk.sign_v2(&[v2_command(Kind::Change, "model.load", load("org/m"), &reply.public_b64())]).remove(0);
+        let events = send(h.path(), &signed, NOW);
+        let (ok, result, code) = done(&events);
+        assert_eq!((ok, result, code), (true, None, None), "the clear done carries no content");
+        match events.last().unwrap() {
+            CommandEvent::Done { sealed: Some(s), message: None, .. } => {
+                let mut o = goethe_proto::Opener::new(&reply, goethe_proto::Purpose::Result, "c1", "n1");
+                let pt = o.open(s).expect("opens with the reply key");
+                let v: Value = serde_json::from_slice(&pt).unwrap();
+                assert_eq!(v["result"]["instance_id"], json!("inst-org/m"));
+            }
+            other => panic!("expected a sealed done: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_v2_refusal_carries_the_code_only_no_free_text() {
+        let h = linked();
+        remote::set_allowed(h.path(), Kind::Change, false).unwrap();
+        let pk = pinned(h.path(), Kind::Trust);
+        let reply = goethe_proto::SealKey::generate();
+        let signed = pk.sign_v2(&[v2_command(Kind::Change, "model.load", load("org/m"), &reply.public_b64())]).remove(0);
+        let events = send(h.path(), &signed, NOW);
+        match events.as_slice() {
+            [CommandEvent::Refused { code, message, .. }] => assert_eq!((*code, message.as_str()), (Refusal::Policy, "")),
+            other => panic!("expected one refusal: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_session_signed_read_runs_status_and_a_session_signed_write_is_refused() {
+        use goethe_proto::testkit::SessionKey;
+        use goethe_proto::{Session, SESSION_SCHEMA};
+        let h = linked();
+        let pk = pinned(h.path(), Kind::Update);
+        let sk = SessionKey::new();
+        let session = Session {
+            schema: SESSION_SCHEMA.into(),
+            session_id: "s1".into(),
+            org_id: "org1".into(),
+            user_id: "user1".into(),
+            key_id: "k1".into(),
+            session_pub: sk.public_b64(),
+            cap: Kind::Read,
+            nodes: json!(["n1"]),
+            issued_ms: NOW,
+            expires_ms: NOW + 3_600_000,
+        };
+        let delegation = pk.delegate(&session);
+        let reply = goethe_proto::SealKey::generate();
+        let status = goethe_proto::CommandV2 { auth: goethe_proto::Auth::Session, batch_id: None, key_id: None, session_id: Some("s1".into()), ..v2_command(Kind::Read, "status.read", json!({}), &reply.public_b64()) };
+        let mut out = Vec::new();
+        let session_cmd = sk.sign(&status, &delegation);
+        let cmd_id = session_cmd.cmd_id().unwrap();
+        handle_with(h.path(), cmd_id.clone(), true, checked_session(h.path(), &session_cmd, NOW), &FAKE, NOW, &mut |e| out.push(e));
+        let (ok, result, _) = done(&out);
+        assert!(ok && result.is_none());
+        match out.last().unwrap() {
+            CommandEvent::Done { sealed: Some(s), .. } => {
+                let mut o = goethe_proto::Opener::new(&reply, goethe_proto::Purpose::Result, &cmd_id, "n1");
+                let pt = o.open(s).expect("opens with the reply key");
+                let v: Value = serde_json::from_slice(&pt).unwrap();
+                assert!(v["result"]["node"]["hostname"].is_string());
+            }
+            other => panic!("expected a sealed status: {other:?}"),
+        }
+        let write = goethe_proto::CommandV2 { auth: goethe_proto::Auth::Session, batch_id: None, key_id: None, session_id: Some("s1".into()), ..v2_command(Kind::Change, "model.load", load("org/m"), &reply.public_b64()) };
+        let mut rejected = Vec::new();
+        let write_cmd = sk.sign(&write, &delegation);
+        handle_with(h.path(), write_cmd.cmd_id().unwrap(), true, checked_session(h.path(), &write_cmd, NOW), &FAKE, NOW, &mut |e| rejected.push(e));
+        match rejected.as_slice() {
+            [CommandEvent::Refused { code, .. }] => assert_eq!(*code, Refusal::KeyCap),
+            other => panic!("a session never signs a write: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_v2_failure_logs_its_code_without_free_text_and_a_crash_replays_no_message() {
+        let h = linked();
+        let pk = pinned(h.path(), Kind::Change);
+        let reply = goethe_proto::SealKey::generate();
+        let signed = pk.sign_v2(&[v2_command(Kind::Change, "model.load", load("missing"), &reply.public_b64())]).remove(0);
+        let events = send(h.path(), &signed, NOW);
+        assert_eq!(done(&events), (false, None, Some("CMD_FAILED".into())));
+        let log = std::fs::read_to_string(h.path().join("errors.log")).unwrap();
+        assert!(log.contains("CMD_FAILED\t") && log.contains("model.load") && !log.contains("not installed"), "{log}");
+        let mut seen = load_seen(h.path()).unwrap();
+        seen[0].events.truncate(1);
+        save_seen(h.path(), &seen).unwrap();
+        match send(h.path(), &signed, NOW + 1).last() {
+            Some(CommandEvent::Done { code: Some(c), message: None, sealed: None, .. }) => assert_eq!(c, "CMD_FAILED"),
+            other => panic!("expected a code-only done: {other:?}"),
+        }
+        let v1 = pk.sign(&[cmd("c9", "model.load", load("missing"))]).remove(0);
+        assert!(matches!(send(h.path(), &v1, NOW).last(), Some(CommandEvent::Done { message: Some(m), .. }) if m.contains("not installed")), "v1 keeps its text");
+    }
+
+    #[test]
+    fn a_seal_key_that_cannot_be_read_refuses_with_its_code_and_stays() {
+        use std::os::unix::fs::PermissionsExt;
+        let h = linked();
+        let pk = pinned(h.path(), Kind::Change);
+        crate::client::seal_key::load_or_create(h.path()).unwrap();
+        let key = h.path().join("seal_key.json");
+        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let before = std::fs::read(&key).unwrap();
+        let reply = goethe_proto::SealKey::generate();
+        let signed = pk.sign_v2(&[v2_command(Kind::Change, "model.load", load("org/m"), &reply.public_b64())]).remove(0);
+        assert_eq!(refusal(&send(h.path(), &signed, NOW)), Some(Refusal::Seal));
+        assert_eq!(std::fs::read(&key).unwrap(), before);
+    }
+
+    #[test]
+    fn a_big_result_is_sent_but_kept_code_only_and_one_past_the_cap_is_dropped() {
+        use goethe_proto::testkit::SessionKey;
+        let h = linked();
+        let pk = pinned(h.path(), Kind::Update);
+        std::fs::create_dir_all(h.path().join("logs")).unwrap();
+        std::fs::write(h.path().join("logs/goethed.log"), "x".repeat(200 * 1024)).unwrap();
+        let sk = SessionKey::new();
+        let session = goethe_proto::Session {
+            schema: goethe_proto::SESSION_SCHEMA.into(),
+            session_id: "s1".into(),
+            org_id: "org1".into(),
+            user_id: "user1".into(),
+            key_id: "k1".into(),
+            session_pub: sk.public_b64(),
+            cap: Kind::Read,
+            nodes: json!("*"),
+            issued_ms: NOW,
+            expires_ms: NOW + 3_600_000,
+        };
+        let reply = goethe_proto::SealKey::generate();
+        let logs = goethe_proto::CommandV2 { auth: goethe_proto::Auth::Session, batch_id: None, key_id: None, session_id: Some("s1".into()), ..v2_command(Kind::Data, "logs.read", json!({ "target": "goethed", "lines": 10 }), &reply.public_b64()) };
+        let signed = sk.sign(&logs, &pk.delegate(&session));
+        let mut out = Vec::new();
+        handle_with(h.path(), "c1".into(), true, checked_session(h.path(), &signed, NOW), &FAKE, NOW, &mut |e| out.push(e));
+        assert!(matches!(out.last(), Some(CommandEvent::Done { ok: true, sealed: Some(_), .. })), "the live result is sent");
+        match outcome(h.path(), "c1").unwrap().last() {
+            Some(CommandEvent::Done { ok: true, code: Some(c), sealed: None, .. }) => assert_eq!(c, goethe_proto::RESULT_DROPPED),
+            other => panic!("expected a code-only stored done: {other:?}"),
+        }
+        assert!(std::fs::metadata(h.path().join(SEEN_FILE)).unwrap().len() < KEEP_RESULT_BYTES as u64);
+        let huge = CommandEvent::Done { cmd_id: "c2".into(), ok: true, result: Some(json!("y".repeat(goethe_proto::RESULT_MAX_BYTES))), code: None, message: None, sealed: None };
+        assert!(within(&huge, goethe_proto::RESULT_MAX_BYTES).is_none());
+        assert_eq!(code_only(&huge), CommandEvent::Done { cmd_id: "c2".into(), ok: true, result: None, code: Some("REMOTE_RESULT_DROPPED".into()), message: None, sealed: None });
+    }
+
+    #[test]
+    fn four_reads_run_at_once_and_writes_stay_one_per_kind() {
+        let h = tempfile::tempdir().unwrap();
+        let reads: Vec<Claim> = (0..4).map(|i| claim(h.path(), if i % 2 == 0 { Kind::Read } else { Kind::Data }, &format!("r{i}")).unwrap()).collect();
+        assert!(claim(h.path(), Kind::Read, "r4").is_none(), "a fifth read waits");
+        let write = claim(h.path(), Kind::Change, "w1").unwrap();
+        assert!(claim(h.path(), Kind::Change, "w2").is_none());
+        assert!(is_running(h.path(), "r2") && !is_running(h.path(), "r4"));
+        drop(reads);
+        drop(write);
+        assert!(claim(h.path(), Kind::Read, "r4").is_some());
     }
 
     #[test]

@@ -536,9 +536,9 @@ Ends this node's login and deletes the local credentials. The console keeps the 
 
 ### `goethe remote`
 
-Which console changes this node accepts, and whose passkeys may sign them. A console command names one action from a fixed catalog (no shell), is signed in the browser with a person's passkey, and is checked on the node: it must be for this node and its workspace, signed by a pinned passkey over `console.goethe.sh` with user verification, unexpired, not a reused command id, of a kind this node allows, and within the cap of the passkey that signed it. Every kind is off until you allow it here; a refusal is logged in `GOETHE_HOME/errors.log` under its `REMOTE_*` code. This release keeps the policy and the pinned passkeys; it does not receive console commands yet.
+Which console changes this node accepts, and whose passkeys may sign them. A console command names one action from a fixed catalog (no shell), is signed in the browser (a passkey for a write, a passkey-delegated session key for a read or a `data` read), and is checked on the node: it must be for this node and its workspace, signed by a pinned passkey (or a session it delegated) over `console.goethe.sh` with user verification, unexpired, not a reused command id, of a kind this node allows, and within the cap of the passkey that signed it. Every kind is off until you allow it here; a refusal is logged in `GOETHE_HOME/errors.log` under its `REMOTE_*` code. This node runs `status.read` and `logs.read`, `model.load`/`unload`, GPU allow/deny, API key create/rotate/revoke and trust add/remove remotely; every other catalog action is still refused as `REMOTE_ACTION_UNKNOWN` until it lands here.
 
-Kinds, from least to most powerful: `change` (load, unload, GPU allow and deny), `network`, `keys` (create, rotate and revoke API keys; a new secret is encrypted to the browser that asked), `update`, `destructive`, `trust` (pin and remove passkeys).
+Kinds, from least to most powerful: `read` (status, `data` reads like logs need the signing passkey capped at `data` or higher), `change` (load, unload, GPU allow and deny), `network`, `keys` (create, rotate and revoke API keys; a new secret is encrypted to the browser that asked), `data`, `update`, `destructive`, `trust` (pin and remove passkeys).
 
 | Command | Does |
 |---|---|
@@ -548,5 +548,6 @@ Kinds, from least to most powerful: `change` (load, unload, GPU allow and deny),
 | `goethe remote trust list` | The pinned passkeys: key id, user, cap and fingerprint |
 | `goethe remote trust add <pairing>` | Pin a passkey from the pairing string the console shows; the string is signed by that passkey over its key id, key, user and cap, and is refused when the signature does not verify |
 | `goethe remote trust remove <key-id>` | Stop trusting a passkey |
+| `goethe remote reseal` | Replace the key that seals console results to this node on demand (it also rotates on `goethe update`); the next heartbeat carries the new directory entry |
 
-The policy and the pinned passkeys live in `GOETHE_HOME/remote.json` (0600); a copy other users can read or change is refused, and then nothing is accepted. Each pin and removal is logged in the same file.
+The policy and the pinned passkeys live in `GOETHE_HOME/remote.json` (0600); a copy other users can read or change is refused, and then nothing is accepted. Each pin and removal is logged in the same file. The result-sealing key lives in `GOETHE_HOME/seal_key.json` (0600); its public half and a signed sequence number go out on every heartbeat so the console can trust it (SPEC 1.5). A copy that cannot be read is left alone and logged under `REMOTE_SEAL`, and commands are refused with that code until `goethe remote reseal` replaces it. Up to four reads run at once, and one write of each kind; a result over 4 MB is not sent, and the command ends with `REMOTE_RESULT_DROPPED`.

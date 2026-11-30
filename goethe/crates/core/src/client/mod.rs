@@ -7,6 +7,7 @@ pub mod heartbeat;
 pub mod link;
 pub mod login;
 pub mod remote;
+pub mod seal_key;
 mod serve;
 mod state;
 

@@ -2000,7 +2000,7 @@
       "commands": [
         {
           "path": "goethe remote allow",
-          "about": "Accept signed console commands of this kind: change, network, keys, update, destructive or trust.",
+          "about": "Accept signed console commands of this kind: read, change, network, keys, data, update, destructive or trust.",
           "does": {
             "risk": "network",
             "needs": [],
@@ -2020,14 +2020,16 @@
               "required": true,
               "multiple": false,
               "possible_values": [
+                "read",
                 "change",
                 "network",
                 "keys",
+                "data",
                 "update",
                 "destructive",
                 "trust"
               ],
-              "help": "The kind of change: change (load, unload, GPUs), network, keys, update, destructive or trust (pin passkeys)."
+              "help": "The kind of change: read, change (load, unload, GPUs), network, keys, data, update, destructive or trust (pin passkeys)."
             }
           ]
         },
@@ -2053,14 +2055,16 @@
               "required": true,
               "multiple": false,
               "possible_values": [
+                "read",
                 "change",
                 "network",
                 "keys",
+                "data",
                 "update",
                 "destructive",
                 "trust"
               ],
-              "help": "The kind of change: change, network, keys, update, destructive or trust."
+              "help": "The kind of change: read, change, network, keys, data, update, destructive or trust."
             }
           ]
         },
@@ -2148,6 +2152,17 @@
               ]
             }
           ]
+        },
+        {
+          "path": "goethe remote reseal",
+          "about": "Replace the key that seals console results to this node, on demand (it also rotates on goethe update).",
+          "does": {
+            "risk": "change",
+            "needs": [],
+            "gives": [],
+            "confirms": false,
+            "terminal": false
+          }
         }
       ]
     },

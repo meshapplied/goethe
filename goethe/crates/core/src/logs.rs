@@ -12,6 +12,8 @@ use std::time::Duration;
 
 const TAIL_CHUNK: u64 = 64 * 1024;
 const FOLLOW_READ_CAP: u64 = 1 << 20;
+const TAIL_MAX_BYTES: u64 = 16 << 20;
+const REMOTE_TAIL_MAX_BYTES: u64 = 1 << 20;
 
 pub fn append_spawn_index(
     home: &Path,
@@ -41,18 +43,49 @@ pub enum LogTarget<'a> {
     Model(&'a str),
 }
 
+fn target_paths(home: &Path, target: &LogTarget) -> Result<Vec<PathBuf>, String> {
+    Ok(match target {
+        LogTarget::Daemon => vec![home.join("logs/goethed.log")],
+        LogTarget::Gateway => {
+            let ngx = crate::nginx::nginx_prefix(home).join("logs");
+            vec![home.join("logs/gateway.log"), ngx.join("error.log"), ngx.join("access.log")]
+        }
+        LogTarget::Model(t) => vec![resolve_log_path(home, t)?],
+    })
+}
+
 pub fn run_logs(target: LogTarget, follow: bool, lines: usize) -> Result<(), String> {
     // Tail a model/instance log, the daemon log, or the gateway's goethe and nginx logs.
     let home = goethe_home();
-    let paths = match target {
-        LogTarget::Daemon => vec![home.join("logs/goethed.log")],
-        LogTarget::Gateway => {
-            let ngx = crate::nginx::nginx_prefix(&home).join("logs");
-            vec![home.join("logs/gateway.log"), ngx.join("error.log"), ngx.join("access.log")]
-        }
-        LogTarget::Model(t) => vec![resolve_log_path(&home, t)?],
-    };
+    let paths = target_paths(&home, &target)?;
     tail_files(&paths, lines, follow)
+}
+
+pub fn tail_text(home: &Path, target: &str, lines: usize) -> Result<String, String> {
+    // The same tail `goethe logs` prints, as one string for a remote `logs.read`; never follows, and reads at most 1 MiB in all, well under the 4 MB result cap.
+    let t = match target {
+        "goethed" | "daemon" => LogTarget::Daemon,
+        "gateway" => LogTarget::Gateway,
+        t => LogTarget::Model(t),
+    };
+    let paths = target_paths(home, &t)?;
+    let existing: Vec<&PathBuf> = paths.iter().filter(|p| p.is_file()).collect();
+    if existing.is_empty() {
+        let names: Vec<String> = paths.iter().map(|p| p.display().to_string()).collect();
+        return Err(format!("log not found: {}", names.join(", ")));
+    }
+    let many = existing.len() > 1;
+    let budget = REMOTE_TAIL_MAX_BYTES / existing.len() as u64;
+    let mut out = String::new();
+    for p in &existing {
+        if many {
+            out.push_str(&format!("==> {} <==
+", p.display()));
+        }
+        let (text, _, _) = last_lines(p, lines, budget).map_err(|e| format!("{}: {e}", p.display()))?;
+        out.push_str(&String::from_utf8_lossy(&text));
+    }
+    Ok(out)
 }
 
 fn resolve_log_path(home: &Path, target: &str) -> Result<PathBuf, String> {
@@ -116,8 +149,8 @@ fn newest_log_for_model(home: &Path, model_id: &str) -> Option<PathBuf> {
         .map(|(_, p)| p)
 }
 
-fn last_lines(path: &Path, n: usize) -> io::Result<(Vec<u8>, u64, u64)> {
-    // The last n lines read backwards in chunks (never the whole file), plus the end offset and inode.
+fn last_lines(path: &Path, n: usize, max_bytes: u64) -> io::Result<(Vec<u8>, u64, u64)> {
+    // The last n lines read backwards in chunks, at most the last max_bytes of them (a file without newlines is never read whole), plus the end offset and inode.
     let mut f = File::open(path)?;
     let meta = f.metadata()?;
     let len = meta.len();
@@ -125,7 +158,7 @@ fn last_lines(path: &Path, n: usize) -> io::Result<(Vec<u8>, u64, u64)> {
     let mut buf: Vec<u8> = Vec::new();
     loop {
         let body = buf.strip_suffix(b"\n").unwrap_or(&buf);
-        if start == 0 || body.iter().filter(|&&b| b == b'\n').count() >= n {
+        if start == 0 || buf.len() as u64 >= max_bytes || body.iter().filter(|&&b| b == b'\n').count() >= n {
             break;
         }
         let step = TAIL_CHUNK.min(start);
@@ -147,6 +180,12 @@ fn last_lines(path: &Path, n: usize) -> io::Result<(Vec<u8>, u64, u64)> {
             .filter(|(_, b)| **b == b'\n')
             .nth(n - 1)
             .map_or(0, |(i, _)| i + 1)
+    };
+    let by_bytes = buf.len().saturating_sub(max_bytes as usize);
+    let cut = if by_bytes <= cut || buf[by_bytes - 1] == b'\n' {
+        cut.max(by_bytes)
+    } else {
+        buf[by_bytes..body_len].iter().position(|&b| b == b'\n').map_or(by_bytes, |i| by_bytes + i + 1)
     };
     Ok((buf[cut..].to_vec(), len, meta.ino()))
 }
@@ -198,7 +237,7 @@ fn tail_files(paths: &[PathBuf], lines: usize, follow: bool) -> Result<(), Strin
         if many {
             let _ = writeln!(out, "==> {} <==", p.display());
         }
-        let (text, end, ino) = last_lines(p, lines).map_err(|e| format!("{}: {e}", p.display()))?;
+        let (text, end, ino) = last_lines(p, lines, TAIL_MAX_BYTES).map_err(|e| format!("{}: {e}", p.display()))?;
         out.write_all(&text).map_err(|e| e.to_string())?;
         followers.push(Follower {
             path: p.to_path_buf(),
@@ -242,13 +281,33 @@ mod tests {
         }
         data.extend_from_slice(b"bad \xff\xfe bytes\n");
         fs::write(&p, &data).unwrap();
-        let (text, end, _) = last_lines(&p, 2).unwrap();
+        let (text, end, _) = last_lines(&p, 2, TAIL_MAX_BYTES).unwrap();
         assert_eq!(text, b"line19999\nbad \xff\xfe bytes\n");
         assert_eq!(end, data.len() as u64);
-        assert_eq!(last_lines(&p, 0).unwrap().0, b"");
+        assert_eq!(last_lines(&p, 0, TAIL_MAX_BYTES).unwrap().0, b"");
         fs::write(&p, b"a\nb").unwrap();
-        assert_eq!(last_lines(&p, 5).unwrap().0, b"a\nb");
-        assert_eq!(last_lines(&p, 1).unwrap().0, b"b");
+        assert_eq!(last_lines(&p, 5, TAIL_MAX_BYTES).unwrap().0, b"a\nb");
+        assert_eq!(last_lines(&p, 1, TAIL_MAX_BYTES).unwrap().0, b"b");
+    }
+
+    #[test]
+    fn a_tail_reads_at_most_its_byte_budget_even_without_newlines() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("x.log");
+        let mut data = vec![b'a'; 5 << 20];
+        data.extend_from_slice(b"END");
+        fs::write(&p, &data).unwrap();
+        let (text, end, _) = last_lines(&p, 10, 1000).unwrap();
+        assert_eq!((text.len(), end), (1000, data.len() as u64));
+        assert!(text.ends_with(b"aaEND"));
+        fs::write(&p, b"one\ntwo\nthree\n").unwrap();
+        assert_eq!(last_lines(&p, 2, 7).unwrap().0, b"three\n", "lines are cut to the budget from the end");
+        fs::create_dir_all(dir.path().join("logs")).unwrap();
+        fs::write(dir.path().join("logs/goethed.log"), &data).unwrap();
+        let tail = tail_text(dir.path(), "goethed", 2000).unwrap();
+        assert_eq!(tail.len() as u64, REMOTE_TAIL_MAX_BYTES);
+        assert!(tail.ends_with("aaEND"));
+        assert!(tail_text(dir.path(), "inst-missing", 10).is_err());
     }
 
     #[test]
@@ -256,7 +315,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("f.log");
         fs::write(&p, b"one\n").unwrap();
-        let (_, end, ino) = last_lines(&p, 10).unwrap();
+        let (_, end, ino) = last_lines(&p, 10, TAIL_MAX_BYTES).unwrap();
         let mut f = Follower { path: p.clone(), pos: end, ino };
         OpenOptions::new().append(true).open(&p).unwrap().write_all(b"two\n").unwrap();
         assert_eq!(f.poll(), b"two\n");

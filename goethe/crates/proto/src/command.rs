@@ -9,6 +9,8 @@ use serde_json::Value;
 pub const COMMAND_SCHEMA: &str = "goethe.command.v1";
 pub const BATCH_SCHEMA: &str = "goethe.batch.v1";
 pub(crate) const CLOCK_SKEW_MS: u64 = 60_000;
+pub const RESULT_MAX_BYTES: usize = 4 * 1024 * 1024;
+pub const RESULT_DROPPED: &str = "REMOTE_RESULT_DROPPED";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -159,6 +161,8 @@ pub enum CommandEvent {
         pct: Option<u8>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         message: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sealed: Option<crate::Sealed>,
     },
     Done {
         cmd_id: String,
@@ -169,6 +173,8 @@ pub enum CommandEvent {
         code: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         message: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sealed: Option<crate::Sealed>,
     },
 }
 
@@ -266,7 +272,7 @@ pub fn verify_sealed(signed: &SignedCommand, x: &Expect, seal_key: Option<&crate
         return Err(Refusal::Sig);
     }
     let signer = x.trust.iter().find(|t| t.key_id == cmd.key_id).ok_or(Refusal::KeyUnknown)?;
-    if !webauthn::verify(&signed.assertion, &signer.public_key, &sha256(&manifest), x.rp_id, x.origin) {
+    if !webauthn::verify(&signed.assertion, &signer.public_key, &sha256(&manifest), x.rp_id, x.origin) || signer.user_id != cmd.issued_by {
         return Err(Refusal::Sig);
     }
     let window = cmd.expires_ms.saturating_sub(cmd.issued_ms);
@@ -359,6 +365,7 @@ mod tests {
         let world = cmd("n1", "api.share", json!({ "keys": ["k"], "allow": ["0.0.0.0/0"], "ttl_s": 600 }));
         let bad_arg = cmd("n1", "model.load", json!({ "model_id": "m", "extra": 1 }));
 
+        let other_person = [pk.trust("user2", Kind::Change)];
         let cases: Vec<(SignedCommand, &[TrustEntry], Policy, u64, Refusal)> = vec![
             (tampered, &trust, ALL, NOW, Refusal::Sig),
             (unknown_field, &trust, ALL, NOW, Refusal::Args),
@@ -371,6 +378,7 @@ mod tests {
             (pk.sign(&[cmd("n1", "model.remove", load())]).remove(0), &trust, ALL, NOW, Refusal::KeyCap),
             (pk.sign(&[bad_arg]).remove(0), &trust, ALL, NOW, Refusal::Args),
             (stranger.sign(&[cmd("n1", "model.load", load())]).remove(0), &trust, ALL, NOW, Refusal::Sig),
+            (good.clone(), &other_person, ALL, NOW, Refusal::Sig),
             (pk.sign_as(&[cmd("n1", "model.load", load())], RP_ID, "https://evil.example", true).remove(0), &trust, ALL, NOW, Refusal::Sig),
             (pk.sign_as(&[cmd("n1", "model.load", load())], "evil.example", CONSOLE_ORIGIN, true).remove(0), &trust, ALL, NOW, Refusal::Sig),
             (pk.sign_as(&[cmd("n1", "model.load", load())], RP_ID, CONSOLE_ORIGIN, false).remove(0), &trust, ALL, NOW, Refusal::Sig),
