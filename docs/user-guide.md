@@ -122,7 +122,7 @@ The API is at `https://<address>:<port>/v1`. It speaks three schemas at once, so
 | `GET /model/info`, `GET /model_group/info` | Models in LiteLLM's format |
 | `GET /health` | Up check, no key needed |
 
-Send the key in whichever header your client uses: `Authorization: Bearer <key>` (OpenAI), `x-api-key` (Anthropic), `x-litellm-api-key` (LiteLLM), `api-key` (Azure style). `X-Goethe-Key` works with every client and wins when a request also carries a vendor credential; the other headers count only when the value starts with `goethe_sk_`. Keys in the URL (`?key=`) are refused because URLs end up in access logs.
+Send the key in whichever header your client uses: `Authorization: Bearer <key>` (OpenAI), `x-api-key` (Anthropic), `x-litellm-api-key` (LiteLLM), `api-key` (Azure style). `X-Goethe-Key` works with every client and wins when a request also carries a vendor credential; the other headers count only when the value starts with `goethe_sk_` (a node key) or `goethe_ck_` (a workspace key from the console). Keys in the URL (`?key=`) are refused because URLs end up in access logs.
 
 The API uses HTTPS with a certificate Goethe creates for itself. Clients either skip verification (`curl -k`, `verify=False`) or trust `<goethe folder>/nginx/certs/server.crt`.
 

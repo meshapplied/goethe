@@ -84,7 +84,7 @@ pub fn is_ours(pid: i32, managed: &HashSet<i32>, live: &HashSet<String>) -> bool
     managed.contains(&pid) || proc_ident::instance_tag(pid).is_some_and(|t| live.contains(&t))
 }
 
-fn user_name(uid: u32) -> String {
+pub(crate) fn user_name(uid: u32) -> String {
     // Resolve a uid with getpwuid_r; fall back to the number.
     let mut pwd: libc::passwd = unsafe { std::mem::zeroed() };
     let mut buf = vec![0 as libc::c_char; 4096];

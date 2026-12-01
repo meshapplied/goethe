@@ -254,14 +254,14 @@ pub fn login(platform_url: Option<&str>, authkey: Option<&str>) -> Result<(), St
     let (hostname, fingerprint, install_key, node) = (link::hostname(), link::fingerprint(), link::install_key(&home)?, link::node_key(&home)?);
     let _ctrl_c = CtrlC::catch();
     if let Some(key) = key {
-        let approved = with_retries(|| client.enroll(&key, &hostname, &fingerprint, &install_key, &node)).map_err(|e| match e {
+        let approved = with_retries(|| client.enroll(&key, &fingerprint, &install_key, &node)).map_err(|e| match e {
             ApiError::Unauthorized => "the console did not accept the auth key (wrong, used or expired); nothing was changed".to_string(),
             e => format!("{e}; nothing was changed"),
         })?;
         replace_old_link(&home, old, Some(&approved.node_id))?;
         return finish(&home, approved, &client.base(), None);
     }
-    let started = with_retries(|| client.auth_start(&hostname, &fingerprint, &install_key, &node)).map_err(|e| format!("{e}; nothing was changed"))?;
+    let started = with_retries(|| client.auth_start(&fingerprint, &install_key, &node)).map_err(|e| format!("{e}; nothing was changed"))?;
     replace_old_link(&home, old, None)?;
     println!(
         "\nTo link this node ({hostname}), open:\n\n{}\n\nand enter the code {} (it is valid for {})\n",
@@ -567,7 +567,7 @@ mod tests {
             (200, r#"{"status":"approved","node_id":"n7","node_token":"mesh_node_dddddddddddddddd","workspace":{"id":"w7","name":"Prod"}}"#.into()),
         ]);
         let c = Client::new(&m.url, Duration::from_secs(5)).unwrap();
-        let s = c.auth_start("h", "f", &Secret::new("gik_install"), &InstallKey::from_pkcs8(&InstallKey::generate().unwrap()).unwrap()).unwrap();
+        let s = c.auth_start("f", &Secret::new("gik_install"), &InstallKey::from_pkcs8(&InstallKey::generate().unwrap()).unwrap()).unwrap();
         let mut blips = 0;
         let a = wait_for_approval(&s, &mut || c.auth_poll(&s.device_code), &mut |_| true, &mut |_| blips += 1).unwrap();
         assert_eq!((a.node_id.as_str(), a.workspace.name.as_str(), blips), ("n7", "Prod", 1));

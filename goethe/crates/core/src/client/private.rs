@@ -1,7 +1,7 @@
 // SPEC 6 on the node: GOETHE_HOME/workspace_key.json (the newest workspace key record accepted from a heartbeat reply) and sealing the snapshot's private fields to it.
 
 use crate::snapshot::StateSnapshot;
-use goethe_proto::{seal_private, ErrorPrivate, WorkspaceKey, DETAIL_MAX_CHARS};
+use goethe_proto::{seal_private, WorkspaceKey};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
@@ -47,17 +47,11 @@ pub fn receive(home: &Path, workspace_id: &str, raw: &Value) -> Received {
 }
 
 pub fn seal(home: &Path, node_id: &str, workspace_id: &str, s: &mut StateSnapshot) {
-    // With an accepted record of this workspace: the node envelope and one envelope per error row; without one, neither, and error rows carry no detail at all.
+    // With an accepted record of this workspace, the node envelope (names, addresses, gateway, GPU ids); without one, nothing of class P is sent.
     let Some(k) = load(home).filter(|k| k.workspace_id == workspace_id) else {
         return;
     };
-    let to = |kind: &str, reference: &str, pt: Vec<u8>| seal_private(kind, &k.workspace_id, &k.scope, k.version, reference, &k.public_key, &pt);
-    s.private = serde_json::to_vec(&s.node_private).ok().and_then(|pt| to("node", node_id, pt));
-    for e in &mut s.errors {
-        let detail: String = crate::errcode::scrub(&e.detail).chars().take(DETAIL_MAX_CHARS).collect();
-        let pt = serde_json::to_vec(&ErrorPrivate { detail }).unwrap_or_default();
-        e.private = to("error", &format!("{node_id}\n{}\n{}", e.t, e.code), pt);
-    }
+    s.private = serde_json::to_vec(&s.node_private).ok().and_then(|pt| seal_private("node", &k.workspace_id, &k.scope, k.version, node_id, &k.public_key, &pt));
 }
 
 #[cfg(test)]

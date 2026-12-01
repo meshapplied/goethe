@@ -256,7 +256,7 @@ fn open_if_needed(slot: &mut Option<DbState>, home: &Path) {
 }
 
 fn load_snapshot(con: &Connection, home: &Path) -> rusqlite::Result<Snapshot> {
-    // Read keys, RUNNING/DRAINING instances, aliases and installed models in one read transaction; served models' engines from their cards.
+    // Read node keys and the workspace keys usable here, RUNNING/DRAINING instances, aliases and installed models in one read transaction; served models' engines from their cards.
     let tx = con.unchecked_transaction()?;
     let mut snap = Snapshot::default();
     let mut stmt = tx.prepare(
@@ -278,6 +278,17 @@ fn load_snapshot(con: &Connection, home: &Path) -> rusqlite::Result<Snapshot> {
     for row in rows {
         let (hash, key) = row?;
         snap.keys.insert(hash, Arc::new(key));
+    }
+    for k in crate::client::wskeys::held(&tx)? {
+        let key = ResolvedKey {
+            token_hash: k.key_hash.clone(),
+            rpm_limit: k.rpm.map_or(0, |r| i64::try_from(r).unwrap_or(i64::MAX)),
+            expires_at: k.expires.and_then(|e| chrono::DateTime::from_timestamp(e, 0)).map(|d| d.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)),
+            model_scope: (!k.models.is_empty()).then(|| k.models.join(",")),
+            is_admin: false,
+            key_id: k.key_id,
+        };
+        snap.keys.entry(k.key_hash).or_insert_with(|| Arc::new(key));
     }
     let mut stmt = tx.prepare(
         "SELECT instance_id, model_id, internal_port, status, engine_key FROM loaded_instances
@@ -423,6 +434,29 @@ mod tests {
             rusqlite::params![id, model, port, status, key],
         )
         .unwrap();
+    }
+
+    #[test]
+    fn a_held_workspace_key_resolves_with_its_limits_and_only_where_it_applies() {
+        let dir = tempfile::tempdir().unwrap();
+        let pk = goethe_proto::testkit::Passkey::new("k1");
+        crate::client::remote::pin(dir.path(), pk.trust("u1", goethe_proto::Kind::Trust), "login").unwrap();
+        let rec = |id: &str, secret: &str, cluster: Option<&str>, expires: Option<i64>| crate::client::wskeys::tests::record(&pk, "w1", id, secret, cluster, &["org/m"], expires);
+        let list = serde_json::json!([
+            rec("ck-a", "goethe_ck_aaaaaaaaaaaaaaaa", None, Some(4_000_000_000)),
+            rec("ck-b", "goethe_ck_bbbbbbbbbbbbbbbb", Some("c2"), None),
+            rec("ck-old", "goethe_ck_oooooooooooooooo", None, Some(1)),
+        ]);
+        crate::client::wskeys::receive(dir.path(), "w1", &list).unwrap();
+        crate::client::wskeys::set_cluster(dir.path(), Some("c1")).unwrap();
+        let cache = GatewayCache::open(dir.path());
+        let k = cache.resolve_token("goethe_ck_aaaaaaaaaaaaaaaa").expect("held and usable here");
+        assert_eq!((k.key_id.as_str(), k.rpm_limit, k.model_scope.as_deref(), k.is_admin), ("ck-a", 60, Some("org/m"), false));
+        assert!(!crate::security::key_expired(&k.expires_at) && crate::security::key_expired(&Some("2001-01-01T00:00:00Z".into())));
+        assert!(cache.resolve_token("goethe_ck_bbbbbbbbbbbbbbbb").is_none(), "another cluster's key");
+        assert!(cache.resolve_token("goethe_ck_oooooooooooooooo").is_none(), "an expired key");
+        crate::client::wskeys::receive(dir.path(), "w1", &serde_json::json!([])).unwrap();
+        assert!(!cache.exact().keys.contains_key(&token_hash("goethe_ck_aaaaaaaaaaaaaaaa")), "a revoked key stops at once");
     }
 
     #[test]

@@ -46,6 +46,7 @@ pub mod theme;
 pub mod completion;
 pub mod nvidia_driver;
 pub mod onboard;
+pub mod scrub;
 pub mod security;
 pub mod settings;
 pub mod shutdown;

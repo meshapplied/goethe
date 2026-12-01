@@ -234,6 +234,7 @@ fn ensure_columns(con: &Connection) -> rusqlite::Result<()> {
     // Columns and tables added after schema version 1, without a version bump so an older goethe still opens the database; api_keys.token held raw secrets up to 0.3.5 and is kept but emptied.
     crate::usage_log::ensure_tables(con)?;
     crate::features::ensure_table(con)?;
+    crate::client::wskeys::ensure_tables(con)?;
     for (table, column, kind) in ADDED_COLUMNS {
         let has = || con.prepare(&format!("SELECT {column} FROM {table} LIMIT 0")).is_ok();
         if !has() {

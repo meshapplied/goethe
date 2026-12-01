@@ -1,4 +1,4 @@
-// The paid platform connection: dial the server the console named, prove the install key, and serve the node routes on the upgraded stream.
+// The platform connection on every plan (SPEC 6 section 17): dial the server the console named, prove the install key, and serve the node routes on the upgraded stream.
 
 use super::{link, serve, Gateway, Node};
 use http_body_util::{BodyExt, Empty};
@@ -174,7 +174,7 @@ fn jitter(d: Duration) -> Duration {
 }
 
 pub async fn run(home: PathBuf, gateway: Gateway, mut url: watch::Receiver<Option<String>>) {
-    // Hold the connection while the console names the platform (a paid workspace): reconnect with backoff, wait an hour after 402, five minutes after 401.
+    // Hold the connection whenever the console names the platform, whatever the plan: reconnect with backoff, wait an hour after a 402 from an older server, five minutes after 401.
     let mut backoff = RETRY_MIN;
     let mut said = String::new();
     loop {

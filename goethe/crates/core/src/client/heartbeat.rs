@@ -44,7 +44,7 @@ pub struct Worker {
 
 impl Worker {
     pub fn stream_url(&self) -> Option<&str> {
-        // The platform the console told this node to dial (a paid workspace), as of the last accepted heartbeat.
+        // The platform the console told this node to dial (every plan), as of the last accepted heartbeat.
         self.stream_url.as_deref()
     }
 
@@ -105,6 +105,18 @@ impl Worker {
                 crate::features::mark_sent(&self.home, &snap.features);
                 if let Some(raw) = reply.workspace_key {
                     self.workspace_key(&creds.workspace.id, &raw);
+                }
+                if let Some(c) = reply.cluster_id {
+                    if let Err(e) = crate::client::wskeys::set_cluster(&self.home, c.as_deref()) {
+                        self.note(&format!("console: cluster id not stored: {e}"));
+                    }
+                }
+                if let Some(list) = reply.api_keys {
+                    match crate::client::wskeys::receive(&self.home, &creds.workspace.id, &list) {
+                        Ok(a) if a.refused > 0 => self.note(&format!("console: {} workspace key record(s) not signed by a pinned passkey were ignored", a.refused)),
+                        Ok(_) => {}
+                        Err(e) => self.note(&format!("console: workspace keys not updated: {e}")),
+                    }
                 }
                 if self.failures > 0 || state.last_ok_at.is_none() {
                     self.note(&format!("console: heartbeat OK, linked to workspace {}", link::clean_text(&creds.workspace.name, 64)));
@@ -368,10 +380,35 @@ mod tests {
         }
         let log = std::fs::read_to_string(dir.path().join("errors.log")).unwrap();
         assert_eq!(log.matches("PRIVATE_KEY_UNTRUSTED").count(), 1, "once per refused version: {log}");
-        assert!(body(1)["errors"][0]["code"] == "PRIVATE_KEY_UNTRUSTED" && body(1)["errors"][0].get("detail").is_none());
+        let row = &body(1)["errors"][0];
+        assert_eq!((row["code"].as_str(), row["component"].as_str()), (Some("PRIVATE_KEY_UNTRUSTED"), Some("link")));
+        assert!(row["detail"].as_str().is_some_and(|d| d.starts_with("workspace key version 2 refused")), "{row}");
         let env: goethe_proto::Envelope = serde_json::from_value(body(3)["private"].clone()).unwrap();
         assert!(goethe_proto::open_private(&wdk, &env).is_some(), "sealed to the accepted key from the next heartbeat");
         assert_eq!(crate::client::private::load(dir.path()).unwrap().version, 1);
+    }
+
+    #[test]
+    fn a_reply_hands_the_node_its_cluster_and_signed_workspace_keys() {
+        let pk = goethe_proto::testkit::Passkey::new("k1");
+        let rec = crate::client::wskeys::tests::record(&pk, "w1", "ck-a", "goethe_ck_aaaaaaaaaaaaaaaa", Some("c1"), &[], None);
+        let m = mock::serve(vec![
+            (200, serde_json::json!({"ok": true, "cluster_id": "c1", "api_keys": [rec]}).to_string()),
+            (200, r#"{"ok":true}"#.into()),
+            (200, r#"{"ok":true,"cluster_id":null,"api_keys":[]}"#.into()),
+        ]);
+        let dir = home();
+        link(dir.path(), &m.url);
+        crate::client::remote::pin(dir.path(), pk.trust("u1", goethe_proto::Kind::Trust), "login").unwrap();
+        let mut w = worker(dir.path());
+        let held = |d: &std::path::Path| crate::client::wskeys::held(&crate::db::open(d).unwrap()).unwrap().len();
+        assert_eq!(w.step(Reason::Interval).0, Outcome::Sent);
+        assert_eq!(held(dir.path()), 1, "for this node's cluster");
+        assert_eq!(w.step(Reason::Interval).0, Outcome::Sent);
+        assert_eq!(held(dir.path()), 1, "a reply without the fields changes nothing");
+        assert_eq!(w.step(Reason::Interval).0, Outcome::Sent);
+        assert_eq!(held(dir.path()), 0, "an empty list revokes");
+        assert!(crate::db::setting(&crate::db::open(dir.path()).unwrap(), "cluster_id").is_none());
     }
 
     #[test]

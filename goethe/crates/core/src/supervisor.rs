@@ -821,6 +821,26 @@ pub(super) fn log_file_len(path: &Path) -> u64 {
     std::fs::metadata(path).map(|m| m.len()).unwrap_or(0)
 }
 
+fn report_exit(home: &Path, i: &Inst) {
+    // ENGINE_EXIT for an engine that ended while RUNNING: how it ended and the end of its log, scrubbed.
+    let how = i.identity.as_ref().and_then(|id| proc_ident::take_exit(id.pid)).unwrap_or_else(|| "exit status unknown".into());
+    let log = crate::logs::tail_text(home, &i.instance_id, 20).unwrap_or_default();
+    crate::errcode::record_at(home, crate::errcode::Code::EngineExit, &exit_detail(&i.model_id, &how, &log));
+}
+
+fn exit_detail(model: &str, how: &str, log: &str) -> String {
+    // The last 20 log lines after the model and how it ended, dropping the oldest lines until the scrubbed text fits.
+    let lines: Vec<&str> = log.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    let mut from = lines.len().saturating_sub(20);
+    loop {
+        let text = crate::scrub::scrub(&format!("{model} ended: {how}\n{}", lines[from..].join("\n")));
+        if text.chars().count() < crate::scrub::MAX_CHARS || from == lines.len() {
+            return text;
+        }
+        from += 1;
+    }
+}
+
 pub fn watchdog_tick() {
     // Probe RUNNING engines; restart dead ones within budget, else stop them (verified) and mark FAILED.
     let _guard = match WATCHDOG_TICK_LOCK.try_lock() {
@@ -861,6 +881,9 @@ pub fn watchdog_tick() {
             continue;
         };
         watchdog_log(&home, &i.instance_id, &i.slot_key, reason, cheap, deep);
+        if !alive {
+            report_exit(&home, &i);
+        }
         if shutdown_requested() {
             return;
         }
@@ -1108,6 +1131,16 @@ fn uuid_simple() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_engine_exit_reports_how_it_ended_and_the_end_of_its_log_scrubbed() {
+        let log: String = (1..=30).map(|n| format!("line {n} from 10.0.0.{n}\n")).collect();
+        let d = exit_detail("org/m", "signal 9", &log);
+        assert!(d.starts_with("org/m ended: signal 9 | line 11 from <ip>") && d.ends_with("line 30 from <ip>"), "{d}");
+        let long: String = (1..=20).map(|n| format!("{n} {}\n", "x".repeat(60))).collect();
+        let d = exit_detail("org/m", "exit status 1", &long);
+        assert!(d.chars().count() < crate::scrub::MAX_CHARS && d.ends_with(&"x".repeat(60)) && d.contains("| 20 "), "the newest lines are kept: {d}");
+    }
 
     #[test]
     fn a_missing_row_is_not_installed_and_any_other_read_error_keeps_its_cause() {

@@ -975,6 +975,8 @@ fn extras_given(args: &[String]) -> bool {
 }
 
 fn main() {
+    goethe_core::errcode::set_component("cli");
+    goethe_core::errcode::install_panic_hook();
     clap_complete::CompleteEnv::with_factory(|| spec::with_completers(Cli::command())).bin("goethe").complete();
     let args: Vec<String> = std::env::args().collect();
     if args.len() == 2 && (args[1] == "--version" || args[1] == "-V") {

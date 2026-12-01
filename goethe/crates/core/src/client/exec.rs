@@ -412,8 +412,12 @@ fn run(home: &Path, v: &Verified, engines: &Engines, now_ms: u64) -> Result<Opti
         }
         Action::TrustRemove(a) => remote::unpin(home, &a.key_id, &v.signer.key_id, now_ms).map_err(|e| fail(Code::RemoteArgs, e)).map(|_| None),
         Action::StatusRead(_) => {
-            let mut c = crate::snapshot::Collector::new(crate::snapshot::now_rfc3339());
-            Ok(Some(serde_json::to_value(c.build(home, "status", None)).map_err(|e| fail(Code::CmdFailed, e.to_string()))?))
+            let snap = crate::snapshot::Collector::new(crate::snapshot::now_rfc3339()).build(home, "status", None);
+            let mut out = serde_json::to_value(&snap).map_err(|e| fail(Code::CmdFailed, e.to_string()))?;
+            if v.reply_pub.is_some() {
+                out["node_private"] = serde_json::to_value(&snap.node_private).map_err(|e| fail(Code::CmdFailed, e.to_string()))?;
+            }
+            Ok(Some(out))
         }
         Action::LogsRead(a) => {
             let lines = crate::logs::tail_text(home, &a.target, a.lines as usize).map_err(|e| fail(Code::RemoteArgs, e))?;
@@ -639,6 +643,23 @@ mod tests {
     }
 
     #[test]
+    fn a_key_made_with_the_cli_shows_with_its_prefix_and_the_console_can_revoke_it_once() {
+        let h = linked();
+        let pk = pinned(h.path(), Kind::Keys);
+        let (key_id, secret) = crate::security::create_key(h.path(), "laptop", None, None, None, false).unwrap();
+        let snap = crate::snapshot::Collector::new(String::new()).build(h.path(), "interval", None);
+        let listed = snap.apis.iter().find(|a| a.id == key_id).expect("in the heartbeat inventory");
+        assert!(!listed.prefix.is_empty() && secret.starts_with(&listed.prefix));
+        let revoke = json!({ "key_id": key_id });
+        assert!(done(&send(h.path(), &pk.sign(&[cmd("c1", "api.key.revoke", revoke.clone())]).remove(0), NOW)).0);
+        assert_eq!(
+            done(&send(h.path(), &pk.sign(&[cmd("c2", "api.key.revoke", revoke)]).remove(0), NOW)).2.as_deref(),
+            Some("REMOTE_ARGS"),
+            "a key already gone at the machine refuses with the node's code"
+        );
+    }
+
+    #[test]
     fn unload_stops_only_the_named_instance() {
         let h = linked();
         let pk = pinned(h.path(), Kind::Change);
@@ -766,7 +787,7 @@ mod tests {
                 let mut o = goethe_proto::Opener::new(&reply, goethe_proto::Purpose::Result, &cmd_id, "n1");
                 let pt = o.open(s).expect("opens with the reply key");
                 let v: Value = serde_json::from_slice(&pt).unwrap();
-                assert!(v["result"]["node"]["hostname"].is_string());
+                assert!(v["result"]["node_private"]["hostname"].is_string(), "the sealed status result carries the class P part for the operator");
             }
             other => panic!("expected a sealed status: {other:?}"),
         }

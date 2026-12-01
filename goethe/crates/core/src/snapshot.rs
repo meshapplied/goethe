@@ -1,7 +1,7 @@
 // StateSnapshot (goethe.snapshot.v1) for the platform heartbeat, built from local state only and free of secrets.
 
 use crate::client::link::clean_text;
-use goethe_proto::{NodePrivate, PrivateGateway, PrivateGpu};
+use goethe_proto::{NodePrivate, PrivateApi, PrivateGateway, PrivateGpu};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -49,7 +49,6 @@ pub struct Directory {
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct Node {
-    pub hostname: String,
     pub goethe_version: String,
     pub os: String,
     pub kernel: String,
@@ -136,6 +135,7 @@ pub struct Installed {
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct Api {
     pub id: String,
+    #[serde(skip)]
     pub name: String,
     pub prefix: String,
     pub models: Option<Vec<String>>,
@@ -171,7 +171,7 @@ impl Collector {
     }
 
     pub fn build(&mut self, home: &Path, reason: &str, reported_public_ip: Option<&str>) -> StateSnapshot {
-        // Every part is best effort: one that cannot be read comes out empty instead of failing the heartbeat. Addresses, gateway URL and bind, and GPU ids go only into the sealed `private` envelope.
+        // Every part is best effort: one that cannot be read comes out empty instead of failing the heartbeat. The hostname, key names, addresses, gateway URL and bind, and GPU ids go only into the sealed `private` envelope.
         let root = crate::host::sysroot();
         let read = |rel: &str| std::fs::read_to_string(root.join(rel)).unwrap_or_default();
         let con = crate::db::open(home).ok();
@@ -195,12 +195,12 @@ impl Collector {
         };
         let gpus = con.as_ref().map(|c| gpus(c, home, profile.as_ref())).unwrap_or_default();
         let scopes: BTreeSet<String> = addresses.iter().map(|a| a.scope.clone()).collect();
+        let apis = con.as_ref().map(apis).unwrap_or_default();
         let mut snap = StateSnapshot {
             schema: 1,
             sent_at: now_rfc3339(),
             reason: reason.to_string(),
             node: Node {
-                hostname: crate::client::link::hostname(),
                 goethe_version: env!("CARGO_PKG_VERSION").to_string(),
                 os: clean_text(&os_name(&read), 128),
                 kernel: clean_text(&kernel_release(&read), 128),
@@ -216,14 +216,16 @@ impl Collector {
                 cuda: host.and_then(|h| h.cuda_driver.as_deref()).map(|v| clean_text(v, 32)).filter(|v| !v.is_empty()),
             },
             node_private: NodePrivate {
+                hostname: crate::client::link::hostname(),
                 addresses: addresses.clone(),
                 gateway: private_gateway,
                 gpus: gpus.iter().map(|g| PrivateGpu { index: g.index, uuid: g.uuid.clone(), pci_bus_id: g.pci_bus_id.clone() }).collect(),
+                apis: apis.iter().map(|a| PrivateApi { id: a.id.clone(), name: a.name.clone() }).collect(),
             },
             network: Network { scopes: scopes.into_iter().collect(), gateway },
             gpus,
             models,
-            apis: con.as_ref().map(apis).unwrap_or_default(),
+            apis,
             usage: con.as_ref().and_then(crate::usage_log::report),
             errors: con.as_ref().map(|c| crate::errcode::pending(home, &crate::errcode::sent_to(c))).unwrap_or_default(),
             remote: creds.as_ref().map(|_| crate::client::remote::status(home)),
@@ -692,14 +694,17 @@ mod tests {
     }
 
     fn free_text_free(v: &serde_json::Value) {
-        // SPEC 6 section 3: the plain part holds numbers, enums, versions, ids and names people chose; any other key with text, or text with spaces where an id or enum belongs, fails.
-        const NAMES: &[&str] = &["hostname", "os", "kernel", "name", "arch", "cpu_class", "model_id", "id", "models", "model"];
+        // SPEC 6 sections 3 and 15: the plain part holds numbers, enums, versions, ids, product names (OS, GPU, CPU, model) and scrubbed error text; the hostname, key names and any other text fail.
+        const NAMES: &[&str] = &["os", "kernel", "name", "arch", "cpu_class", "model_id", "id", "models", "model"];
         const TOKENS: &[&str] = &[
             "sent_at", "reason", "goethe_version", "kind", "cloud", "container", "virt", "form_factor", "started_at", "install_channel", "driver",
             "cuda", "scopes", "until", "sm", "backend", "memory", "runtime", "instance_id", "status", "runtime_version", "prefix", "expires",
             "engine", "variant", "api_key_id", "user_id", "modality", "network_path", "finish_reason", "context_length_bucket", "code", "v",
-            "key_id", "public_key", "added_by", "cap", "entry_b64", "sig_b64", "ws", "scope", "ref", "enc", "ct",
+            "key_id", "public_key", "added_by", "cap", "entry_b64", "sig_b64", "ws", "scope", "ref", "enc", "ct", "component",
         ];
+        let host = crate::client::link::hostname();
+        assert!(!serde_json::to_string(v).unwrap().contains(&format!("\"{host}\"")), "the hostname is class P");
+        assert!(v["apis"].as_array().is_none_or(|a| a.iter().all(|k| k.get("name").is_none())), "key names are class P");
         fn walk(v: &serde_json::Value, key: &str, path: &str) {
             match v {
                 serde_json::Value::Object(m) => m.iter().for_each(|(k, x)| {
@@ -709,7 +714,10 @@ mod tests {
                     walk(x, k, &format!("{path}.{k}"))
                 }),
                 serde_json::Value::Array(a) => a.iter().for_each(|x| walk(x, key, path)),
-                serde_json::Value::String(text) if NAMES.contains(&key) => assert!(!text.contains('\n'), "{path}: {text}"),
+                serde_json::Value::String(text) if key == "detail" && path == ".errors.detail" => assert_eq!(&crate::scrub::scrub(text), text, "{path} is scrubbed"),
+                serde_json::Value::String(text) if NAMES.contains(&key) && key != "name" || (key == "name" && path == ".gpus.name") => {
+                    assert!(!text.contains('\n'), "{path}: {text}")
+                }
                 serde_json::Value::String(text) => {
                     assert!(TOKENS.contains(&key), "{path} carries text and is not a known class A field: {text}");
                     let parts: Vec<&str> = if key == "ref" { text.split('\n').collect() } else { vec![text] };
@@ -752,12 +760,10 @@ mod tests {
         let node: goethe_proto::NodePrivate = serde_json::from_slice(&goethe_proto::open_private(&wdk, &env).unwrap()).unwrap();
         assert_eq!(node, s.node_private);
         assert!(node.gateway.url.starts_with("https://"));
-        let row: goethe_proto::Envelope = serde_json::from_value(v["errors"][0]["private"].clone()).unwrap();
-        assert_eq!(row.reference, "n1\n1700000000\nMODEL_LOAD");
-        let detail: goethe_proto::ErrorPrivate = serde_json::from_slice(&goethe_proto::open_private(&wdk, &row).unwrap()).unwrap();
-        assert_eq!(detail.detail, "engine exited on <ip> in <path>", "scrubbed again before sealing");
+        assert_eq!((node.hostname, node.apis.len(), node.apis[0].name.as_str()), (crate::client::link::hostname(), 1, "app"), "names travel sealed");
+        assert_eq!(v["errors"][0]["detail"], "engine exited on <ip> in <path>", "errors are class A, scrubbed again when sent");
         let text = serde_json::to_string(&v).unwrap();
-        for gone in ["\"detail\"", "\"uuid\"", "\"pci_bus_id\"", "\"public_ip\"", "\"addresses\"", "\"bind\"", "\"url\"", "engine exited"] {
+        for gone in ["\"hostname\"", "\"uuid\"", "\"pci_bus_id\"", "\"public_ip\"", "\"addresses\"", "\"bind\"", "\"url\"", "10.1.2.3"] {
             assert!(!text.contains(gone), "{gone} in clear: {text}");
         }
         crate::client::link::remove_credentials(&home).unwrap();
@@ -770,7 +776,7 @@ mod tests {
         })
         .unwrap();
         let other = Collector::new(String::new()).build(&home, "interval", None);
-        assert!(other.private.is_none() && other.errors[0].private.is_none(), "never sealed to another workspace's key");
+        assert!(other.private.is_none(), "never sealed to another workspace's key");
     }
 
     #[test]
@@ -831,7 +837,7 @@ mod tests {
         let v: serde_json::Value = serde_json::from_str(&full).unwrap();
         assert_eq!(
             v["apis"],
-            serde_json::json!([{"id": "k1", "name": "app", "prefix": "gk_pre", "models": ["org/m", "org/n"], "expires": "2027-01-31", "admin": false}]),
+            serde_json::json!([{"id": "k1", "prefix": "gk_pre", "models": ["org/m", "org/n"], "expires": "2027-01-31", "admin": false}]),
             "apis list inventory only; no secret field"
         );
         assert!(v["apis"][0].get("secret").is_none(), "apis[].secret must not be serialized");
@@ -858,7 +864,8 @@ mod tests {
         assert!(!text.contains(&home_str));
         assert_eq!(v["schema"], 1);
         assert_eq!(v["reason"], "start");
-        for key in ["hostname", "goethe_version", "os", "kernel", "uptime_s", "environment", "daemon"] {
+        assert!(v["node"].get("hostname").is_none(), "the hostname is class P (D76)");
+        for key in ["goethe_version", "os", "kernel", "uptime_s", "environment", "daemon"] {
             assert!(v["node"].get(key).is_some(), "node.{key}");
         }
         for key in ["kind", "cloud", "container", "virt", "form_factor"] {
@@ -879,7 +886,7 @@ mod tests {
             serde_json::json!([{"instance_id": "inst-1", "model_id": "org/m", "custom": true, "runtime_version": null, "load_ms": 2500, "gpus": [3], "tp_size": 1, "ctx": 100000, "max_conc": 4, "status": "RUNNING", "port": 30001, "in_flight": 0}]),
             "tombstones stay local"
         );
-        assert!(v["errors"][0].get("detail").is_none() && v["errors"][0].get("private").is_none(), "no detail in clear, and nothing sealed without a workspace key");
+        assert_eq!(v["errors"][0]["component"], "cli");
         assert!(v.get("private").is_none());
         assert_eq!(v["features"], serde_json::json!({"cli.load": 1}));
         free_text_free(&v);

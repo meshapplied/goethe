@@ -1,4 +1,4 @@
-// Error codes and ask's outcomes: stable labels (cdn/install.sh writes the INSTALL_ ones itself; a test keeps both equal), the log at <home>/errors.log, and the rows a linked node sends.
+// Error codes and ask's outcomes: stable labels (cdn/install.sh writes the INSTALL_ ones itself; a test keeps both equal), the log at <home>/errors.log (scrubbed, SPEC 6 section 15), and the rows a linked node sends.
 
 use serde::Serialize;
 use std::fs;
@@ -6,15 +6,20 @@ use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::OnceLock;
 
 const FILE: &str = "errors.log";
 const MAX_BYTES: usize = 64 * 1024;
-const MAX_DETAIL: usize = goethe_proto::DETAIL_MAX_CHARS;
-const REPEAT_S: i64 = 86_400;
+const REPEAT_S: i64 = 3_600;
+const DOCTOR_REPEAT_S: i64 = 86_400;
+const PANIC_FRAMES: usize = 12;
 const SEND_MAX: usize = 20;
 const SENT_KEY: &str = "errors_sent_t";
+const RUNNING_MARK: &str = "goethed.running";
 
 static RECORDED: AtomicBool = AtomicBool::new(false);
+static PROCESS: OnceLock<&'static str> = OnceLock::new();
+pub const COMPONENTS: [&str; 9] = ["cli", "daemon", "gateway", "engine", "doctor", "install", "update", "remote", "link"];
 
 macro_rules! codes {
     ($($v:ident = $l:literal),* $(,)?) => {
@@ -87,6 +92,9 @@ codes! {
     AskChanged = "ASK_CHANGED",
     AskDropped = "ASK_DROPPED",
     PrivateKeyUntrusted = "PRIVATE_KEY_UNTRUSTED",
+    CrashPanic = "CRASH_PANIC",
+    CrashRestart = "CRASH_RESTART",
+    EngineExit = "ENGINE_EXIT",
 }
 
 impl Code {
@@ -102,10 +110,24 @@ pub struct Event {
     pub t: i64,
     pub code: String,
     pub v: String,
-    #[serde(skip)]
+    pub component: String,
     pub detail: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub private: Option<goethe_proto::Envelope>,
+}
+
+pub fn set_component(c: &'static str) {
+    // The component of this process's rows (cli for goethe, daemon for goethed) where the code names none.
+    let _ = PROCESS.set(c);
+}
+
+pub fn component_of(code: &str) -> &'static str {
+    match code {
+        c if c.starts_with("INSTALL_") => "install",
+        c if c.starts_with("DOCTOR_") => "doctor",
+        c if c.starts_with("REMOTE_") => "remote",
+        "ENGINE_EXIT" => "engine",
+        "PRIVATE_KEY_UNTRUSTED" => "link",
+        _ => PROCESS.get().copied().unwrap_or("cli"),
+    }
 }
 
 pub fn record(code: Code, detail: &str) {
@@ -125,8 +147,48 @@ pub fn record_at(home: &Path, code: Code, detail: &str) {
     // The same row in a named home, for goethed acting on a command.
     RECORDED.store(true, Ordering::Relaxed);
     let t = chrono::Utc::now().timestamp();
-    let _ = append(home, t, code.label(), env!("CARGO_PKG_VERSION"), &scrub(detail));
+    let _ = append(home, t, code.label(), env!("CARGO_PKG_VERSION"), &crate::scrub::scrub(detail));
 }
+
+pub fn install_panic_hook() {
+    // A panic in this binary writes CRASH_PANIC: the message and goethe's own frames, scrubbed (a closed stdout pipe is not a crash); the default hook still prints it.
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let message = info.payload().downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| info.payload().downcast_ref::<String>().cloned()).unwrap_or_default();
+        if !message.starts_with("failed printing to std") {
+            let trace = std::backtrace::Backtrace::force_capture().to_string();
+            record(Code::CrashPanic, &panic_detail(&message, &trace));
+        }
+        previous(info);
+    }));
+}
+
+pub fn daemon_started(home: &Path) {
+    // goethed at start: a mark left by the last run means it did not stop cleanly (CRASH_RESTART); then this run's mark.
+    let mark = home.join(RUNNING_MARK);
+    if mark.exists() {
+        record_at(home, Code::CrashRestart, "goethed started again after an unclean stop");
+    }
+    let _ = crate::paths::write_private(&mark, std::process::id().to_string().as_bytes());
+}
+
+pub fn daemon_stopped(home: &Path) {
+    let _ = fs::remove_file(home.join(RUNNING_MARK));
+}
+
+fn panic_detail(message: &str, backtrace: &str) -> String {
+    // The message, then the goethe frames of the backtrace as crate::module::function, without hashes, addresses or file paths.
+    let frames: Vec<String> = backtrace
+        .lines()
+        .filter_map(|l| l.trim().split_once(": ").map(|(_, f)| f.trim()))
+        .filter(|f| ["goethe::", "goethe_core::", "goethed::", "goethe_proto::"].iter().any(|p| f.starts_with(p)))
+        .map(|f| f.rsplit_once("::h").filter(|(_, h)| h.len() == 16 && h.chars().all(|c| c.is_ascii_hexdigit())).map_or(f, |(name, _)| name).to_string())
+        .filter(|f| !f.contains("errcode::install_panic_hook"))
+        .take(PANIC_FRAMES)
+        .collect();
+    if frames.is_empty() { message.to_string() } else { format!("{message} | at {}", frames.join(" < ")) }
+}
+
 
 pub fn coded(code: Code, msg: String) -> String {
     // Logs the failure under its code and hands the message back, so a site reads `Err(coded(Code::X, format!(..)))`.
@@ -139,14 +201,15 @@ pub fn recorded() -> bool {
 }
 
 fn append(home: &Path, t: i64, code: &str, v: &str, detail: &str) -> std::io::Result<()> {
-    // The same failure (code and detail) once a day, and one row per code and second, the key the console and the send cursor use; over the size cap the newest half stays.
+    // The same failure (code and detail) once an hour (a doctor finding once a day), and one row per code and second, the key the console and the send cursor use; over the size cap the newest half stays.
     let path = home.join(FILE);
     let old = fs::read_to_string(&path).unwrap_or_default();
-    if rows(&old).any(|e| e.code == code && (e.t == t || (e.detail == detail && t - e.t < REPEAT_S))) {
+    let repeat = if code.starts_with("DOCTOR_") { DOCTOR_REPEAT_S } else { REPEAT_S };
+    if rows(&old).any(|e| e.code == code && (e.t == t || (e.detail == detail && t - e.t < repeat))) {
         return Ok(());
     }
     fs::create_dir_all(home)?;
-    let mut line = format!("{t}\t{code}\t{v}\t{detail}\n");
+    let mut line = format!("{t}\t{code}\t{v}\t{}\t{detail}\n", component_of(code));
     if old.len() + line.len() > MAX_BYTES {
         let keep = old.len() / 2;
         let from = old.as_bytes()[keep..].iter().position(|&b| b == b'\n').map_or(old.len(), |i| keep + i + 1);
@@ -158,33 +221,16 @@ fn append(home: &Path, t: i64, code: &str, v: &str, detail: &str) -> std::io::Re
 }
 
 fn rows(text: &str) -> impl Iterator<Item = Event> + '_ {
-    // Lines that do not parse (a half-written one) are skipped.
+    // t, code, v, component, detail; a line with four fields (install.sh, or a goethe before components) takes its code's component. Lines that do not parse (a half-written one) are skipped.
     text.lines().filter_map(|l| {
-        let mut f = l.splitn(4, '\t');
-        Some(Event { t: f.next()?.parse().ok()?, code: f.next()?.to_string(), v: f.next()?.to_string(), detail: f.next()?.to_string(), private: None })
+        let f: Vec<&str> = l.splitn(5, '\t').collect();
+        let (component, detail) = match f.len() {
+            5 if COMPONENTS.contains(&f[3]) => (f[3].to_string(), f[4].to_string()),
+            4 => (component_of(f[1]).to_string(), f[3].to_string()),
+            _ => return None,
+        };
+        Some(Event { t: f[0].parse().ok()?, code: f[1].to_string(), v: f[2].to_string(), component, detail })
     })
-}
-
-pub(crate) fn scrub(detail: &str) -> String {
-    // First line only; no token-looking word, address, URL, email or path (a model id such as org/name stays); at most MAX_DETAIL characters.
-    let words: Vec<&str> = detail.lines().next().unwrap_or("").split_whitespace().map(redact).collect();
-    words.join(" ").chars().filter(|c| !c.is_control()).take(MAX_DETAIL).collect()
-}
-
-fn redact(word: &str) -> &str {
-    let bare = word.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != ':' && c != '.');
-    let tail = word.rsplit('=').next().unwrap_or(word).trim_start_matches(['(', '[', '"', '\'']);
-    if ["goethe_sk_", "mesh_", "msh_", "hf_", "sk-", "ghp_"].iter().any(|p| bare.starts_with(p)) {
-        "<secret>"
-    } else if bare.parse::<std::net::IpAddr>().is_ok() || bare.trim_end_matches(':').parse::<std::net::IpAddr>().is_ok() {
-        "<ip>"
-    } else if word.contains("://") || word.contains('@') {
-        "<redacted>"
-    } else if tail.starts_with(['/', '~', '.']) || tail.matches('/').count() > 1 {
-        "<path>"
-    } else {
-        word
-    }
 }
 
 pub fn pending(home: &Path, after: &(i64, String)) -> Vec<Event> {
@@ -193,6 +239,9 @@ pub fn pending(home: &Path, after: &(i64, String)) -> Vec<Event> {
     let mut rows: Vec<Event> = rows(&text).filter(|e| (e.t, &e.code) > (after.0, &after.1)).collect();
     rows.sort_by(|a, b| (a.t, &a.code).cmp(&(b.t, &b.code)));
     rows.truncate(SEND_MAX);
+    for r in &mut rows {
+        r.detail = crate::scrub::scrub(&r.detail);
+    }
     rows
 }
 
@@ -239,7 +288,7 @@ mod tests {
     }
 
     #[test]
-    fn the_same_failure_is_logged_once_a_day_and_different_ones_each() {
+    fn the_same_failure_is_logged_once_an_hour_and_different_ones_each() {
         let h = tempfile::tempdir().unwrap();
         append(h.path(), 1000, "CMD_FAILED", "1.0", "login").unwrap();
         append(h.path(), 1500, "CMD_FAILED", "1.0", "install").unwrap();
@@ -296,9 +345,58 @@ mod tests {
     }
 
     #[test]
-    fn detail_loses_paths_tokens_addresses_urls_emails_and_newlines() {
-        let out = scrub("failed in /srv/g/models and (~/x) dir=/mnt/a/b with mesh_node_abc on 10.1.2.3: https://h.example/p?q=1 a@b.co org/name ok\nsecond line");
-        assert_eq!(out, "failed in <path> and <path> <path> with <secret> on <ip> <redacted> <redacted> org/name ok");
-        assert_eq!(scrub("key goethe_sk_0123abcd and msh_ak_xyz"), "key <secret> and <secret>");
+    fn rows_carry_their_component_and_a_scrubbed_detail() {
+        let h = tempfile::tempdir().unwrap();
+        record_at(h.path(), Code::ModelLoad, "engine died on 10.1.2.3 reading /srv/models/x with hf_abc");
+        record_at(h.path(), Code::DoctorDisk, "disk full");
+        std::fs::OpenOptions::new().append(true).open(h.path().join(FILE)).unwrap().write_all(b"5\tINSTALL_DOWNLOAD\t0.4.1\tcould not download https://pkg.example/x\n").unwrap();
+        let text = fs::read_to_string(h.path().join(FILE)).unwrap();
+        assert!(!text.contains("10.1.2.3") && !text.contains("/srv/models") && !text.contains("hf_abc"), "scrubbed before it is written: {text}");
+        let got: Vec<(String, String, String)> = pending(h.path(), &(0, String::new())).into_iter().map(|e| (e.code, e.component, e.detail)).collect();
+        assert_eq!(
+            got,
+            [
+                ("INSTALL_DOWNLOAD".into(), "install".into(), "could not download https://<host>".into()),
+                ("DOCTOR_DISK".into(), "doctor".into(), "disk full".into()),
+                ("MODEL_LOAD".into(), "cli".into(), "engine died on <ip> reading <path> with <secret>".into()),
+            ],
+            "a row install.sh wrote is scrubbed when it is sent"
+        );
+        let row = serde_json::to_value(&pending(h.path(), &(0, String::new()))[0]).unwrap();
+        let keys: Vec<&String> = row.as_object().unwrap().keys().collect();
+        assert_eq!(keys, ["code", "component", "detail", "t", "v"]);
+        assert!(COMPONENTS.contains(&component_of("ENGINE_EXIT")) && component_of("PRIVATE_KEY_UNTRUSTED") == "link");
+    }
+
+    #[test]
+    fn a_doctor_finding_repeats_once_a_day_and_others_once_an_hour() {
+        let h = tempfile::tempdir().unwrap();
+        append(h.path(), 0, "DOCTOR_DISK", "1.0", "full").unwrap();
+        append(h.path(), REPEAT_S, "DOCTOR_DISK", "1.0", "full").unwrap();
+        append(h.path(), 0, "MODEL_LOAD", "1.0", "x").unwrap();
+        append(h.path(), REPEAT_S - 1, "MODEL_LOAD", "1.0", "x").unwrap();
+        append(h.path(), REPEAT_S, "MODEL_LOAD", "1.0", "x").unwrap();
+        let text = fs::read_to_string(h.path().join(FILE)).unwrap();
+        let got: Vec<(i64, String)> = rows(&text).map(|e| (e.t, e.code)).collect();
+        assert_eq!(got, [(0, "DOCTOR_DISK".into()), (0, "MODEL_LOAD".into()), (REPEAT_S, "MODEL_LOAD".into())]);
+    }
+
+    #[test]
+    fn a_daemon_that_did_not_stop_cleanly_is_reported_once_it_starts_again() {
+        let h = tempfile::tempdir().unwrap();
+        daemon_started(h.path());
+        daemon_stopped(h.path());
+        daemon_started(h.path());
+        assert!(!fs::read_to_string(h.path().join(FILE)).unwrap_or_default().contains("CRASH_RESTART"), "a clean stop");
+        daemon_started(h.path());
+        let rows: Vec<Event> = pending(h.path(), &(0, String::new()));
+        assert_eq!(rows.iter().map(|e| e.code.as_str()).collect::<Vec<_>>(), ["CRASH_RESTART"]);
+    }
+
+    #[test]
+    fn a_panic_report_keeps_the_message_and_goethe_frames_only() {
+        let bt = "   0: std::backtrace::Backtrace::force_capture\n             at /rustc/abc/library/std/src/backtrace.rs:312:13\n   1: goethe_core::errcode::install_panic_hook::{{closure}}\n   2: goethe_core::snapshot::Collector::build::h0123456789abcdef\n             at /home/u/goethe/crates/core/src/snapshot.rs:10:5\n   3: goethed::main\n   4: core::ops::function::FnOnce::call_once\n";
+        assert_eq!(panic_detail("index out of bounds", bt), "index out of bounds | at goethe_core::snapshot::Collector::build < goethed::main");
+        assert_eq!(panic_detail("boom", ""), "boom");
     }
 }

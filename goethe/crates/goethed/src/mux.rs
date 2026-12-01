@@ -313,7 +313,7 @@ fn authenticate(
 const GOETHE_PREFIX: &str = "goethe_sk_";
 
 fn client_token(headers: &HeaderMap) -> Option<&str> {
-    // X-Goethe-Key wins; otherwise the first of Authorization, x-litellm-api-key, x-api-key, api-key that holds a goethe_sk_ key, so a vendor credential beside it is skipped.
+    // X-Goethe-Key wins; otherwise the first of Authorization, x-litellm-api-key, x-api-key, api-key that holds a goethe_sk_ (node) or goethe_ck_ (workspace) key, so a vendor credential beside it is skipped.
     let get = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
     if let Some(v) = get("x-goethe-key").map(str::trim).filter(|t| !t.is_empty()) {
         return Some(v);
@@ -326,7 +326,7 @@ fn client_token(headers: &HeaderMap) -> Option<&str> {
     ]
     .into_iter()
     .flatten()
-    .find(|t| t.starts_with(GOETHE_PREFIX) && !t.contains(|c: char| c.is_ascii_whitespace()))
+    .find(|t| (t.starts_with(GOETHE_PREFIX) || t.starts_with(goethe_proto::WSKEY_PREFIX)) && !t.contains(|c: char| c.is_ascii_whitespace()))
 }
 
 fn parse_bearer(raw: &str) -> Option<&str> {
@@ -1822,6 +1822,12 @@ mod tests {
             assert_eq!(client_token(&headers(&[(k, v)])), None, "{k}");
         }
         assert_eq!(client_token(&headers(&[("x-litellm-api-key", "Bearer goethe_sk_e")])), Some("goethe_sk_e"));
+    }
+
+    #[test]
+    fn a_workspace_key_is_taken_from_any_key_header() {
+        assert_eq!(client_token(&headers(&[("authorization", "Bearer goethe_ck_w")])), Some("goethe_ck_w"));
+        assert_eq!(client_token(&headers(&[("x-api-key", "sk-vendor"), ("api-key", "goethe_ck_v")])), Some("goethe_ck_v"));
     }
 
     #[test]
