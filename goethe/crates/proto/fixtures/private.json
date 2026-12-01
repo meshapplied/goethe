@@ -1,0 +1,85 @@
+{
+  "about": "SPEC 6 test vectors: HPKE base mode, DHKEM(X25519, HKDF-SHA256), HKDF-SHA256, AES-256-GCM, empty aad; keys from DeriveKeyPair (RFC 9180 7.1.3); bytes are base64url without padding; ciphertexts were sealed once and must open to the stated plaintext",
+  "envelopes": [
+    {
+      "envelope": {
+        "ct": "Pz6DOHkCwBnG03qVDT6bYLz6-3d_aA9FDHaIhiMnmApNgV8tf2T97NhB6KI50lZPCXT5j912xUEg7Crp9bS3giTp4BCwDQC3ngSVE2LTc6LkWW5FwfBm0heuSgBEkNvtnK9m0yKlZxU4nCa73fcg_-yNcgHXGWj95BmUyeZBIyGE7m0L1HAzji-UV4JPwY9qPvtfjq8-jpE9GeYaV3pHGyeUKet02bItXHCBkm8RShCdWI92ZUipK0Qloji4umZeo029OCSB7_7ckgJECni7pJRkbgPX0cjaVe1rmQCnskJ9R0yUH59LxzbUDIjI22Xt1uN-6Xe-USKihvKZk76fuwzrx9AwaiYOmLqP33dcAwf6PfyLDYSSeOzrDfdCCz5cj2p1-23dKE77i6qx-6zvX_a1a6RcMdLfGpfswFLi-IIYceqVEbLTKwtbdPKqt5DKqW1ZVaJMwSXp2phNS1E4WxKH1XmdWCqvvyki_oUsZSXTbB0Mf021W33E",
+        "enc": "HywOEP3nTXBLX8oMbnGgmw0eSOmEMUSnoZg-gu1vVl8",
+        "kind": "node",
+        "ref": "node_fixture",
+        "scope": "workspace",
+        "v": 1,
+        "ver": 1,
+        "ws": "org_2fixtureworkspace"
+      },
+      "info": "goethe-private-v1\nnode\norg_2fixtureworkspace\nworkspace\n1\nnode_fixture",
+      "plaintext": "{\"addresses\":[{\"ip\":\"192.168.1.20\",\"interface\":\"eth0\",\"scope\":\"private\",\"tunnel\":false},{\"ip\":\"100.64.7.9\",\"interface\":\"tailscale0\",\"scope\":\"vpn\",\"tunnel\":true}],\"gateway\":{\"url\":\"https://192.168.1.20:8443/v1\",\"bind\":\"0.0.0.0\",\"interface\":null,\"public_url\":null},\"gpus\":[{\"index\":0,\"uuid\":\"GPU-5f1c2b9e-0000-4000-8000-000000000001\",\"pci_bus_id\":\"0000:01:00.0\"}]}"
+    },
+    {
+      "envelope": {
+        "ct": "oCDnhYliCHwYIjK234B2DySBsZqYN1vVWgt7hRHN24YUygYDDZs1Ji6KOrV_G6WgDb04fjVDP_Ph4PEM2GmXinV4R5kpwOkkmdh-N5UQNprlrX7mMFc",
+        "enc": "fqzP8JDDnaIuA9pTh0AntGkXaajgMlRr4WbvG9hcdBY",
+        "kind": "error",
+        "ref": "node_fixture\n1795000000\nMODEL_LOAD",
+        "scope": "workspace",
+        "v": 1,
+        "ver": 1,
+        "ws": "org_2fixtureworkspace"
+      },
+      "info": "goethe-private-v1\nerror\norg_2fixtureworkspace\nworkspace\n1\nnode_fixture\n1795000000\nMODEL_LOAD",
+      "plaintext": "{\"detail\":\"engine exited while loading org/model: CUDA out of memory\"}"
+    }
+  ],
+  "grant": {
+    "ct": "_MRABQEfeYRDpzIlwezflhw3WznnrWZ066TToRYGltjNHSOA42UICksyQ-kxEXeP",
+    "enc": "j7mfruk3zQoFJlS3xi_ulAZS2YUUKehx6h-DVw5F7TI",
+    "info": "goethe-wdk-grant-v1\norg_2fixtureworkspace\nworkspace\n1\ncred-fixture",
+    "plaintext": "kPekZ99O-XBT7CpHtuYZ9jLflUe7AJ_QvMdHkJ8be1Q",
+    "recipient": "cred-fixture",
+    "recipient_pub": "EEXh6QK3jX90xmhxawIr1RM3jVUqUm1lM-8W4oZ0nD0",
+    "scope": "workspace",
+    "version": 1,
+    "workspace_id": "org_2fixtureworkspace"
+  },
+  "mk": {
+    "prf_eval_first": "VgYmdiZEwNqTOgRT4NTv73H_KhzJPO8CsOJOkSuVBS0",
+    "prf_output": "oKGio6SlpqeoqaqrrK2ur7CxsrO0tba3uLm6u7y9vr8",
+    "pub": "EEXh6QK3jX90xmhxawIr1RM3jVUqUm1lM-8W4oZ0nD0"
+  },
+  "record": {
+    "challenge": "fswFstP5KNZUCQZyqTTAL7OAIwslRw1YEugolP5xCuc",
+    "record": {
+      "assertion": {
+        "authenticator_data_b64": "n3Mn5gbUmehz73QRnyvNqcYUEHHxDZNEvhny9Q_lUXAFAAAAAQ",
+        "client_data_json_b64": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiZnN3RnN0UDVLTlpVQ1FaeXFUVEFMN09BSXdzbFJ3MVlFdWdvbFA1eEN1YyIsIm9yaWdpbiI6Imh0dHBzOi8vY29uc29sZS5nb2V0aGUuc2giLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+        "key_id": "cred-fixture",
+        "signature_b64": "MEUCICpaT43wi0usWFakAqO9KzDZGLy8SN1Gx3tJrwAyCjKxAiEAizLgl8IJt_DKqQrGkB2gSYDl5QrM-M5LHp_eilLDnLc"
+      },
+      "pub": "sfG4QN56MkGwJ0jPmwW3TcjF6EUSmHOIF712qo6-jCs",
+      "scope": "workspace",
+      "user_id": "user_2fixture",
+      "version": 1,
+      "workspace_id": "org_2fixtureworkspace"
+    },
+    "trust": {
+      "added_by": "user_2fixture",
+      "added_ms": 0,
+      "cap": "trust",
+      "key_id": "cred-fixture",
+      "public_key": "BCiuVnBHA7105bCj5_MnN3MbqgXFXtaKMD0wP8cnNnlX0S05SAQ9JpyH2w0Pjhss0s7yfMgBZQxz1tNriAwHpDs",
+      "user_id": "user_2fixture"
+    }
+  },
+  "rk": {
+    "code": "AMKCKNSHLBUXVC44VW7M7YHRAI",
+    "code_bytes": "AxQlNkdYaXqLnK2-z-DxAg",
+    "ikm": "Z29ldGhlLXJrLXYxCm9yZ18yZml4dHVyZXdvcmtzcGFjZQoDFCU2R1hpeoucrb7P4PEC",
+    "pub": "CNPA2D_r23_9XHHxvvGEtCaA-U6UYD12x_KNKxCKbXQ",
+    "workspace_id": "org_2fixtureworkspace"
+  },
+  "wdk": {
+    "ikm": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+    "private": "kPekZ99O-XBT7CpHtuYZ9jLflUe7AJ_QvMdHkJ8be1Q",
+    "pub": "sfG4QN56MkGwJ0jPmwW3TcjF6EUSmHOIF712qo6-jCs"
+  }
+}

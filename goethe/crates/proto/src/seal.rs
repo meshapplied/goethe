@@ -73,6 +73,12 @@ impl SealKey {
         SealKey(sk, pk)
     }
 
+    pub fn derive(ikm: &[u8]) -> SealKey {
+        // RFC 9180 DeriveKeyPair: the same secret bytes always give the same key pair (member, workspace and recovery keys).
+        let (sk, pk) = Kem::derive_keypair(ikm);
+        SealKey(sk, pk)
+    }
+
     pub fn from_bytes(raw: &[u8]) -> Option<SealKey> {
         let sk = PrivateKey::from_bytes(raw).ok()?;
         let pk = Kem::sk_to_pk(&sk);
@@ -87,6 +93,18 @@ impl SealKey {
     pub fn public_b64(&self) -> String {
         b64(&self.1.to_bytes())
     }
+}
+
+pub(crate) fn seal_once(recipient_b64: &str, info: &[u8], plaintext: &[u8]) -> Option<(String, String)> {
+    // Single-shot base mode with empty aad: the encapsulated key and the ciphertext, both base64url.
+    let pk = public_key(recipient_b64)?;
+    let (enc, ct) = hpke::single_shot_seal::<AesGcm256, HkdfSha256, Kem>(&OpModeS::Base, &pk, info, plaintext, b"").ok()?;
+    Some((b64(&enc.to_bytes()), b64(&ct)))
+}
+
+pub(crate) fn open_once(key: &SealKey, info: &[u8], enc_b64: &str, ct_b64: &str) -> Option<Vec<u8>> {
+    let enc = EncappedKey::from_bytes(&unb64(enc_b64)?).ok()?;
+    hpke::single_shot_open::<AesGcm256, HkdfSha256, Kem>(&OpModeR::Base, &key.0, &enc, info, &unb64(ct_b64)?, b"").ok()
 }
 
 pub struct Sealer {
