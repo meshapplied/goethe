@@ -16,7 +16,6 @@ pub struct Engine {
     pub params: Option<&'static [&'static str]>,
     pub routes: &'static [&'static str],
     pub numerics: bool,
-    pub mem_fraction: bool,
     pub prebuilt: bool,
     pub command: fn(&EngineSpec) -> Result<Command, String>,
 }
@@ -53,13 +52,10 @@ fn placement_env(spec: &EngineSpec) -> [(&'static str, String); 3] {
 }
 
 pub fn command(spec: &EngineSpec) -> Result<Command, String> {
-    // The engine's command line; a pinned --numerics or --mem-fraction the engine cannot honour is refused, never dropped.
+    // The engine's command line; a pinned --numerics on an engine without numerics contracts is refused, never dropped.
     let e = of_card(spec.card)?;
     if let (Some(n), false) = (spec.numerics, e.numerics) {
         return Err(format!("--numerics {} needs a kernel pack; this model runs on {}", n.name(), e.id));
-    }
-    if let (Some(f), false) = (spec.mem_fraction, e.mem_fraction) {
-        return Err(format!("--mem-fraction {} needs an engine that keeps to goethe's memory budget; this model runs on {}, which sizes its pool to all free memory", f64::from(f), e.id));
     }
     (e.command)(spec)
 }

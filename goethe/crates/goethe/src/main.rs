@@ -218,7 +218,7 @@ enum Commands {
         ep: Option<u64>,
         #[arg(long, value_name = "invariant|tolerance", value_parser = clap::builder::PossibleValuesParser::new(goethe_proto::Numerics::ALL.map(goethe_proto::Numerics::name)), help = "Kernel pack numerics, kept across restarts: invariant (the same output whatever else is batched; the pack's default) or tolerance (faster kernels within a bounded error where the pack has them). Only for models served with a kernel pack.")]
         numerics: Option<String>,
-        #[arg(long = "mem-fraction", value_name = "F", help = "Share of the memory this load may use on each of its cards, above 0 and at most 1 (such as 0.9), kept when goethe restarts it. Without it the load fills the free memory. Not for models a kernel pack serves.")]
+        #[arg(long = "mem-fraction", value_name = "F", help = "Share of the memory this load may use on each of its cards, above 0 and at most 1 (such as 0.9), kept when goethe restarts it. Without it the load fills the free memory.")]
         mem_fraction: Option<f64>,
         #[arg(long, help = "Keep --gpu, --ctx, --max-conc and the flags after -- as the model's defaults.")]
         save: bool,

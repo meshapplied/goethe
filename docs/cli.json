@@ -443,7 +443,7 @@
           "value": "number",
           "required": false,
           "multiple": false,
-          "help": "Share of the memory this load may use on each of its cards, above 0 and at most 1 (such as 0.9), kept when goethe restarts it. Without it the load fills the free memory. Not for models a kernel pack serves."
+          "help": "Share of the memory this load may use on each of its cards, above 0 and at most 1 (such as 0.9), kept when goethe restarts it. Without it the load fills the free memory."
         },
         {
           "id": "save",

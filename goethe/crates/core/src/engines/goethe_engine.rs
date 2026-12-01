@@ -11,7 +11,6 @@ pub const ENGINE: super::Engine = super::Engine {
     params: None,
     routes: &["/chat/completions", "/completions", "/embeddings", "/audio/transcriptions", "/messages", "/messages/count_tokens", "/responses"],
     numerics: true,
-    mem_fraction: false,
     prebuilt: false,
     command: goethe_engine_command,
 };
@@ -20,7 +19,7 @@ pub const PACK_FILE: &str = "pack.gcpack";
 pub const PACK_VERIFY: &str = "pack.verify.json";
 
 fn goethe_engine_command(spec: &EngineSpec) -> Result<Command, String> {
-    // The pack and the weights its verification listed (in order), both next to the tokenizer in the model dir (one drafter file as itself, such as an MTP file beside the checkpoint, drafter shards as their folder); the engine key only in the environment (argv is world-readable); GOETHE_ENGINE_ALLOW_UNSIGNED (it disables signature checks) is never passed on.
+    // The pack and the weights its verification listed (in order), both next to the tokenizer in the model dir (one drafter file as itself, such as an MTP file beside the checkpoint, drafter shards as their folder); the engine key only in the environment (argv is world-readable); GOETHE_ENGINE_ALLOW_UNSIGNED (it disables signature checks) is never passed on; a pinned --mem-fraction passes the KV pool goethe fitted inside it, else the engine fills the free memory.
     let dir = spec.model_path;
     let text = std::fs::read_to_string(dir.join(PACK_VERIFY)).map_err(|e| format!("{}: {e}; run goethe install again", dir.join(PACK_VERIFY).display()))?;
     let v: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("{PACK_VERIFY}: {e}"))?;
@@ -54,6 +53,9 @@ fn goethe_engine_command(spec: &EngineSpec) -> Result<Command, String> {
         .arg(dir);
     if let Some(n) = spec.numerics {
         cmd.arg("--numerics").arg(n.name());
+    }
+    if spec.mem_fraction.is_some() {
+        cmd.arg("--kv-pool-tokens").arg(spec.pool_tokens.to_string());
     }
     for o in crate::pack_update::installed_overlays(dir) {
         cmd.arg("--overlay").arg(dir.join("overlays").join(o));
@@ -153,12 +155,17 @@ mod tests {
     }
 
     #[test]
-    fn a_pinned_mem_fraction_is_refused_since_the_engine_sizes_its_pool_to_all_free_memory() {
+    fn a_pinned_mem_fraction_passes_the_fitted_pool_and_none_leaves_the_engine_its_free_memory() {
         let d = model_dir(&["t.gguf"]);
-        let half = goethe_proto::MemFraction::try_from(0.5).ok();
-        let run = |rt: &str| command(&EngineSpec { mem_fraction: half, ..test_spec(d.path(), &toml::from_str(&format!("runtime = \"{rt}\"")).unwrap(), &[3]) }).map(|c| c.get_args().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>());
-        assert!(run("goethe-engine").unwrap_err().contains("--mem-fraction 0.5 needs"));
-        let a = run("sglang").unwrap();
+        let run = |rt: &str, f: Option<f64>| {
+            let card: toml::Value = toml::from_str(&format!("runtime = \"{rt}\"")).unwrap();
+            let spec = EngineSpec { mem_fraction: f.and_then(|f| goethe_proto::MemFraction::try_from(f).ok()), ..test_spec(d.path(), &card, &[3]) };
+            (spec.pool_tokens.to_string(), command(&spec).unwrap().get_args().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>())
+        };
+        let (pool, a) = run("goethe-engine", Some(0.5));
+        assert_eq!(a[a.iter().position(|x| x == "--kv-pool-tokens").unwrap() + 1], pool);
+        assert!(!run("goethe-engine", None).1.iter().any(|x| x == "--kv-pool-tokens"), "no pin: the engine sizes its pool to the free memory");
+        let (_, a) = run("sglang", Some(0.5));
         assert_eq!(a[a.iter().position(|x| x == "--mem-fraction-static").unwrap() + 1], "0.500000", "SGLang takes the static share goethe fitted");
     }
 

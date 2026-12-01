@@ -1018,13 +1018,13 @@ fn pack_failure_line(home: &Path, model_id: &str, log: &str) -> Option<String> {
         return None;
     }
     let why = load_failure(log);
-    Some(if has_plain_weights(&dir) && memory_contention(log).is_none() { format!("{why}; {FALLBACK_HINT}") } else { why })
+    Some(if has_plain_weights(&dir) && !load_condition(log) { format!("{why}; {FALLBACK_HINT}") } else { why })
 }
 
 fn unpack_failed(home: &Path, model_id: &str, log: &str) -> Result<bool, String> {
     // A pack that failed to open for any reason: drop it, write the plain card with a pack_skipped note, say why in one line; false when there is no pack or no plain runtime to fall back to.
     let dir = model_dir(home, model_id);
-    if !dir.join(PACK_FILE).is_file() || !has_plain_weights(&dir) || memory_contention(log).is_some() {
+    if !dir.join(PACK_FILE).is_file() || !has_plain_weights(&dir) || load_condition(log) {
         return Ok(false);
     }
     let why = load_failure(log);
@@ -1049,15 +1049,28 @@ fn has_plain_weights(dir: &Path) -> bool {
 
 type Cause = fn(&str) -> bool;
 
+fn load_condition(log: &str) -> bool {
+    // A failure of this load, not of the pack: GPU memory held by another process, or the KV pool sized for --mem-fraction refused; the pack stays and no fallback is offered.
+    memory_contention(log).is_some() || pinned_pool(log).is_some()
+}
+
+fn pinned_pool(log: &str) -> Option<&str> {
+    // The engine's refusal of the KV pool goethe pinned (--kv-pool-tokens, passed only with --mem-fraction): every such refusal names the pool.
+    log.lines().map(str::trim).find(|l| l.contains("REFUSED:") && l.to_ascii_lowercase().contains("pool"))
+}
+
 fn memory_contention(log: &str) -> Option<&str> {
     // The log line that says the GPU had no memory left for the pack: another process held it, a condition of the moment, not of this machine.
     log.lines().map(str::trim).find(|l| l.to_ascii_lowercase().contains("out of memory"))
 }
 
 fn load_failure(log: &str) -> String {
-    // Why a pack did not open, in one line: the engine's device refusal, else the GPU's memory held by something else, else the first log line naming a known cause, else the last log line.
+    // Why a pack did not open, in one line: the engine's device refusal, else its refusal of the pinned KV pool, else the GPU's memory held by something else, else the first log line naming a known cause, else the last log line.
     if let Some(refusal) = load_refusal(log) {
         return refusal;
+    }
+    if let Some(line) = pinned_pool(log) {
+        return format!("the KV pool sized for --mem-fraction was refused ({}); free GPU memory (goethe gpu shows what) or load without --mem-fraction", line.chars().take(160).collect::<String>());
     }
     if let Some(line) = memory_contention(log) {
         return format!("not enough free GPU memory now ({}); stop what is using the GPU (goethe gpu shows what) and run it again", line.chars().take(160).collect::<String>());
@@ -1902,6 +1915,22 @@ mod tests {
         assert!(!line.contains("failed to open") && !line.contains("--fallback"), "memory held by another process is not a fault of the pack: {line}");
         assert!(!unpack_failed(home.path(), "org/m-GGUF", log).unwrap(), "the pack stays for the next try");
         assert!(dir.join(PACK_FILE).is_file());
+    }
+
+    #[test]
+    fn a_refused_pinned_kv_pool_fails_the_load_and_keeps_the_pack() {
+        for log in [
+            "goethe-engine: pack REFUSED: b1: a pool of 90112 tokens needs 31.20 GB, 20.10 GB free with a 1.07 GB margin kept (at most 40960 tokens fit)\n",
+            "goethe-engine: pack REFUSED: b1: keeps no paged KV pool, so a pool of 8192 tokens does not apply\n",
+            "goethe-engine: pack REFUSED: this embedding model keeps no KV pool to size\n",
+            "goethe-engine: REFUSED: --kv-pool-tokens 4096 needs a --context-length of at most 4096: the pool holds one request at the served context\n",
+        ] {
+            let (home, dir) = packed_home();
+            let line = pack_failure_line(home.path(), "org/m-GGUF", log).unwrap();
+            assert!(line.starts_with("the KV pool sized for --mem-fraction was refused (goethe-engine: ") && line.ends_with("load without --mem-fraction"), "{line}");
+            assert!(!line.contains("--fallback") && !unpack_failed(home.path(), "org/m-GGUF", log).unwrap(), "{log}");
+            assert!(dir.join(PACK_FILE).is_file());
+        }
     }
 
     #[test]

@@ -34,7 +34,6 @@ pub const ENGINE: super::Engine = super::Engine {
     ]),
     routes: super::TEXT_ROUTES,
     numerics: false,
-    mem_fraction: true,
     prebuilt: false,
     command: llama_command,
 };
