@@ -6,10 +6,11 @@ pub mod exec;
 pub mod heartbeat;
 pub mod link;
 pub mod login;
+pub mod private;
 pub mod remote;
 pub mod seal_key;
 mod serve;
 mod state;
 
 pub use serve::{serve, Body, Gateway};
-pub use state::Node;
+pub use state::{kv_cache_pct, Node};

@@ -229,6 +229,11 @@ fn api_tail(path: &str) -> &str {
     path.strip_prefix("/v1").filter(|t| t.starts_with('/')).unwrap_or(path)
 }
 
+fn count_feature(tail: &str, headers: &HeaderMap) {
+    // The API path and SDK family of one request; the User-Agent itself is never kept.
+    goethe_core::features::request(tail, headers.get(hyper::header::USER_AGENT).and_then(|v| v.to_str().ok()));
+}
+
 fn is_anthropic(path: &str) -> bool {
     matches!(api_tail(path), "/messages" | "/messages/count_tokens")
 }
@@ -258,6 +263,7 @@ async fn api(m: MuxRef, req: Request<Incoming>, path: &str, rid: &str, public: b
         Ok(k) => k,
         Err((message, code)) => return error(StatusCode::UNAUTHORIZED, message, "auth_error", code),
     };
+    count_feature(api_tail(path), req.headers());
     if public {
         let client = req.headers().get("x-real-ip").and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse().ok());
         match public_share::check(&goethe_home(), &key.key_id, key.is_admin, client) {
@@ -544,6 +550,9 @@ async fn routed(m: MuxRef, req: Request<Incoming>, r: Routed) -> Response<MuxBod
     let path = req.uri().path().to_string();
     let rid = if r.request_id.is_empty() { request_id(&HeaderMap::new()) } else { r.request_id.clone() };
     let (tx, rx) = oneshot::channel();
+    if api_route(&path).is_some() {
+        count_feature(api_tail(&path), req.headers());
+    }
     let mut resp = match api_route(&path) {
         Some((allowed, _)) if req.method() != allowed => method_not_allowed(&allowed),
         Some((_, Api::Proxy(upstream))) => route_post(m, req, &upstream, Caller::Routed(&r), &rid, Some(tx)).await,

@@ -1,8 +1,9 @@
 // StateSnapshot (goethe.snapshot.v1) for the platform heartbeat, built from local state only and free of secrets.
 
 use crate::client::link::clean_text;
+use goethe_proto::{NodePrivate, PrivateGateway, PrivateGpu};
 use serde::Serialize;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::Path;
 
@@ -31,6 +32,12 @@ pub struct StateSnapshot {
     pub remote: Option<goethe_proto::Remote>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub directory: Option<Directory>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub features: BTreeMap<String, u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub private: Option<goethe_proto::Envelope>,
+    #[serde(skip)]
+    pub node_private: NodePrivate,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
@@ -49,6 +56,10 @@ pub struct Node {
     pub uptime_s: u64,
     pub environment: Environment,
     pub daemon: Daemon,
+    pub install_channel: String,
+    pub cpu_class: Option<String>,
+    pub driver: Option<String>,
+    pub cuda: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
@@ -66,34 +77,23 @@ pub struct Daemon {
     pub gateway_running: bool,
 }
 
+pub use goethe_proto::PrivateAddress as Address;
+
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct Network {
-    pub addresses: Vec<Address>,
-    pub public_ip: Option<String>,
+    pub scopes: Vec<String>,
     pub gateway: Gateway,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
-pub struct Address {
-    pub ip: String,
-    pub interface: String,
-    pub scope: String,
-    pub tunnel: bool,
-}
-
-#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct Gateway {
-    pub url: String,
-    pub bind: String,
-    pub interface: Option<String>,
-    pub waiting: bool,
     pub port: u16,
+    pub waiting: bool,
     pub public: Option<PublicGateway>,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct PublicGateway {
-    pub url: Option<String>,
     pub port: u16,
     pub until: String,
 }
@@ -101,7 +101,9 @@ pub struct PublicGateway {
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct Gpu {
     pub index: u32,
+    #[serde(skip)]
     pub uuid: Option<String>,
+    #[serde(skip)]
     pub pci_bus_id: Option<String>,
     pub name: String,
     pub sm: String,
@@ -126,6 +128,7 @@ pub struct Models {
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct Installed {
     pub id: String,
+    pub custom: bool,
     pub disk_gb: f64,
     pub runtime: String,
 }
@@ -140,10 +143,15 @@ pub struct Api {
     pub admin: bool,
 }
 
-#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct Loaded {
     pub instance_id: String,
     pub model_id: String,
+    pub custom: bool,
+    pub runtime_version: Option<String>,
+    pub load_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kv_cache_pct: Option<f64>,
     pub gpus: Vec<u32>,
     pub tp_size: u32,
     pub ctx: u64,
@@ -163,20 +171,31 @@ impl Collector {
     }
 
     pub fn build(&mut self, home: &Path, reason: &str, reported_public_ip: Option<&str>) -> StateSnapshot {
-        // Every part is best effort: one that cannot be read comes out empty instead of failing the heartbeat.
+        // Every part is best effort: one that cannot be read comes out empty instead of failing the heartbeat. Addresses, gateway URL and bind, and GPU ids go only into the sealed `private` envelope.
         let root = crate::host::sysroot();
         let read = |rel: &str| std::fs::read_to_string(root.join(rel)).unwrap_or_default();
         let con = crate::db::open(home).ok();
+        let creds = crate::client::link::load_credentials(home).ok().flatten();
         let gateway_running = crate::nginx::format_gateway_line(home).is_some();
         let found = addresses();
         let open = public_open(&crate::nginx::public_bind(home), gateway_running, crate::public_share::active(home).is_some(), &found);
         let public_ip = if open { public_ip(&found, reported_public_ip) } else { None };
         let addresses = if open { found } else { found.into_iter().filter(|a| a.scope != "public").collect() };
+        let (gateway, private_gateway) = gateway(home, &addresses, public_ip.as_deref());
+        let profile = crate::hw::load_hardware_state(home).ok();
+        let host = profile.as_ref().and_then(|p| p.host.as_ref());
+        let catalog = crate::registry::catalog_ids(home);
         let models = match &con {
-            Some(c) => Models { installed: self.installed(c, home), loaded: loaded(c) },
+            Some(c) => {
+                let installed = self.installed(c, home, catalog.as_ref());
+                let loaded = loaded(c, home, &installed, catalog.as_ref());
+                Models { installed, loaded }
+            }
             None => Models { installed: Vec::new(), loaded: Vec::new() },
         };
-        StateSnapshot {
+        let gpus = con.as_ref().map(|c| gpus(c, home, profile.as_ref())).unwrap_or_default();
+        let scopes: BTreeSet<String> = addresses.iter().map(|a| a.scope.clone()).collect();
+        let mut snap = StateSnapshot {
             schema: 1,
             sent_at: now_rfc3339(),
             reason: reason.to_string(),
@@ -191,20 +210,35 @@ impl Collector {
                     started_at: self.daemon_started_at.clone(),
                     gateway_running,
                 },
+                install_channel: install_channel(&crate::update::pkg_base_url(), env!("CARGO_PKG_VERSION"), cfg!(debug_assertions)).to_string(),
+                cpu_class: host.map(|h| clean_text(&h.cpu.model, 128)).filter(|m| !m.is_empty()),
+                driver: host.and_then(|h| h.nvidia_driver.as_deref()).map(|v| clean_text(v, 32)).filter(|v| !v.is_empty()),
+                cuda: host.and_then(|h| h.cuda_driver.as_deref()).map(|v| clean_text(v, 32)).filter(|v| !v.is_empty()),
             },
-            network: Network { gateway: gateway(home, &addresses, public_ip.as_deref()), addresses, public_ip },
-            gpus: con.as_ref().map(|c| gpus(c, home)).unwrap_or_default(),
+            node_private: NodePrivate {
+                addresses: addresses.clone(),
+                gateway: private_gateway,
+                gpus: gpus.iter().map(|g| PrivateGpu { index: g.index, uuid: g.uuid.clone(), pci_bus_id: g.pci_bus_id.clone() }).collect(),
+            },
+            network: Network { scopes: scopes.into_iter().collect(), gateway },
+            gpus,
             models,
             apis: con.as_ref().map(apis).unwrap_or_default(),
             usage: con.as_ref().and_then(crate::usage_log::report),
             errors: con.as_ref().map(|c| crate::errcode::pending(home, &crate::errcode::sent_to(c))).unwrap_or_default(),
-            remote: crate::client::link::load_credentials(home).ok().flatten().map(|_| crate::client::remote::status(home)),
-            directory: crate::client::link::load_credentials(home).ok().flatten().and_then(|c| crate::client::seal_key::directory_field(home, &c.node_id, &c.workspace.id)),
+            remote: creds.as_ref().map(|_| crate::client::remote::status(home)),
+            directory: creds.as_ref().and_then(|c| crate::client::seal_key::directory_field(home, &c.node_id, &c.workspace.id)),
+            features: con.as_ref().map(crate::features::pending).unwrap_or_default(),
+            private: None,
+        };
+        if let Some(c) = &creds {
+            crate::client::private::seal(home, &c.node_id, &c.workspace.id, &mut snap);
         }
+        snap
     }
 
-    fn installed(&mut self, con: &rusqlite::Connection, home: &Path) -> Vec<Installed> {
-        // Id, the same size goethe models shows in its DISK column, and the runtime from the model card.
+    fn installed(&mut self, con: &rusqlite::Connection, home: &Path, catalog: Option<&HashSet<String>>) -> Vec<Installed> {
+        // Id, whether it is the user's own model, the same size goethe models shows in its DISK column, and the runtime from the model card.
         let rows: Vec<(String, String)> = con
             .prepare("SELECT model_id, local_path FROM installed_models ORDER BY model_id")
             .and_then(|mut s| s.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())
@@ -222,10 +256,37 @@ impl Collector {
                     .map(|r| clean_text(&r, 32))
                     .filter(|r| !r.is_empty())
                     .unwrap_or_else(|| "sglang".to_string());
-                Installed { id: clean_text(id, 200), disk_gb, runtime }
+                Installed { id: clean_text(id, 200), custom: custom(id, catalog), disk_gb, runtime }
             })
             .collect()
     }
+}
+
+fn custom(id: &str, catalog: Option<&HashSet<String>>) -> bool {
+    // Not a catalog model: a folder or repo of the user's own. Without a verified catalog to compare, every model counts as custom.
+    catalog.is_none_or(|c| !c.contains(id))
+}
+
+pub fn install_channel(pkg_url: &str, version: &str, debug_build: bool) -> &'static str {
+    // local for a debug build or a package tree on this machine, dev for a prerelease or another package host, else stable.
+    if debug_build || pkg_url.starts_with("file://") || pkg_url.starts_with("http://") {
+        "local"
+    } else if version.contains('-') || pkg_url.trim_end_matches('/') != crate::update::DEFAULT_PKG_URL {
+        "dev"
+    } else {
+        "stable"
+    }
+}
+
+fn runtime_version(home: &Path, runtime: &str) -> Option<String> {
+    // The engine version this node runs a model on: the installed Python package, or the llama.cpp release goethe pins.
+    let v = match runtime {
+        "goethe-engine" => crate::pyenv::engine_installed(home),
+        "sglang" => crate::pyenv::site_packages(home).and_then(|site| crate::pyenv::dist_version(&site, "sglang")),
+        "llama.cpp" => Some(crate::engines::llama_cpp::TAG.to_string()),
+        _ => None,
+    };
+    v.map(|v| clean_text(&v, 32)).filter(|v| !v.is_empty())
 }
 
 fn public_open(bind: &str, gateway_running: bool, sharing: bool, addresses: &[Address]) -> bool {
@@ -306,22 +367,26 @@ fn addresses() -> Vec<Address> {
     out
 }
 
-fn gateway(home: &Path, addresses: &[Address], public_ip: Option<&str>) -> Gateway {
-    // Where clients reach the gateway (the bound address, or the best one for a wildcard bind), plus the public gateway while it is open.
+fn gateway(home: &Path, addresses: &[Address], public_ip: Option<&str>) -> (Gateway, PrivateGateway) {
+    // The gateway's port and state in clear; where clients reach it (the bound address, or the best one for a wildcard bind) and the public URL sealed.
     let bind = crate::nginx::public_bind(home);
     let port = crate::nginx::public_port_u16(home);
-    Gateway {
-        url: gateway_url(&bind, port, addresses),
-        interface: crate::nginx::bind_interface(home),
-        waiting: crate::nginx::bind_waiting(home).is_some(),
-        bind,
+    let share = crate::public_share::active(home);
+    let plain = Gateway {
         port,
-        public: crate::public_share::active(home).map(|p| PublicGateway {
-            url: public_ip.and_then(|ip| ip.parse::<Ipv4Addr>().ok()).map(|ip| format!("https://{ip}:{}/v1", p.port)),
+        waiting: crate::nginx::bind_waiting(home).is_some(),
+        public: share.as_ref().map(|p| PublicGateway {
             port: p.port,
             until: chrono::DateTime::from_timestamp(p.until, 0).map(|d| d.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)).unwrap_or_default(),
         }),
-    }
+    };
+    let private = PrivateGateway {
+        url: gateway_url(&bind, port, addresses),
+        interface: crate::nginx::bind_interface(home),
+        bind,
+        public_url: share.and_then(|p| public_ip.and_then(|ip| ip.parse::<Ipv4Addr>().ok()).map(|ip| format!("https://{ip}:{}/v1", p.port))),
+    };
+    (plain, private)
 }
 
 fn gateway_url(bind: &str, port: u16, addresses: &[Address]) -> String {
@@ -389,12 +454,11 @@ fn classify_environment(container: Option<&str>, cloud: &str, vendor: &str, prod
     Environment { kind: kind.to_string(), cloud, container, virt: virt.map(str::to_string), form_factor: None }
 }
 
-fn gpus(con: &rusqlite::Connection, home: &Path) -> Vec<Gpu> {
+fn gpus(con: &rusqlite::Connection, home: &Path, profile: Option<&crate::hw::HardwareState>) -> Vec<Gpu> {
     // gpu_policy::list_rows (live usage) joined with the profile (UUID, unified memory) and NVML PCI bus ids; empty when the GPU does not answer.
     let Ok(rows) = crate::gpu_policy::list_rows(con, home) else {
         return Vec::new();
     };
-    let profile = crate::hw::load_hardware_state(home).ok();
     let nvml = if cfg!(target_os = "macos") { None } else { crate::nvidia_driver::nvml().ok() };
     let system_mb = crate::sys::memory().total_kb / 1024;
     rows.into_iter()
@@ -405,7 +469,7 @@ fn gpus(con: &rusqlite::Connection, home: &Path) -> Vec<Gpu> {
                 .and_then(|n| n.device_by_index(r.index).ok())
                 .and_then(|d| d.pci_info().ok())
                 .map(|p| short_bus_id(&p.bus_id));
-            gpu_entry(&r, profile.as_ref().and_then(|p| p.gpus.iter().find(|g| g.index == r.index)), pci, system_mb)
+            gpu_entry(&r, profile.and_then(|p| p.gpus.iter().find(|g| g.index == r.index)), pci, system_mb)
         })
         .collect()
 }
@@ -481,20 +545,28 @@ fn short_bus_id(raw: &str) -> String {
     }
 }
 
-fn loaded(con: &rusqlite::Connection) -> Vec<Loaded> {
-    // Live instances only (tombstones stay local); engine keys and command lines are never read.
+fn loaded(con: &rusqlite::Connection, home: &Path, installed: &[Installed], catalog: Option<&HashSet<String>>) -> Vec<Loaded> {
+    // Live instances only (tombstones stay local); engine keys and command lines are never read. The KV cache use is the last gauge the platform stream polled, never a new probe.
     let sql = format!(
-        "SELECT instance_id, model_id, gpu_indices, ctx_len, max_conc, status, internal_port FROM loaded_instances WHERE status IN {LIVE_STATUSES} ORDER BY rowid"
+        "SELECT instance_id, model_id, gpu_indices, ctx_len, max_conc, status, internal_port, load_ms FROM loaded_instances WHERE status IN {LIVE_STATUSES} ORDER BY rowid"
     );
-    let rows: Vec<(String, String, String, i64, i64, String, i64)> = con
+    type Row = (String, String, String, i64, i64, String, i64, Option<i64>);
+    let rows: Vec<Row> = con
         .prepare(&sql)
-        .and_then(|mut s| s.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)))?.collect())
+        .and_then(|mut s| s.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?)))?.collect())
         .unwrap_or_default();
+    let mut versions: BTreeMap<String, Option<String>> = BTreeMap::new();
     rows.into_iter()
         .take(MAX_LOADED)
-        .map(|(id, model, gpus, ctx, conc, status, port)| {
+        .map(|(id, model, gpus, ctx, conc, status, port, load_ms)| {
             let gpus: Vec<u32> = gpus.split(',').filter_map(|g| g.trim().parse().ok()).collect();
+            let runtime = installed.iter().find(|i| i.id == model).map_or("sglang", |i| i.runtime.as_str());
+            let runtime_version = versions.entry(runtime.to_string()).or_insert_with(|| runtime_version(home, runtime)).clone();
             Loaded {
+                custom: custom(&model, catalog),
+                runtime_version,
+                load_ms: load_ms.and_then(|ms| u64::try_from(ms).ok()),
+                kv_cache_pct: crate::client::kv_cache_pct(&id),
                 in_flight: crate::inflight::instance_count(&id) as u64,
                 instance_id: clean_text(&id, 128),
                 model_id: clean_text(&model, 200),
@@ -556,7 +628,7 @@ pub fn encode_sent(s: &StateSnapshot) -> Result<(Vec<u8>, Option<i64>), String> 
             }
         } else if !stripped {
             stripped = true;
-            s.network.addresses.clear();
+            s.private = None;
             s.models.loaded.clear();
             s.gpus.clear();
             s.apis.clear();
@@ -619,6 +691,101 @@ mod tests {
         assert_eq!(parse_uptime("12345.67 999.0\n"), 12345);
     }
 
+    fn free_text_free(v: &serde_json::Value) {
+        // SPEC 6 section 3: the plain part holds numbers, enums, versions, ids and names people chose; any other key with text, or text with spaces where an id or enum belongs, fails.
+        const NAMES: &[&str] = &["hostname", "os", "kernel", "name", "arch", "cpu_class", "model_id", "id", "models", "model"];
+        const TOKENS: &[&str] = &[
+            "sent_at", "reason", "goethe_version", "kind", "cloud", "container", "virt", "form_factor", "started_at", "install_channel", "driver",
+            "cuda", "scopes", "until", "sm", "backend", "memory", "runtime", "instance_id", "status", "runtime_version", "prefix", "expires",
+            "engine", "variant", "api_key_id", "user_id", "modality", "network_path", "finish_reason", "context_length_bucket", "code", "v",
+            "key_id", "public_key", "added_by", "cap", "entry_b64", "sig_b64", "ws", "scope", "ref", "enc", "ct",
+        ];
+        fn walk(v: &serde_json::Value, key: &str, path: &str) {
+            match v {
+                serde_json::Value::Object(m) => m.iter().for_each(|(k, x)| {
+                    if path == ".features" {
+                        assert!(goethe_proto::FEATURES.contains(&k.as_str()), "feature {k}");
+                    }
+                    walk(x, k, &format!("{path}.{k}"))
+                }),
+                serde_json::Value::Array(a) => a.iter().for_each(|x| walk(x, key, path)),
+                serde_json::Value::String(text) if NAMES.contains(&key) => assert!(!text.contains('\n'), "{path}: {text}"),
+                serde_json::Value::String(text) => {
+                    assert!(TOKENS.contains(&key), "{path} carries text and is not a known class A field: {text}");
+                    let parts: Vec<&str> = if key == "ref" { text.split('\n').collect() } else { vec![text] };
+                    assert!(parts.iter().all(|p| !p.chars().any(char::is_whitespace)), "{path} is free text: {text}");
+                }
+                _ => {}
+            }
+        }
+        walk(v, "", "");
+    }
+
+    fn linked(home: &std::path::Path) -> goethe_proto::SealKey {
+        // A linked home holding an accepted workspace key record; the WDK private key, which a node never has, opens what it sealed.
+        use crate::client::link::{save_credentials, Credentials, Secret, Workspace};
+        let creds = Credentials {
+            platform_url: "https://console.example".into(),
+            node_id: "n1".into(),
+            workspace: Workspace { id: "w1".into(), name: "Lab".into() },
+            token: Secret::new("mesh_node_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),
+            linked_at: "t".into(),
+        };
+        save_credentials(home, &creds).unwrap();
+        let pk = goethe_proto::testkit::Passkey::new("k1");
+        crate::client::remote::pin(home, pk.trust("u1", goethe_proto::Kind::Trust), "login").unwrap();
+        let wdk = goethe_proto::SealKey::generate();
+        let rec = crate::client::private::tests::record(&pk, "w1", 1, "u1", &wdk);
+        assert_eq!(crate::client::private::receive(home, "w1", &rec), crate::client::private::Received::Accepted(1));
+        wdk
+    }
+
+    #[test]
+    fn private_fields_travel_only_sealed_to_the_workspace_key() {
+        let (_dir, home) = seeded_home();
+        let wdk = linked(&home);
+        let s = Collector::new(String::new()).build(&home, "interval", None);
+        let v: serde_json::Value = serde_json::from_slice(&encode(&s).unwrap()).unwrap();
+        free_text_free(&v);
+        let env: goethe_proto::Envelope = serde_json::from_value(v["private"].clone()).unwrap();
+        assert_eq!((env.kind.as_str(), env.ws.as_str(), env.ver, env.reference.as_str()), ("node", "w1", 1, "n1"));
+        let node: goethe_proto::NodePrivate = serde_json::from_slice(&goethe_proto::open_private(&wdk, &env).unwrap()).unwrap();
+        assert_eq!(node, s.node_private);
+        assert!(node.gateway.url.starts_with("https://"));
+        let row: goethe_proto::Envelope = serde_json::from_value(v["errors"][0]["private"].clone()).unwrap();
+        assert_eq!(row.reference, "n1\n1700000000\nMODEL_LOAD");
+        let detail: goethe_proto::ErrorPrivate = serde_json::from_slice(&goethe_proto::open_private(&wdk, &row).unwrap()).unwrap();
+        assert_eq!(detail.detail, "engine exited on <ip> in <path>", "scrubbed again before sealing");
+        let text = serde_json::to_string(&v).unwrap();
+        for gone in ["\"detail\"", "\"uuid\"", "\"pci_bus_id\"", "\"public_ip\"", "\"addresses\"", "\"bind\"", "\"url\"", "engine exited"] {
+            assert!(!text.contains(gone), "{gone} in clear: {text}");
+        }
+        crate::client::link::remove_credentials(&home).unwrap();
+        crate::client::link::save_credentials(&home, &crate::client::link::Credentials {
+            platform_url: "https://console.example".into(),
+            node_id: "n1".into(),
+            workspace: crate::client::link::Workspace { id: "w2".into(), name: "Other".into() },
+            token: crate::client::link::Secret::new("mesh_node_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),
+            linked_at: "t".into(),
+        })
+        .unwrap();
+        let other = Collector::new(String::new()).build(&home, "interval", None);
+        assert!(other.private.is_none() && other.errors[0].private.is_none(), "never sealed to another workspace's key");
+    }
+
+    #[test]
+    fn the_install_channel_comes_from_the_build_and_the_package_host() {
+        assert_eq!(install_channel("https://pkg.goethe.sh", "0.3.9", false), "stable");
+        assert_eq!(install_channel("https://pkg.goethe.sh/", "0.3.9", false), "stable");
+        assert_eq!(install_channel("https://pkg.goethe.sh", "0.4.0-rc.1", false), "dev");
+        assert_eq!(install_channel("https://pkg.example.org", "0.3.9", false), "dev");
+        assert_eq!(install_channel("file:///srv/cdn", "0.3.9", false), "local");
+        assert_eq!(install_channel("http://127.0.0.1:8999", "0.3.9", false), "local");
+        assert_eq!(install_channel("https://pkg.goethe.sh", "0.3.9", true), "local");
+        let catalog: HashSet<String> = ["org/m".to_string()].into();
+        assert!(!custom("org/m", Some(&catalog)) && custom("me/finetune", Some(&catalog)) && custom("org/m", None));
+    }
+
     fn seeded_home() -> (tempfile::TempDir, std::path::PathBuf) {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().join("secret-home-path");
@@ -634,8 +801,8 @@ mod tests {
         .unwrap();
         con.execute(
             "INSERT INTO loaded_instances (instance_id, model_id, pid, pgid, internal_port, gpu_indices, allocated_vram_gb_per_gpu,
-             mem_fraction_static, ctx_len, max_conc, status, slot_key, extra_sglang_args, engine_key)
-             VALUES ('inst-1', 'org/m', 4242, 4242, 30001, '3', 9.0, 0.8, 100000, 4, 'RUNNING', 'org/m', '[\"--api-key\",\"sk-engine-SECRET\"]', 'ek-ENGINE-SECRET')",
+             mem_fraction_static, ctx_len, max_conc, status, slot_key, extra_sglang_args, engine_key, load_ms)
+             VALUES ('inst-1', 'org/m', 4242, 4242, 30001, '3', 9.0, 0.8, 100000, 4, 'RUNNING', 'org/m', '[\"--api-key\",\"sk-engine-SECRET\"]', 'ek-ENGINE-SECRET', 2500)",
             [],
         )
         .unwrap();
@@ -650,6 +817,8 @@ mod tests {
             [],
         )
         .unwrap();
+        std::fs::write(home.join("errors.log"), "1700000000\tMODEL_LOAD\t0.3.9\tengine exited on 10.1.2.3 in /srv/secret-home-path/x\n").unwrap();
+        crate::features::command(&home, "load");
         (dir, home)
     }
 
@@ -695,16 +864,25 @@ mod tests {
         for key in ["kind", "cloud", "container", "virt", "form_factor"] {
             assert!(v["node"]["environment"].get(key).is_some(), "environment.{key}");
         }
-        for key in ["url", "bind", "interface", "waiting", "port", "public"] {
-            assert!(v["network"]["gateway"].get(key).is_some(), "gateway.{key}");
+        for key in ["install_channel", "cpu_class", "driver", "cuda"] {
+            assert!(v["node"].get(key).is_some(), "node.{key}");
         }
-        assert!(v["network"].get("public_ip").is_some() && v["network"]["addresses"].is_array());
-        assert_eq!(v["models"]["installed"], serde_json::json!([{"id": "org/m", "disk_gb": 15.3, "runtime": "ninfer"}]));
+        assert_eq!(v["node"]["install_channel"], "local", "a test build");
+        let gw = &v["network"]["gateway"];
+        assert!(gw["port"].is_u64() && gw["waiting"].is_boolean() && gw.get("public").is_some(), "{gw}");
+        let network_keys: Vec<&String> = v["network"].as_object().unwrap().keys().collect();
+        assert_eq!(network_keys, ["gateway", "scopes"], "addresses, public_ip, url, bind and interface are sealed, not sent");
+        assert_eq!(gw.as_object().unwrap().len(), 3);
+        assert_eq!(v["models"]["installed"], serde_json::json!([{"id": "org/m", "custom": true, "disk_gb": 15.3, "runtime": "ninfer"}]));
         assert_eq!(
             v["models"]["loaded"],
-            serde_json::json!([{"instance_id": "inst-1", "model_id": "org/m", "gpus": [3], "tp_size": 1, "ctx": 100000, "max_conc": 4, "status": "RUNNING", "port": 30001, "in_flight": 0}]),
+            serde_json::json!([{"instance_id": "inst-1", "model_id": "org/m", "custom": true, "runtime_version": null, "load_ms": 2500, "gpus": [3], "tp_size": 1, "ctx": 100000, "max_conc": 4, "status": "RUNNING", "port": 30001, "in_flight": 0}]),
             "tombstones stay local"
         );
+        assert!(v["errors"][0].get("detail").is_none() && v["errors"][0].get("private").is_none(), "no detail in clear, and nothing sealed without a workspace key");
+        assert!(v.get("private").is_none());
+        assert_eq!(v["features"], serde_json::json!({"cli.load": 1}));
+        free_text_free(&v);
         assert!(v["gpus"].is_array());
         let all_keys = |v: &serde_json::Value| -> Vec<String> {
             fn walk(v: &serde_json::Value, out: &mut Vec<String>) {
@@ -738,8 +916,8 @@ mod tests {
         assert!(public_open("127.0.0.1", false, true, &addrs), "a public share");
         let (_dir, home) = seeded_home();
         let snap = Collector::new(String::new()).build(&home, "interval", Some("198.51.100.9"));
-        assert_eq!(snap.network.public_ip, None);
-        assert!(snap.network.addresses.iter().all(|a| a.scope != "public"));
+        assert_eq!(snap.node_private.gateway.public_url, None);
+        assert!(snap.node_private.addresses.iter().all(|a| a.scope != "public") && !snap.network.scopes.iter().any(|s| s == "public"));
     }
 
     #[test]
@@ -751,7 +929,9 @@ mod tests {
         std::fs::create_dir_all(home.join("nginx")).unwrap();
         let state = serde_json::json!({"open": true, "until": until, "port": 8444, "keys": ["k1"], "allow": []});
         std::fs::write(home.join("nginx/public_share.json"), state.to_string()).unwrap();
-        let p = c.build(&home, "interval", Some("198.51.100.9")).network.gateway.public.unwrap();
+        let open = c.build(&home, "interval", Some("198.51.100.9"));
+        assert!(open.node_private.gateway.public_url.as_deref().is_some_and(|u| u.ends_with(":8444/v1")), "the share's URL is sealed, never sent in clear");
+        let p = open.network.gateway.public.unwrap();
         assert_eq!(p.port, 8444);
         assert_eq!(chrono::DateTime::parse_from_rfc3339(&p.until).unwrap().timestamp(), until);
         let state = serde_json::json!({"open": false, "until": until, "port": 8444, "keys": ["k1"], "allow": []});
@@ -832,23 +1012,27 @@ mod tests {
             unified_memory: unified,
             numa_node: None,
         };
-        let card = serde_json::to_value(gpu_entry(&row("12.0"), Some(&state("12.0", "GPU-1", false)), Some("0000:01:00.0".into()), 64_000)).unwrap();
+        let entry = gpu_entry(&row("12.0"), Some(&state("12.0", "GPU-1", false)), Some("0000:01:00.0".into()), 64_000);
+        assert_eq!((entry.uuid.as_deref(), entry.pci_bus_id.as_deref()), (Some("GPU-1"), Some("0000:01:00.0")), "kept for the sealed envelope");
+        let card = serde_json::to_value(entry).unwrap();
+        assert!(card.get("uuid").is_none() && card.get("pci_bus_id").is_none(), "never in clear");
         assert_eq!(card["backend"], "cuda");
         assert_eq!(card["arch"], "SM 12.0");
         assert_eq!(card["sm"], "12.0");
         assert_eq!(card["memory"], "dedicated");
-        assert_eq!(card["uuid"], "GPU-1");
         assert!(card["system_memory_mb"].is_null());
-        let mac = serde_json::to_value(gpu_entry(&row("metal"), Some(&state("metal", crate::apple::GPU_UUID, false)), None, 16_384)).unwrap();
+        let mac_entry = gpu_entry(&row("metal"), Some(&state("metal", crate::apple::GPU_UUID, false)), None, 16_384);
+        assert!(mac_entry.uuid.is_none() && mac_entry.pci_bus_id.is_none(), "no made-up identifiers");
+        let mac = serde_json::to_value(mac_entry).unwrap();
         assert_eq!(mac["backend"], "metal");
         assert_eq!(mac["arch"], "Metal");
         assert_eq!(mac["sm"], "");
         assert_eq!(mac["memory"], "unified");
         assert_eq!(mac["system_memory_mb"], 16_384);
-        assert!(mac["uuid"].is_null() && mac["pci_bus_id"].is_null(), "no made-up identifiers");
-        let spark = serde_json::to_value(gpu_entry(&row("12.1"), Some(&state("12.1", "GPU-2", true)), Some(String::new()), 128_000)).unwrap();
+        let spark_entry = gpu_entry(&row("12.1"), Some(&state("12.1", "GPU-2", true)), Some(String::new()), 128_000);
+        assert!(spark_entry.pci_bus_id.is_none());
+        let spark = serde_json::to_value(spark_entry).unwrap();
         assert_eq!((spark["backend"].as_str(), spark["memory"].as_str()), (Some("cuda"), Some("unified")));
-        assert!(spark["pci_bus_id"].is_null());
         let odd = serde_json::to_value(gpu_entry(&row("?"), None, None, 0)).unwrap();
         assert_eq!(odd["backend"], "unknown");
         assert!(odd["arch"].is_null() && odd["system_memory_mb"].is_null());

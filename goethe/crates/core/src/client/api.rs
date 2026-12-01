@@ -256,6 +256,7 @@ pub struct HeartbeatReply {
     pub interval: Option<u64>,
     pub public_ip: Option<Option<String>>,
     pub stream_url: Option<String>,
+    pub workspace_key: Option<Value>,
 }
 
 fn malformed(what: &str) -> ApiError {
@@ -373,7 +374,8 @@ fn parse_heartbeat(v: &Value) -> Result<HeartbeatReply, ApiError> {
         Some(_) => return Err(malformed("heartbeat public_ip is not a string")),
     };
     let stream_url = v.pointer("/stream/url").and_then(Value::as_str).and_then(|u| crate::client::link::check_url(u).ok());
-    Ok(HeartbeatReply { interval, public_ip, stream_url })
+    let workspace_key = v.get("workspace_key").filter(|k| !k.is_null()).cloned();
+    Ok(HeartbeatReply { interval, public_ip, stream_url, workspace_key })
 }
 
 #[cfg(test)]

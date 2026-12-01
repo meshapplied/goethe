@@ -145,6 +145,7 @@ pub(super) struct Starting {
     plan_free: f64,
     cancel: Arc<AtomicBool>,
     hold: coordinator::Hold,
+    started: Instant,
 }
 
 pub(super) struct Inst {
@@ -452,6 +453,7 @@ fn missing_error(message: String, holders: &[Foreign]) -> LoadErr {
 
 fn start_engine(req: &LoadReq, con: &Connection, plan: &LoadPlan, fit: FitSpawn) -> Result<Starting, LoadErr> {
     // Port and slot, spawn, then the STARTING row and ledger entry; any failure after spawn stops the engine.
+    let started = Instant::now();
     let FitSpawn { need, learned, min_free, gpu_name, card } = fit;
     let (lo, hi) = crate::ports::engine_port_range().map_err(err1)?;
     let port = next_port(con, lo, hi).map_err(err1)?;
@@ -559,6 +561,7 @@ fn start_engine(req: &LoadReq, con: &Connection, plan: &LoadPlan, fit: FitSpawn)
         ctx: plan.ctx,
         max_conc: plan.max_conc,
         plan_free: min_free,
+        started,
     })
 }
 

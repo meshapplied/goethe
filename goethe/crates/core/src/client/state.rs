@@ -14,6 +14,15 @@ const LIVE_TICK: Duration = Duration::from_millis(250);
 const GAUGE_EVERY: Duration = Duration::from_secs(5);
 const GAUGE_TIMEOUT: Duration = Duration::from_secs(1);
 const LIVE_STATUSES: &str = "('STARTING', 'RUNNING', 'RESTARTING', 'DRAINING', 'STOPPING')";
+const GAUGE_KEEP: Duration = Duration::from_secs(30);
+
+static LAST_KV: std::sync::Mutex<Option<(Instant, HashMap<String, f64>)>> = std::sync::Mutex::new(None);
+
+pub fn kv_cache_pct(instance_id: &str) -> Option<f64> {
+    // The KV cache use the live stream polled for this instance in the last 30 s; the heartbeat never probes an engine itself.
+    let last = LAST_KV.lock().unwrap_or_else(|e| e.into_inner());
+    last.as_ref().filter(|(at, _)| at.elapsed() < GAUGE_KEEP).and_then(|(_, m)| m.get(instance_id).copied())
+}
 
 pub struct Node {
     pub home: PathBuf,
@@ -87,6 +96,8 @@ fn step(home: &Path, mut live: Live) -> (Live, Option<Bytes>) {
     if live.polled.is_none_or(|t| t.elapsed() >= GAUGE_EVERY) {
         live.gauges = poll_gauges(home, &rows);
         live.polled = Some(Instant::now());
+        let kv = live.gauges.iter().filter_map(|(id, (_, kv))| kv.map(|k| (id.clone(), k))).collect();
+        LAST_KV.lock().unwrap_or_else(|e| e.into_inner()).replace((Instant::now(), kv));
     }
     let now: Vec<Instance> = rows
         .into_iter()

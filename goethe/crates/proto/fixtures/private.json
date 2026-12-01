@@ -3,8 +3,8 @@
   "envelopes": [
     {
       "envelope": {
-        "ct": "Pz6DOHkCwBnG03qVDT6bYLz6-3d_aA9FDHaIhiMnmApNgV8tf2T97NhB6KI50lZPCXT5j912xUEg7Crp9bS3giTp4BCwDQC3ngSVE2LTc6LkWW5FwfBm0heuSgBEkNvtnK9m0yKlZxU4nCa73fcg_-yNcgHXGWj95BmUyeZBIyGE7m0L1HAzji-UV4JPwY9qPvtfjq8-jpE9GeYaV3pHGyeUKet02bItXHCBkm8RShCdWI92ZUipK0Qloji4umZeo029OCSB7_7ckgJECni7pJRkbgPX0cjaVe1rmQCnskJ9R0yUH59LxzbUDIjI22Xt1uN-6Xe-USKihvKZk76fuwzrx9AwaiYOmLqP33dcAwf6PfyLDYSSeOzrDfdCCz5cj2p1-23dKE77i6qx-6zvX_a1a6RcMdLfGpfswFLi-IIYceqVEbLTKwtbdPKqt5DKqW1ZVaJMwSXp2phNS1E4WxKH1XmdWCqvvyki_oUsZSXTbB0Mf021W33E",
-        "enc": "HywOEP3nTXBLX8oMbnGgmw0eSOmEMUSnoZg-gu1vVl8",
+        "ct": "NqfOibBw4HICRoVqxHTLbYi-km38MCHOimHnNSp6Y-iYQiM0GXH4cmLRHhCVPyJgFXQjbKSHjWuMJSSV-6sDrj8xiI1nyg8JoQdWkjXB1mfny6gOD8hMvMrGm7FGMEA8C5pWytSZdLRsoymfQ5ZPj7yMZNozgCuD_T8vz3cY-aNbtFnKB6_WperlgBmVbiXzuxJsl76NIqJoDy8JbgPVZwY4_7Zzaq9ZBpksjeH56HX9j7n_-Ok8Gp2sLziQBNEaJiNm2jB_rCnGliAXguqAilFa0TJlGahC8lZTrGgxvvsVbC25rpNhzj33G-1TgvYFv8dJ0XGm8GdQWRcT-m0o03ZybJ7aycAWlJnD4_ShqHNodLJ53gSVUAzMnP5rQvhtic_pu7w3xBP94QzH28W3XCKEHfjRU9xSRiG3mdV3dQZ58BmDFGw0rviIHrJ9t0L0FlwAqEya4rx03bufiyeqnOEAGrP4fI-u8BUL85XLFhGx",
+        "enc": "mpbldNbeGSgc1-WHYBMu4SO60YDhqXcis9qR-_iaAkE",
         "kind": "node",
         "ref": "node_fixture",
         "scope": "workspace",
@@ -13,7 +13,7 @@
         "ws": "org_2fixtureworkspace"
       },
       "info": "goethe-private-v1\nnode\norg_2fixtureworkspace\nworkspace\n1\nnode_fixture",
-      "plaintext": "{\"addresses\":[{\"ip\":\"192.168.1.20\",\"interface\":\"eth0\",\"scope\":\"private\",\"tunnel\":false},{\"ip\":\"100.64.7.9\",\"interface\":\"tailscale0\",\"scope\":\"vpn\",\"tunnel\":true}],\"gateway\":{\"url\":\"https://192.168.1.20:8443/v1\",\"bind\":\"0.0.0.0\",\"interface\":null,\"public_url\":null},\"gpus\":[{\"index\":0,\"uuid\":\"GPU-5f1c2b9e-0000-4000-8000-000000000001\",\"pci_bus_id\":\"0000:01:00.0\"}]}"
+      "plaintext": "{\"addresses\":[{\"ip\":\"192.168.1.20\",\"interface\":\"eth0\",\"scope\":\"private\",\"tunnel\":false},{\"ip\":\"10.8.0.2\",\"interface\":\"wg0\",\"scope\":\"vpn\",\"tunnel\":true}],\"gateway\":{\"url\":\"https://192.168.1.20:8443/v1\",\"bind\":\"0.0.0.0\",\"interface\":null,\"public_url\":null},\"gpus\":[{\"index\":0,\"uuid\":\"GPU-5f1c2b9e-0000-4000-8000-000000000001\",\"pci_bus_id\":\"0000:01:00.0\"}]}"
     },
     {
       "envelope": {

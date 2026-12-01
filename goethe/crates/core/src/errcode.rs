@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 const FILE: &str = "errors.log";
 const MAX_BYTES: usize = 64 * 1024;
-const MAX_DETAIL: usize = 120;
+const MAX_DETAIL: usize = goethe_proto::DETAIL_MAX_CHARS;
 const REPEAT_S: i64 = 86_400;
 const SEND_MAX: usize = 20;
 const SENT_KEY: &str = "errors_sent_t";
@@ -86,6 +86,7 @@ codes! {
     AskRan = "ASK_RAN",
     AskChanged = "ASK_CHANGED",
     AskDropped = "ASK_DROPPED",
+    PrivateKeyUntrusted = "PRIVATE_KEY_UNTRUSTED",
 }
 
 impl Code {
@@ -101,7 +102,10 @@ pub struct Event {
     pub t: i64,
     pub code: String,
     pub v: String,
+    #[serde(skip)]
     pub detail: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub private: Option<goethe_proto::Envelope>,
 }
 
 pub fn record(code: Code, detail: &str) {
@@ -157,11 +161,11 @@ fn rows(text: &str) -> impl Iterator<Item = Event> + '_ {
     // Lines that do not parse (a half-written one) are skipped.
     text.lines().filter_map(|l| {
         let mut f = l.splitn(4, '\t');
-        Some(Event { t: f.next()?.parse().ok()?, code: f.next()?.to_string(), v: f.next()?.to_string(), detail: f.next()?.to_string() })
+        Some(Event { t: f.next()?.parse().ok()?, code: f.next()?.to_string(), v: f.next()?.to_string(), detail: f.next()?.to_string(), private: None })
     })
 }
 
-fn scrub(detail: &str) -> String {
+pub(crate) fn scrub(detail: &str) -> String {
     // First line only; no token-looking word, address, URL, email or path (a model id such as org/name stays); at most MAX_DETAIL characters.
     let words: Vec<&str> = detail.lines().next().unwrap_or("").split_whitespace().map(redact).collect();
     words.join(" ").chars().filter(|c| !c.is_control()).take(MAX_DETAIL).collect()
