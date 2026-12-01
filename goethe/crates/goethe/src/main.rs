@@ -218,6 +218,8 @@ enum Commands {
         ep: Option<u64>,
         #[arg(long, value_name = "invariant|tolerance", value_parser = clap::builder::PossibleValuesParser::new(goethe_proto::Numerics::ALL.map(goethe_proto::Numerics::name)), help = "Kernel pack numerics, kept across restarts: invariant (the same output whatever else is batched; the pack's default) or tolerance (faster kernels within a bounded error where the pack has them). Only for models served with a kernel pack.")]
         numerics: Option<String>,
+        #[arg(long = "mem-fraction", value_name = "F", help = "Share of the memory this load may use on each of its cards, above 0 and at most 1 (such as 0.9), kept when goethe restarts it. Without it the load fills the free memory.")]
+        mem_fraction: Option<f64>,
         #[arg(long, help = "Keep --gpu, --ctx, --max-conc and the flags after -- as the model's defaults.")]
         save: bool,
         #[arg(long = "dry-run", help = "Show where the model would be placed now, and load nothing.")]
@@ -1101,6 +1103,7 @@ fn main() {
             max_conc,
             ep,
             numerics,
+            mem_fraction,
             save,
             dry_run,
             yes,
@@ -1140,6 +1143,7 @@ fn main() {
                     tp,
                     ep,
                     numerics,
+                    mem_fraction,
                     yes,
                     replica,
                     fallback,
@@ -1399,6 +1403,7 @@ struct DoLoadArgs {
     tp: Option<u64>,
     ep: Option<u64>,
     numerics: Option<String>,
+    mem_fraction: Option<f64>,
     yes: bool,
     replica: bool,
     fallback: bool,
@@ -1421,6 +1426,9 @@ fn do_load(args: DoLoadArgs) -> Result<(), String> {
     if let Some(msg) = goethe_core::sglang_infer::reserved_flag_error(&args.extra) {
         usage(msg);
     }
+    if let Some(Err(e)) = args.mem_fraction.map(goethe_proto::MemFraction::try_from) {
+        return Err(goethe_core::errcode::coded(goethe_core::errcode::Code::ModelLoad, e));
+    }
     if let Some(warning) = models::host_ram_warning(&goethe_home(), &args.model_id) {
         eprintln!("{warning}");
     }
@@ -1438,6 +1446,7 @@ fn do_load(args: DoLoadArgs) -> Result<(), String> {
         "max_conc": args.max_conc,
         "tp": args.tp,
         "numerics": args.numerics,
+        "mem_fraction": args.mem_fraction,
         "force": args.yes,
         "yes": args.yes,
         "replica": args.replica,
@@ -2457,6 +2466,7 @@ mod tests {
         assert!(parse(&["load", "org/m", "--gpu", "gpu2,gpu3", "--ctx", "4096"]).is_ok());
         assert!(parse(&["load", "org/m", "--ctx", "16777216", "--max-conc", "4096"]).is_ok(), "the maxima themselves are accepted");
         assert!(parse(&["load", "org/m", "--numerics", "tolerance"]).is_ok() && parse(&["load", "org/m", "--numerics", "fast"]).is_err());
+        assert!(parse(&["load", "org/m", "--mem-fraction", "0.9"]).is_ok() && parse(&["load", "org/m", "--mem-fraction", "most"]).is_err());
         for bad in [["--ctx", "0"], ["--ctx", "16777217"], ["--max-conc", "0"], ["--max-conc", "18446744073709551615"]] {
             assert!(parse(&["load", "org/m", bad[0], bad[1]]).is_err(), "{bad:?}");
             assert!(parse(&["install", "org/m", bad[0], bad[1]]).is_err(), "{bad:?}");

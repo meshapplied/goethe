@@ -345,7 +345,7 @@ pub(super) fn refit(s: &mut Starting) -> Result<String, String> {
     foreign::wait_released(&s.gpus, &stopped.pids, GPU_RELEASE_WAIT);
     wait_vram_back(&s.gpus, s.plan_free - 1.0);
     let (ctx0, conc0) = (s.ctx, s.max_conc);
-    let (tight, free) = tightest_free(&s.gpus)?;
+    let (tight, free, _) = tightest_free(&s.gpus, s.params.mem_fraction)?;
     let ceiling = ChooserInput { ctx: ctx0, max_conc: conc0, ..s.input.clone() };
     let budget = |t: &ChooserInput| chooser::with_learned(chooser::need(t, s.tp as usize, &s.cc), s.learned);
     let Some((ctx, conc, need)) = chooser::settle(&ceiling, |t| {
@@ -376,11 +376,18 @@ pub(super) fn refit(s: &mut Starting) -> Result<String, String> {
     Ok(if reduced.is_empty() { String::new() } else { format!(" at {}", reduced.join(", ")) })
 }
 
-fn tightest_free(gpus: &[u32]) -> Result<(u32, f64), String> {
-    // The GPU of the set with the least free VRAM now, and that free figure in GB. O(gpus * visible GPUs).
+fn tightest_free(gpus: &[u32], frac: Option<goethe_proto::MemFraction>) -> Result<(u32, f64, f64), String> {
+    // The GPU of the set with the least memory for the fit now, that figure in GB (net of what a pinned fraction holds back), and the set's least free GB (what the engine sees). O(gpus * visible GPUs).
     let snap = foreign::snapshot()?;
-    let free_of = |g: u32| snap.iter().find(|x| x.index == g).map_or(0.0, |x| x.free_mb as f64 / 1024.0);
-    gpus.iter().map(|g| (*g, free_of(*g))).min_by(|a, b| a.1.total_cmp(&b.1)).ok_or_else(|| "no GPU".to_string())
+    let free_of = |g: &u32| {
+        let x = snap.iter().find(|x| x.index == *g);
+        let free = x.map_or(0.0, |x| x.free_mb as f64 / 1024.0);
+        let held = x.map_or(0.0, |x| calc::held_back_gb(x.total_mb as f64 / 1024.0, frac.map(f64::from)));
+        (*g, (free - held).max(0.0), free)
+    };
+    let all: Vec<(u32, f64, f64)> = gpus.iter().map(free_of).collect();
+    let tight = all.iter().min_by(|a, b| a.1.total_cmp(&b.1)).ok_or_else(|| "no GPU".to_string())?;
+    Ok((tight.0, tight.1, all.iter().map(|a| a.2).fold(f64::INFINITY, f64::min)))
 }
 
 pub(super) fn respawn(s: &mut Starting, need: Need, move_port: bool) -> Result<(), String> {
@@ -390,8 +397,8 @@ pub(super) fn respawn(s: &mut Starting, need: Need, move_port: bool) -> Result<(
     if !stopped.survivors.is_empty() {
         return Err("the previous engine survived SIGKILL; not respawning over it".to_string());
     }
-    let (tight, free) = tightest_free(&s.gpus)?;
-    if let Some(why) = shortfall(&need, tight, free) {
+    let (tight, fit_free, free) = tightest_free(&s.gpus, s.params.mem_fraction)?;
+    if let Some(why) = shortfall(&need, tight, fit_free) {
         return Err(why);
     }
     if load_slot::is_cancelled(&s.cancel) {
@@ -430,6 +437,7 @@ pub(super) fn respawn(s: &mut Starting, need: Need, move_port: bool) -> Result<(
         max_conc: s.max_conc,
         pool_tokens: chooser::kv_tokens(s.ctx, s.max_conc, s.input.floor),
         numerics: s.params.numerics,
+        mem_fraction: s.params.mem_fraction,
         tp: s.tp,
         mem_frac,
         gpus: &s.gpus,

@@ -98,16 +98,17 @@ pub fn placement_inputs(
     managed: &HashSet<i32>,
     live: &HashSet<String>,
     denied: &HashSet<u32>,
+    mem_fraction: Option<f64>,
     reserved_gb: impl Fn(u32) -> f64,
 ) -> Vec<GpuPlacementInput> {
-    // Placement view of the live GPUs: denied ones dropped, free VRAM net of STARTING reservations.
+    // Placement view of the live GPUs: denied ones dropped, free VRAM net of STARTING reservations and of what a pinned memory fraction holds back.
     snap.iter()
         .filter(|g| !denied.contains(&g.index))
         .map(|g| GpuPlacementInput {
             index: g.index,
             cc: g.compute_capability.clone(),
             foreign_process: g.procs.iter().any(|(p, _)| !foreign::is_ours(*p, managed, live)),
-            free_vram_mb: (g.free_mb as f64 - reserved_gb(g.index) * 1024.0).max(0.0) as u64,
+            free_vram_mb: (g.free_mb as f64 - (reserved_gb(g.index) + crate::calc::held_back_gb(g.total_mb as f64 / 1024.0, mem_fraction)) * 1024.0).max(0.0) as u64,
         })
         .collect()
 }
@@ -297,12 +298,16 @@ mod tests {
             name: "g".to_string(),
             compute_capability: "12.0".to_string(),
             free_mb: 20480,
+            total_mb: 32768,
             procs,
         };
         let snap = vec![live(2, vec![(i32::MAX - 7, 100)]), live(3, Vec::new()), live(4, Vec::new())];
         let denied = HashSet::from([4u32]);
-        let got = placement_inputs(&snap, &HashSet::new(), &HashSet::new(), &denied, |g| if g == 3 { 5.0 } else { 0.0 });
+        let ledger = |g| if g == 3 { 5.0 } else { 0.0 };
+        let got = placement_inputs(&snap, &HashSet::new(), &HashSet::new(), &denied, None, ledger);
         assert_eq!(got, vec![inp(2, true, 20480), inp(3, false, 15360)]);
+        let half = placement_inputs(&snap, &HashSet::new(), &HashSet::new(), &denied, Some(0.5), ledger);
+        assert_eq!(half, vec![inp(2, true, 4096), inp(3, false, 0)], "a fraction of 0.5 leaves 16 GB of each 32 GB card to the load, less what is used");
     }
 
     #[test]

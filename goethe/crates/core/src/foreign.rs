@@ -14,6 +14,7 @@ pub struct GpuLive {
     pub name: String,
     pub compute_capability: String,
     pub free_mb: u64,
+    pub total_mb: u64,
     pub procs: Vec<(i32, u64)>,
 }
 
@@ -55,12 +56,13 @@ pub fn snapshot() -> Result<Vec<GpuLive>, String> {
     {
         // macOS shows no per-process GPU use, so a Mac's one GPU lists no processes.
         let g = crate::apple::gpu(&[]);
-        return Ok(vec![GpuLive { index: 0, name: g.name, compute_capability: g.compute_capability, free_mb: g.vram_free_mb, procs: Vec::new() }]);
+        return Ok(vec![GpuLive { index: 0, name: g.name, compute_capability: g.compute_capability, free_mb: g.vram_free_mb, total_mb: g.vram_total_mb, procs: Vec::new() }]);
     }
     let nvml = crate::nvidia_driver::nvml()?;
     let count = nvml.device_count().map_err(|e| format!("device count: {e}"))?;
     let mut out = Vec::new();
     for index in 0..count {
+        let (total_mb, free_mb) = hw::gpu_mem_mb_live(index)?;
         let dev = nvml
             .device_by_index(index)
             .map_err(|e| format!("device {index}: {e}"))?;
@@ -70,7 +72,8 @@ pub fn snapshot() -> Result<Vec<GpuLive>, String> {
             compute_capability: dev
                 .cuda_compute_capability()
                 .map_or_else(|_| String::new(), |c| format!("{}.{}", c.major, c.minor)),
-            free_mb: hw::gpu_free_mb_live(index)?,
+            free_mb,
+            total_mb,
             procs: device_procs(&dev),
         });
     }

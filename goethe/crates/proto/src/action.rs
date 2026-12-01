@@ -130,6 +130,32 @@ impl Numerics {
 }
 
 #[cfg_attr(test, derive(schemars::JsonSchema))]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "f64", into = "f64")]
+pub struct MemFraction(f64);
+
+impl Eq for MemFraction {}
+
+impl TryFrom<f64> for MemFraction {
+    type Error = String;
+
+    fn try_from(f: f64) -> Result<Self, String> {
+        // The share of each GPU's memory a load may fill: above 0 and at most 1 (NaN fails both).
+        if f > 0.0 && f <= 1.0 {
+            Ok(MemFraction(f))
+        } else {
+            Err(format!("memory fraction {f} is out of range: give a number above 0 and at most 1, such as 0.9"))
+        }
+    }
+}
+
+impl From<MemFraction> for f64 {
+    fn from(f: MemFraction) -> f64 {
+        f.0
+    }
+}
+
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ModelLoad {
@@ -144,6 +170,8 @@ pub struct ModelLoad {
     pub tp: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub numerics: Option<Numerics>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mem_fraction: Option<MemFraction>,
 }
 
 #[cfg_attr(test, derive(schemars::JsonSchema))]
@@ -384,7 +412,7 @@ mod tests {
     #[test]
     fn every_catalog_example_parses_with_its_kind_and_round_trips() {
         let good = entries(include_str!("../fixtures/actions.json"));
-        assert_eq!(good.len(), 19);
+        assert_eq!(good.len(), 20);
         for (name, args) in good {
             let action = Action::parse(&name, &args).unwrap_or_else(|| panic!("{name} should parse"));
             assert_eq!(action.name(), name);
@@ -415,5 +443,8 @@ mod tests {
             assert_eq!((serde_json::to_value(n).unwrap(), Numerics::parse(n.name())), (json!(n.name()), Some(n)));
         }
         assert_eq!(Numerics::parse("fast"), None);
+        for (f, ok) in [(0.0, false), (f64::MIN_POSITIVE, true), (0.9, true), (1.0, true), (1.0 + f64::EPSILON, false), (-0.5, false), (f64::NAN, false)] {
+            assert_eq!(MemFraction::try_from(f).is_ok(), ok, "{f}");
+        }
     }
 }

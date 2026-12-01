@@ -436,6 +436,16 @@
           "help": "Kernel pack numerics, kept across restarts: invariant (the same output whatever else is batched; the pack's default) or tolerance (faster kernels within a bounded error where the pack has them). Only for models served with a kernel pack."
         },
         {
+          "id": "mem_fraction",
+          "kind": "flag",
+          "long": "mem-fraction",
+          "value_name": "F",
+          "value": "number",
+          "required": false,
+          "multiple": false,
+          "help": "Share of the memory this load may use on each of its cards, above 0 and at most 1 (such as 0.9), kept when goethe restarts it. Without it the load fills the free memory."
+        },
+        {
           "id": "save",
           "kind": "flag",
           "long": "save",
