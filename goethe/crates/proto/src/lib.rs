@@ -13,7 +13,7 @@ mod webauthn;
 pub mod testkit;
 
 pub use action::{
-    Action, Allow, Empty, Expose, ExposeMode, Gpus, Kind, KeyCreate, KeyRef, KeyRotate, ModelInstall, ModelLoad, ModelRef,
+    Action, Allow, Empty, Expose, ExposeMode, Gpus, Kind, KeyCreate, KeyRef, KeyRotate, MemFraction, ModelInstall, ModelLoad, ModelRef,
     ModelUnload, Numerics, Share, TrustAdd, Update,
 };
 pub use command::{prepare, verify, verify_sealed, Batch, BATCH_SCHEMA, COMMAND_SCHEMA, Command, CommandEvent, Expect, Policy, Prepared, Refusal, SignedCommand, TrustEntry, Verified, RESULT_DROPPED, RESULT_MAX_BYTES};

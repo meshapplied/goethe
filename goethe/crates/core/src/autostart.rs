@@ -13,11 +13,11 @@ pub fn mark_desired(con: &Connection, params: &LoadParams) -> rusqlite::Result<(
     let extra = serde_json::to_string(&params.extra_sglang_args).unwrap_or_else(|_| "[]".to_string());
     let slot = params.slot_key.clone().unwrap_or_else(|| params.model_id.clone());
     con.execute(
-        "INSERT INTO desired_loads (slot_key, model_id, gpus, ctx, max_conc, tp, extra_sglang_args, numerics)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+        "INSERT INTO desired_loads (slot_key, model_id, gpus, ctx, max_conc, tp, extra_sglang_args, numerics, mem_fraction)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
          ON CONFLICT(slot_key) DO UPDATE SET model_id = excluded.model_id, gpus = excluded.gpus,
            ctx = excluded.ctx, max_conc = excluded.max_conc, tp = excluded.tp,
-           extra_sglang_args = excluded.extra_sglang_args, numerics = excluded.numerics",
+           extra_sglang_args = excluded.extra_sglang_args, numerics = excluded.numerics, mem_fraction = excluded.mem_fraction",
         rusqlite::params![
             slot,
             params.model_id,
@@ -27,6 +27,7 @@ pub fn mark_desired(con: &Connection, params: &LoadParams) -> rusqlite::Result<(
             params.tp.map(|c| c as i64),
             extra,
             params.numerics.map(goethe_proto::Numerics::name),
+            params.mem_fraction.map(f64::from),
         ],
     )?;
     Ok(())
@@ -78,7 +79,7 @@ fn desired_rows(con: &Connection) -> Result<Vec<LoadParams>, String> {
     // Desired slots in creation order, as load parameters for restore.
     let mut stmt = con
         .prepare(
-            "SELECT model_id, gpus, ctx, max_conc, tp, extra_sglang_args, slot_key, numerics FROM desired_loads
+            "SELECT model_id, gpus, ctx, max_conc, tp, extra_sglang_args, slot_key, numerics, mem_fraction FROM desired_loads
              ORDER BY created_at, rowid",
         )
         .map_err(|e| e.to_string())?;
@@ -104,6 +105,7 @@ fn desired_rows(con: &Connection) -> Result<Vec<LoadParams>, String> {
                 slot_key: r.get(6)?,
                 replica: false,
                 numerics: r.get::<_, Option<String>>(7)?.as_deref().and_then(goethe_proto::Numerics::parse),
+                mem_fraction: r.get::<_, Option<f64>>(8)?.and_then(|f| goethe_proto::MemFraction::try_from(f).ok()),
             })
         })
         .map_err(|e| e.to_string())?;
@@ -128,6 +130,7 @@ mod tests {
             slot_key: Some(slot.to_string()),
             replica: false,
             numerics: None,
+            mem_fraction: None,
         }
     }
 
@@ -153,13 +156,15 @@ mod tests {
     }
 
     #[test]
-    fn a_pinned_numerics_is_restored_with_its_slot() {
+    fn pinned_numerics_and_memory_fraction_are_restored_with_their_slot() {
         let td = tempfile::tempdir().unwrap();
         let con = db::open(td.path()).unwrap();
-        mark_desired(&con, &LoadParams { numerics: Some(goethe_proto::Numerics::Tolerance), ..params("t|3|0", 4096) }).unwrap();
+        let half = goethe_proto::MemFraction::try_from(0.5).ok();
+        mark_desired(&con, &LoadParams { numerics: Some(goethe_proto::Numerics::Tolerance), mem_fraction: half, ..params("t|3|0", 4096) }).unwrap();
         mark_desired(&con, &params("n|3|0", 4096)).unwrap();
-        let got: Vec<_> = desired_rows(&con).unwrap().into_iter().map(|p| (p.slot_key.unwrap(), p.numerics)).collect();
-        assert_eq!(got, [("t|3|0".to_string(), Some(goethe_proto::Numerics::Tolerance)), ("n|3|0".to_string(), None)]);
-        assert_eq!(crate::supervisor::load_params_for_slot(&con, "t|3|0", "t").unwrap().numerics, Some(goethe_proto::Numerics::Tolerance));
+        let got: Vec<_> = desired_rows(&con).unwrap().into_iter().map(|p| (p.slot_key.unwrap(), p.numerics, p.mem_fraction)).collect();
+        assert_eq!(got, [("t|3|0".to_string(), Some(goethe_proto::Numerics::Tolerance), half), ("n|3|0".to_string(), None, None)]);
+        let slot = crate::supervisor::load_params_for_slot(&con, "t|3|0", "t").unwrap();
+        assert_eq!((slot.numerics, slot.mem_fraction), (Some(goethe_proto::Numerics::Tolerance), half));
     }
 }

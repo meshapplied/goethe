@@ -191,6 +191,10 @@
         ],
         "type": "object"
       },
+      "MemFraction": {
+        "format": "double",
+        "type": "number"
+      },
       "ModelInstall": {
         "additionalProperties": false,
         "properties": {
@@ -243,6 +247,16 @@
             "type": [
               "integer",
               "null"
+            ]
+          },
+          "mem_fraction": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/MemFraction"
+              },
+              {
+                "type": "null"
+              }
             ]
           },
           "model_id": {

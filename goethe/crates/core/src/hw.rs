@@ -463,16 +463,19 @@ pub fn managed_vram_listed_mb(gpu_index: u32, managed: &HashSet<i32>) -> Result<
 }
 
 #[cfg_attr(target_os = "macos", allow(unreachable_code))]
-pub fn gpu_free_mb_live(gpu_index: u32) -> Result<u64, String> {
+pub fn gpu_mem_mb_live(gpu_index: u32) -> Result<(u64, u64), String> {
+    // Total and free memory in MB; on shared memory both leave the host its reserve.
     #[cfg(target_os = "macos")]
     {
         let _ = gpu_index;
-        return Ok(crate::apple::gpu(&[]).vram_free_mb);
+        let g = crate::apple::gpu(&[]);
+        return Ok((g.vram_total_mb, g.vram_free_mb));
     }
     let nvml = crate::nvidia_driver::nvml()?;
     let dev = nvml.device_by_index(gpu_index).map_err(|e| format!("device {gpu_index}: {e}"))?;
-    let (_, _, free, unified) = memory_from_nvml_or_unified(dev.memory_info())?;
-    Ok(if unified { free.saturating_sub(UNIFIED_OS_RESERVE_GB * 1024) } else { free })
+    let (total, _, free, unified) = memory_from_nvml_or_unified(dev.memory_info())?;
+    let reserve = if unified { UNIFIED_OS_RESERVE_GB * 1024 } else { 0 };
+    Ok((total.saturating_sub(reserve), free.saturating_sub(reserve)))
 }
 
 #[cfg_attr(target_os = "macos", allow(unreachable_code))]

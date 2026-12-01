@@ -11,6 +11,7 @@ pub const ENGINE: super::Engine = super::Engine {
     params: None,
     routes: &["/chat/completions", "/completions", "/embeddings", "/audio/transcriptions", "/messages", "/messages/count_tokens", "/responses"],
     numerics: true,
+    mem_fraction: false,
     prebuilt: false,
     command: goethe_engine_command,
 };
@@ -149,6 +150,16 @@ mod tests {
             let e = command(&EngineSpec { numerics: Some(goethe_proto::Numerics::Invariant), ..test_spec(d.path(), &card, &[3]) }).unwrap_err();
             assert!(e.contains("--numerics invariant needs a kernel pack"), "{plain}: {e}");
         }
+    }
+
+    #[test]
+    fn a_pinned_mem_fraction_is_refused_since_the_engine_sizes_its_pool_to_all_free_memory() {
+        let d = model_dir(&["t.gguf"]);
+        let half = goethe_proto::MemFraction::try_from(0.5).ok();
+        let run = |rt: &str| command(&EngineSpec { mem_fraction: half, ..test_spec(d.path(), &toml::from_str(&format!("runtime = \"{rt}\"")).unwrap(), &[3]) }).map(|c| c.get_args().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>());
+        assert!(run("goethe-engine").unwrap_err().contains("--mem-fraction 0.5 needs"));
+        let a = run("sglang").unwrap();
+        assert_eq!(a[a.iter().position(|x| x == "--mem-fraction-static").unwrap() + 1], "0.500000", "SGLang takes the static share goethe fitted");
     }
 
     #[test]

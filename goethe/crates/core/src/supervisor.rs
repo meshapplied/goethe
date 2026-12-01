@@ -89,6 +89,8 @@ pub struct LoadParams {
     pub replica: bool,
     #[serde(default)]
     pub numerics: Option<goethe_proto::Numerics>,
+    #[serde(default)]
+    pub mem_fraction: Option<goethe_proto::MemFraction>,
 }
 
 struct InstRow {
@@ -312,8 +314,9 @@ fn plan_and_start(req: &LoadReq, con: &Connection) -> Result<Step, LoadErr> {
     }
     let managed = placement::managed_pids(con);
     let live = placement::live_instance_ids(con);
-    let netted = placement::placement_inputs(&snap, &managed, &live, &req.denied, coordinator::reserved_gb);
-    let raw = placement::placement_inputs(&snap, &managed, &live, &req.denied, |_| 0.0);
+    let frac = req.params.mem_fraction.map(f64::from);
+    let netted = placement::placement_inputs(&snap, &managed, &live, &req.denied, frac, coordinator::reserved_gb);
+    let raw = placement::placement_inputs(&snap, &managed, &live, &req.denied, frac, |_| 0.0);
     if let Some(tp) = req.pinned_tp {
         placement::ensure_eligible_for_tp(&netted, tp, &req.denied).map_err(err1)?;
     }
@@ -326,7 +329,7 @@ fn plan_and_start(req: &LoadReq, con: &Connection) -> Result<Step, LoadErr> {
     let plan = match chooser::plan_with(&base, &netted, req.hw.as_ref(), tp, pinned, &learned_at) {
         Ok(plan) => plan,
         Err(e) => chooser::plan_with(&base, &raw, req.hw.as_ref(), tp, pinned, &learned_at)
-            .map_err(|_| missing_error(e.message, &foreign::foreign_on(&snap, &e.gpus, &managed, &live)))?,
+            .map_err(|_| missing_error(within_fraction(e.message, frac), &foreign::foreign_on(&snap, &e.gpus, &managed, &live)))?,
     };
     let busy = coordinator::busy(&plan.gpus);
     let free: HashMap<u32, f64> = plan
@@ -338,7 +341,8 @@ fn plan_and_start(req: &LoadReq, con: &Connection) -> Result<Step, LoadErr> {
         })
         .collect();
     let gpu_name = gpu_name(&snap, plan.gpus[0]);
-    let min_free = free.values().copied().fold(f64::INFINITY, f64::min);
+    let total_gb = |g: &u32| snap.iter().find(|s| s.index == *g).map_or(0.0, |s| s.total_mb as f64 / 1024.0);
+    let min_free = plan.gpus.iter().map(|g| free[g] + calc::held_back_gb(total_gb(g), frac)).fold(f64::INFINITY, f64::min);
     let mut card = req.card.clone();
     if plan.disable_marlin {
         set_card_env(&mut card, "GOETHE_MARLIN", "0");
@@ -349,7 +353,7 @@ fn plan_and_start(req: &LoadReq, con: &Connection) -> Result<Step, LoadErr> {
     let found = foreign::foreign_on(&snap, &plan.gpus, &managed, &live);
     let short = plan.gpus.iter().find_map(|g| shortfall(&need, *g, free[g]));
     if let (Some(why), false) = (short, busy) {
-        return Err(missing_error(why, &found));
+        return Err(missing_error(within_fraction(why, frac), &found));
     }
     if !found.is_empty() && !(req.params.force || req.params.yes) {
         return Err((3, foreign::notice(&found, &free, need.total()), json!({ "foreign": found })));
@@ -432,6 +436,14 @@ fn copy_mismatch(params: &LoadParams, pinned: &[u32], gpus: &str, ctx_len: i64) 
     out
 }
 
+fn within_fraction(why: String, frac: Option<f64>) -> String {
+    // Under a pinned memory fraction the free figures are what it leaves the load, so the refusal says so.
+    match frac {
+        Some(f) => format!("{why} (within --mem-fraction {f}; raise it, or leave it unset to fill the card)"),
+        None => why,
+    }
+}
+
 fn missing_error(message: String, holders: &[Foreign]) -> LoadErr {
     let mut lines = vec![message];
     lines.extend(foreign::holder_lines(holders));
@@ -472,6 +484,7 @@ fn start_engine(req: &LoadReq, con: &Connection, plan: &LoadPlan, fit: FitSpawn)
         max_conc: plan.max_conc,
         pool_tokens: chooser::kv_tokens(plan.ctx, plan.max_conc, chooser::card_floor(&card)),
         numerics: req.params.numerics,
+        mem_fraction: req.params.mem_fraction,
         tp,
         mem_frac,
         gpus: &plan.gpus,
@@ -1058,7 +1071,7 @@ fn watchdog_may_restart(con: &Connection, slot_key: &str) -> bool {
 pub(crate) fn load_params_for_slot(con: &Connection, slot_key: &str, model_id: &str) -> Option<LoadParams> {
     // Load parameters recorded for exactly this desired slot.
     con.query_row(
-        "SELECT gpus, ctx, max_conc, tp, extra_sglang_args, numerics FROM desired_loads WHERE slot_key = ?1",
+        "SELECT gpus, ctx, max_conc, tp, extra_sglang_args, numerics, mem_fraction FROM desired_loads WHERE slot_key = ?1",
         [slot_key],
         |r| {
             Ok(LoadParams {
@@ -1074,6 +1087,7 @@ pub(crate) fn load_params_for_slot(con: &Connection, slot_key: &str, model_id: &
                 slot_key: Some(slot_key.to_string()),
                 replica: false,
                 numerics: r.get::<_, Option<String>>(5)?.as_deref().and_then(goethe_proto::Numerics::parse),
+                mem_fraction: r.get::<_, Option<f64>>(6)?.and_then(|f| goethe_proto::MemFraction::try_from(f).ok()),
             })
         },
     )
@@ -1288,6 +1302,7 @@ mod tests {
                 slot_key: Some("m|0|0".to_string()),
                 replica: false,
                 numerics: None,
+                mem_fraction: None,
             };
             let (code, msg, _) = handle_load(params).unwrap_err();
             assert_eq!(code, 1);
@@ -1354,6 +1369,7 @@ mod tests {
             slot_key: None,
             replica,
             numerics: None,
+            mem_fraction: None,
         }
     }
 
@@ -1463,11 +1479,21 @@ mod tests {
             name: "g".to_string(),
             compute_capability: "12.0".to_string(),
             free_mb: 1,
+            total_mb: 1,
             procs: Vec::new(),
         };
         let snap = vec![live(2), live(3)];
         assert_eq!(gpu_name(&snap, 3), "g");
         assert_eq!(gpu_name(&snap, 9), "gpu");
+    }
+
+    #[test]
+    fn a_load_request_with_a_memory_fraction_out_of_range_is_refused_at_the_boundary() {
+        let load = |f: f64| serde_json::from_value::<LoadParams>(json!({"model_id": "m", "mem_fraction": f}));
+        assert_eq!(load(0.9).unwrap().mem_fraction.map(f64::from), Some(0.9));
+        for bad in [0.0, 1.5, -1.0] {
+            assert!(load(bad).unwrap_err().to_string().contains("out of range"), "{bad}");
+        }
     }
 
     #[test]
