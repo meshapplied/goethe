@@ -230,6 +230,7 @@ pub struct Approved {
     pub node_token: Secret,
     pub workspace: Workspace,
     pub trust_root: Option<TrustRoot>,
+    pub pairing: Option<goethe_proto::Pairing>,
 }
 
 impl Approved {
@@ -330,6 +331,8 @@ fn parse_approved(v: &Value) -> Result<Approved, ApiError> {
         workspace: RawWorkspace,
         #[serde(default)]
         trust_root: Option<Value>,
+        #[serde(default)]
+        pairing: Option<Value>,
     }
     let r: Raw = serde_json::from_value(v.clone()).map_err(|_| malformed("the approval did not carry node_id, node_token and workspace {id, name}"))?;
     if !valid_id(&r.node_id) {
@@ -346,6 +349,7 @@ fn parse_approved(v: &Value) -> Result<Approved, ApiError> {
         node_token: Secret::new(r.node_token),
         workspace: Workspace { id: r.workspace.id, name: clean_text(&r.workspace.name, 128) },
         trust_root: r.trust_root.and_then(|t| serde_json::from_value(t).ok()),
+        pairing: r.pairing.and_then(|p| serde_json::from_value(p).ok()),
     })
 }
 
@@ -512,10 +516,15 @@ mod tests {
     }
 
     #[test]
-    fn enroll_sends_no_hostname() {
-        let m = mock::serve(vec![(200, approved_json())]);
+    fn enroll_sends_no_hostname_and_reads_the_creators_pairing() {
+        let pk = goethe_proto::testkit::Passkey::browser("b1");
+        let c = goethe_proto::pair_challenge("b1", &pk.public_key_b64(), "u1", goethe_proto::Kind::Trust);
+        let pairing = goethe_proto::Pairing { key_id: "b1".into(), public_key: pk.public_key_b64(), kind: pk.kind, user_id: "u1".into(), cap: goethe_proto::Kind::Trust, assertion: pk.assert(&c, goethe_proto::RP_ID, goethe_proto::CONSOLE_ORIGIN, true) };
+        let with = format!(r#"{{"status":"approved","node_id":"n1","node_token":"{TOKEN}","workspace":{{"id":"w1","name":"Lab"}},"pairing":{}}}"#, serde_json::to_string(&pairing).unwrap());
+        let m = mock::serve(vec![(200, with), (200, approved_json())]);
         let c = Client::new(&m.url, Duration::from_secs(5)).unwrap();
-        c.enroll(&Secret::new("msh_ak_x"), "fp", &Secret::new("gik_install"), &node()).unwrap();
+        assert_eq!(c.enroll(&Secret::new("msh_ak_x"), "fp", &Secret::new("gik_install"), &node()).unwrap().pairing, Some(pairing));
+        assert_eq!(c.enroll(&Secret::new("msh_ak_x"), "fp", &Secret::new("gik_install"), &node()).unwrap().pairing, None, "an older auth key has none");
         let body: Value = serde_json::from_str(&m.seen.lock().unwrap()[0].body).unwrap();
         assert!(body.get("hostname").is_none() && body["fingerprint"] == "fp");
     }

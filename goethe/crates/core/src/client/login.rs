@@ -189,18 +189,30 @@ fn pin_root(home: &Path, root: &TrustRoot, device_code: &Secret, node: &InstallK
     Ok(goethe_proto::key_fingerprint(&root.public_key))
 }
 
+fn pin_link(home: &Path, root: Option<TrustRoot>, pairing: Option<goethe_proto::Pairing>, linked: Option<(&Secret, &InstallKey)>) -> Option<Result<(String, String), String>> {
+    // Whom a new link pins: the approver of a device code (their signature over this code and install), or for an auth key the pairing its creator signed in the console; an auth key without one pins nobody and says so.
+    match (linked, root, pairing) {
+        (Some((code, node)), Some(root), _) => Some(pin_root(home, &root, code, node).map(|fp| (format!("approver's key ({})", link::clean_text(&root.user_id, 64)), fp))),
+        (Some(_), None, _) => None,
+        (None, _, Some(p)) => Some(
+            crate::client::remote::pin_pairing(home, p, "login", crate::sys::unix_ms())
+                .map(|t| (format!("auth key creator's key ({})", link::clean_text(&t.user_id, 64)), goethe_proto::key_fingerprint(&t.public_key))),
+        ),
+        (None, _, None) => Some(Err("this auth key carries no signed pairing, so no key was pinned".into())),
+    }
+}
+
 fn finish(home: &Path, approved: Approved, url: &str, linked: Option<(&Secret, &InstallKey)>) -> Result<(), String> {
     // Store the credentials, pin the approver's passkey when the console sent one, tell goethed, and report the first heartbeat when goethed is up.
-    let root = approved.trust_root.clone();
+    let (root, pairing) = (approved.trust_root.clone(), approved.pairing.clone());
     let creds = approved.into_credentials(url);
     link::save_credentials(home, &creds)?;
     let ws = link::clean_text(&creds.workspace.name, 64);
     println!("{} this node to workspace {ws} on {url}.", paint("Linked", Color::Green));
-    if let (Some(root), Some((code, node))) = (root, linked) {
-        match pin_root(home, &root, code, node) {
-            Ok(fp) => println!("Pinned the approver's passkey ({}); check the console shows the same fingerprint: {}", link::clean_text(&root.user_id, 64), paint(&fp, Color::Bold)),
-            Err(e) => println!("{e}; remote changes from the console stay off until a passkey is paired (goethe remote trust add)."),
-        }
+    match pin_link(home, root, pairing, linked) {
+        Some(Ok((who, fp))) => println!("Pinned the {who}; check the console shows the same fingerprint: {}", paint(&fp, Color::Bold)),
+        Some(Err(e)) => println!("{e}; remote changes from the console stay off until a passkey is paired (goethe remote trust add)."),
+        None => {}
     }
     if !link::poke_daemon() {
         if crate::service::goethed_running() {
@@ -479,6 +491,34 @@ mod tests {
     }
 
     #[test]
+    fn an_auth_key_link_pins_its_creators_signed_pairing_and_nothing_else() {
+        use goethe_proto::testkit::Passkey;
+        use goethe_proto::{Kind, Pairing};
+        let pairing = |pk: &Passkey, cap: Kind| {
+            let c = goethe_proto::pair_challenge(&pk.key_id, &pk.public_key_b64(), "u1", cap);
+            Pairing { key_id: pk.key_id.clone(), public_key: pk.public_key_b64(), kind: pk.kind, user_id: "u1".into(), cap, assertion: pk.assert(&c, goethe_proto::RP_ID, goethe_proto::CONSOLE_ORIGIN, true) }
+        };
+        for pk in [Passkey::new("k1"), Passkey::browser("b1")] {
+            let dir = tempfile::tempdir().unwrap();
+            let home = dir.path();
+            let mut raised = pairing(&pk, Kind::Change);
+            raised.cap = Kind::Trust;
+            assert!(matches!(pin_link(home, None, Some(raised), None), Some(Err(_))), "a tampered pairing");
+            assert!(matches!(pin_link(home, None, None, None), Some(Err(e)) if e.contains("no signed pairing")), "an older auth key");
+            assert!(crate::client::remote::status(home).trust.is_empty(), "nothing pinned");
+            let (who, fp) = pin_link(home, None, Some(pairing(&pk, Kind::Trust)), None).unwrap().unwrap();
+            assert!(who.contains("u1") && fp == goethe_proto::key_fingerprint(&pk.public_key_b64()));
+            let pinned = crate::client::remote::status(home).trust;
+            assert_eq!((pinned.len(), pinned[0].kind, pinned[0].cap), (1, pk.kind, Kind::Trust));
+            assert_eq!(crate::client::remote::load(home).unwrap().log[0].by, "login");
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let node = link::node_key(&dir.path().join("h")).unwrap();
+        let p = pairing(&Passkey::new("k9"), Kind::Trust);
+        assert!(pin_link(dir.path(), None, Some(p), Some((&Secret::new("dc"), &node))).is_none(), "a device code link without a trust root ignores a pairing");
+    }
+
+    #[test]
     fn the_login_code_says_how_long_it_lives() {
         assert_eq!(lifetime(900), "15 minutes");
         assert_eq!(lifetime(90), "1 minute");
@@ -503,7 +543,7 @@ mod tests {
     }
 
     fn approved() -> Approved {
-        Approved { node_id: "n1".into(), node_token: Secret::new("mesh_node_cccccccccccccccc"), workspace: Workspace { id: "w".into(), name: "Lab".into() }, trust_root: None }
+        Approved { node_id: "n1".into(), node_token: Secret::new("mesh_node_cccccccccccccccc"), workspace: Workspace { id: "w".into(), name: "Lab".into() }, trust_root: None, pairing: None }
     }
 
     fn run(replies: Vec<Result<Poll, ApiError>>, s: &Started, cancel_after: Option<usize>) -> (Result<Approved, WaitError>, Vec<Duration>, usize) {

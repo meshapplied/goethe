@@ -128,11 +128,16 @@ pub fn unpin(home: &Path, key_id: &str, by: &str, t_ms: u64) -> Result<TrustEntr
 pub fn add_pairing(home: &Path, text: &str, now_ms: u64) -> Result<TrustEntry, String> {
     // goethe remote trust add: the console's pairing string, signed by the passkey it names over its key, user and cap.
     let p = Pairing::decode(text).ok_or("that is not a pairing string; copy it again from the console")?;
+    pin_pairing(home, p, LOCAL, now_ms)
+}
+
+pub fn pin_pairing(home: &Path, p: Pairing, by: &str, now_ms: u64) -> Result<TrustEntry, String> {
+    // A pairing pinned only when the credential it names (passkey or browser key, by its kind) signed it over its key, user and cap; also the auth key creator's pairing an enroll carries.
     if !p.signed(&p.pair_challenge(), RP_ID, CONSOLE_ORIGIN) {
         return Err("the pairing string's signature does not verify; nothing was pinned".into());
     }
     let entry = TrustEntry { key_id: p.key_id, public_key: p.public_key, kind: p.kind, user_id: p.user_id.clone(), cap: p.cap, added_by: p.user_id, added_ms: now_ms };
-    pin(home, entry.clone(), LOCAL)?;
+    pin(home, entry.clone(), by)?;
     Ok(entry)
 }
 

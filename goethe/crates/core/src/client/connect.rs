@@ -225,7 +225,7 @@ mod tests {
     use tokio::sync::oneshot;
 
     fn linked(home: &Path) -> String {
-        let approved = Approved { node_id: "n1".into(), node_token: Secret::new("mesh_node_cccccccccccccccc"), workspace: Workspace { id: "w1".into(), name: "Lab".into() }, trust_root: None };
+        let approved = Approved { node_id: "n1".into(), node_token: Secret::new("mesh_node_cccccccccccccccc"), workspace: Workspace { id: "w1".into(), name: "Lab".into() }, trust_root: None, pairing: None };
         link::save_credentials(home, &approved.into_credentials("http://127.0.0.1:1")).unwrap();
         link::node_key(home).unwrap().public_b64()
     }
