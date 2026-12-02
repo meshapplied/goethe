@@ -1,5 +1,29 @@
 {
   "about": "SPEC 6 test vectors: HPKE base mode, DHKEM(X25519, HKDF-SHA256), HKDF-SHA256, AES-256-GCM, empty aad; keys from DeriveKeyPair (RFC 9180 7.1.3); bytes are base64url without padding; ciphertexts were sealed once and must open to the stated plaintext",
+  "browser": {
+    "about": "a browser key (SPEC 6 section 20): ECDSA P-256 SHA-256 over the challenge bytes, IEEE P1363 r||s, only key_id and signature_b64",
+    "challenge": "fswFstP5KNZUCQZyqTTAL7OAIwslRw1YEugolP5xCuc",
+    "record": {
+      "assertion": {
+        "key_id": "Gx2b0wHkR3m9Vq1JcT5yLA",
+        "signature_b64": "KErHRC5OsXrMhVJI-CZyCJgmfIPoMgFxO6E4-1K5cB01yNaRYKHaSYJT2SEARYqEkjlfuPfuqm_qnIarRYetMQ"
+      },
+      "pub": "sfG4QN56MkGwJ0jPmwW3TcjF6EUSmHOIF712qo6-jCs",
+      "scope": "workspace",
+      "user_id": "user_2fixture",
+      "version": 1,
+      "workspace_id": "org_2fixtureworkspace"
+    },
+    "trust": {
+      "added_by": "user_2fixture",
+      "added_ms": 0,
+      "cap": "trust",
+      "key_id": "Gx2b0wHkR3m9Vq1JcT5yLA",
+      "kind": "browser",
+      "public_key": "BNoKkhT6h_1s_qroyhLWw2QTU_ULxcEbE-X6zyWs1heywFQ0N3UMe6J_LLsBwJqEa05B4I_N-oRJ8ZjpzZe0m5E",
+      "user_id": "user_2fixture"
+    }
+  },
   "envelopes": [
     {
       "envelope": {

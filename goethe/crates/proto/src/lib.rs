@@ -29,7 +29,7 @@ pub use seal::{open_args, seal_args, Header as SealHeader, Opener, Purpose, Seal
 pub use v2::{prepare_v2, relay_passkey, relay_session, verify_session, Auth, CommandV2, Session, SessionCommand, COMMAND_V2_SCHEMA, SESSION_MAX_MS, SESSION_SCHEMA};
 pub use state::{Instance, Remote, StateEvent, STATE_SCHEMA};
 pub use wskey::{wskey_challenge, WorkspaceApiKey, WSKEY_PREFIX};
-pub use webauthn::{key_fingerprint, link_challenge, pair_challenge, verify as verify_assertion, Assertion, Pairing};
+pub use webauthn::{key_fingerprint, link_challenge, pair_challenge, verify as verify_assertion, Assertion, KeyKind, Pairing};
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;

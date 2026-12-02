@@ -217,6 +217,8 @@ pub struct Started {
 pub struct TrustRoot {
     pub key_id: String,
     pub public_key: String,
+    #[serde(default)]
+    pub kind: goethe_proto::KeyKind,
     pub user_id: String,
     pub cap: goethe_proto::Kind,
     pub assertion: goethe_proto::Assertion,

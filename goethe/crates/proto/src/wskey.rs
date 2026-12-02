@@ -55,7 +55,7 @@ impl WorkspaceApiKey {
         let c = self.challenge(workspace_id);
         hash_ok
             && !self.key_id.is_empty()
-            && trust.iter().any(|t| t.key_id == self.assertion.key_id && t.user_id == self.user_id && verify(&self.assertion, &t.public_key, &c, RP_ID, CONSOLE_ORIGIN))
+            && trust.iter().any(|t| t.key_id == self.assertion.key_id && t.user_id == self.user_id && verify(&self.assertion, t.kind, &t.public_key, &c, RP_ID, CONSOLE_ORIGIN))
     }
 }
 
@@ -90,6 +90,9 @@ mod tests {
         assert!(!r.signed(&trust, "w2"), "another workspace");
         assert!(!signed(&pk, "w1", "u2").signed(&trust, "w1"), "another user");
         assert!(!r.signed(&[Passkey::new("k1").trust("u1", Kind::Trust)], "w1"), "same key id, another key");
+        let bk = Passkey::browser("k1");
+        assert!(signed(&bk, "w1", "u1").signed(&[bk.trust("u1", Kind::Trust)], "w1"), "a browser key signs records too");
+        assert!(!r.signed(&[TrustEntry { kind: crate::KeyKind::Browser, ..trust[0].clone() }], "w1"), "pinned as the other kind");
         let edits: [fn(&mut WorkspaceApiKey); 6] = [
             |r| r.models.reverse(),
             |r| r.models.clear(),

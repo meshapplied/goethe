@@ -178,13 +178,13 @@ fn replace_old_link(home: &Path, old: Option<Credentials>, same_node: Option<&st
 }
 
 fn pin_root(home: &Path, root: &TrustRoot, device_code: &Secret, node: &InstallKey) -> Result<String, String> {
-    // The approver's passkey, pinned only when it signed this device code for this install key at the console's origin.
+    // The approver's credential (a passkey or a browser key), pinned only when it signed this device code for this install key at the console's origin.
     let challenge = goethe_proto::link_challenge(&crate::security::token_hash(device_code.expose()), &node.hash());
-    if root.assertion.key_id != root.key_id || !goethe_proto::verify_assertion(&root.assertion, &root.public_key, &challenge, goethe_proto::RP_ID, goethe_proto::CONSOLE_ORIGIN) {
+    if root.assertion.key_id != root.key_id || !goethe_proto::verify_assertion(&root.assertion, root.kind, &root.public_key, &challenge, goethe_proto::RP_ID, goethe_proto::CONSOLE_ORIGIN) {
         return Err("the console's approval signature does not verify, so no passkey was pinned".into());
     }
     let now = crate::sys::unix_ms();
-    let entry = TrustEntry { key_id: root.key_id.clone(), public_key: root.public_key.clone(), user_id: root.user_id.clone(), cap: root.cap, added_by: root.user_id.clone(), added_ms: now };
+    let entry = TrustEntry { key_id: root.key_id.clone(), public_key: root.public_key.clone(), kind: root.kind, user_id: root.user_id.clone(), cap: root.cap, added_by: root.user_id.clone(), added_ms: now };
     crate::client::remote::pin(home, entry, "login")?;
     Ok(goethe_proto::key_fingerprint(&root.public_key))
 }
@@ -454,24 +454,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_approvers_passkey_is_pinned_only_for_this_device_code_and_install() {
-        let dir = tempfile::tempdir().unwrap();
-        let home = dir.path().join("home");
-        let node = link::node_key(&home).unwrap();
-        let code = Secret::new("device-code-1");
-        let pk = goethe_proto::testkit::Passkey::new("k1");
-        let sign = |code: &str, install: &str| {
-            let challenge = goethe_proto::link_challenge(&crate::security::token_hash(code), install);
-            pk.assert(&challenge, goethe_proto::RP_ID, goethe_proto::CONSOLE_ORIGIN, true)
-        };
-        let root = |assertion| TrustRoot { key_id: "k1".into(), public_key: pk.public_key_b64(), user_id: "u1".into(), cap: goethe_proto::Kind::Network, assertion };
-        assert!(pin_root(&home, &root(sign("device-code-2", &node.hash())), &code, &node).is_err(), "another device code");
-        assert!(pin_root(&home, &root(sign("device-code-1", "other-install")), &code, &node).is_err(), "another install");
-        assert!(crate::client::remote::status(&home).trust.is_empty());
-        let fp = pin_root(&home, &root(sign("device-code-1", &node.hash())), &code, &node).unwrap();
-        assert_eq!(fp, goethe_proto::key_fingerprint(&pk.public_key_b64()));
-        let pinned = crate::client::remote::status(&home).trust;
-        assert_eq!((pinned.len(), pinned[0].cap, pinned[0].user_id.as_str()), (1, goethe_proto::Kind::Network, "u1"));
+    fn the_approvers_credential_is_pinned_only_for_this_device_code_and_install() {
+        use goethe_proto::testkit::Passkey;
+        for pk in [Passkey::new("k1"), Passkey::browser("k1")] {
+            let dir = tempfile::tempdir().unwrap();
+            let home = dir.path().join("home");
+            let node = link::node_key(&home).unwrap();
+            let code = Secret::new("device-code-1");
+            let sign = |code: &str, install: &str| {
+                let challenge = goethe_proto::link_challenge(&crate::security::token_hash(code), install);
+                pk.assert(&challenge, goethe_proto::RP_ID, goethe_proto::CONSOLE_ORIGIN, true)
+            };
+            let root = |assertion| TrustRoot { key_id: "k1".into(), public_key: pk.public_key_b64(), kind: pk.kind, user_id: "u1".into(), cap: goethe_proto::Kind::Network, assertion };
+            assert!(pin_root(&home, &root(sign("device-code-2", &node.hash())), &code, &node).is_err(), "another device code");
+            assert!(pin_root(&home, &root(sign("device-code-1", "other-install")), &code, &node).is_err(), "another install");
+            let other_kind = if pk.kind.is_passkey() { goethe_proto::KeyKind::Browser } else { goethe_proto::KeyKind::Passkey };
+            assert!(pin_root(&home, &TrustRoot { kind: other_kind, ..root(sign("device-code-1", &node.hash())) }, &code, &node).is_err(), "claimed as the other kind");
+            assert!(crate::client::remote::status(&home).trust.is_empty());
+            let fp = pin_root(&home, &root(sign("device-code-1", &node.hash())), &code, &node).unwrap();
+            assert_eq!(fp, goethe_proto::key_fingerprint(&pk.public_key_b64()));
+            let pinned = crate::client::remote::status(&home).trust;
+            assert_eq!((pinned.len(), pinned[0].cap, pinned[0].user_id.as_str(), pinned[0].kind), (1, goethe_proto::Kind::Network, "u1", pk.kind));
+        }
     }
 
     #[test]

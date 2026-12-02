@@ -407,7 +407,7 @@ fn run(home: &Path, v: &Verified, engines: &Engines, now_ms: u64) -> Result<Opti
             crate::security::revoke_key(home, &a.key_id).map_err(|e| fail(Code::RemoteArgs, e)).map(|()| None)
         }
         Action::TrustAdd(a) => {
-            let entry = TrustEntry { key_id: a.key_id.clone(), public_key: a.public_key.clone(), user_id: a.user_id.clone(), cap: a.cap, added_by: v.signer.user_id.clone(), added_ms: now_ms };
+            let entry = TrustEntry { key_id: a.key_id.clone(), public_key: a.public_key.clone(), kind: a.kind, user_id: a.user_id.clone(), cap: a.cap, added_by: v.signer.user_id.clone(), added_ms: now_ms };
             remote::pin(home, entry, &v.signer.key_id).map_err(failed).map(|()| None)
         }
         Action::TrustRemove(a) => remote::unpin(home, &a.key_id, &v.signer.key_id, now_ms).map_err(|e| fail(Code::RemoteArgs, e)).map(|_| None),
@@ -580,6 +580,23 @@ mod tests {
         assert!(done(&send(h.path(), &signed, NOW)).0);
         let install = pk.sign(&[cmd("c3", "model.install", load("org/m"))]).remove(0);
         assert_eq!(refusal(&send(h.path(), &install, NOW)), Some(Refusal::ActionUnknown));
+    }
+
+    #[test]
+    fn a_browser_key_pins_the_passkey_added_later_and_trust_add_keeps_the_kind() {
+        let h = linked();
+        let browser = Passkey::browser("k1");
+        remote::pin(h.path(), browser.trust("user1", Kind::Trust), remote::LOCAL).unwrap();
+        let later = Passkey::new("k2");
+        let add = json!({ "key_id": "k2", "public_key": later.public_key_b64(), "user_id": "user1", "cap": "trust" });
+        assert!(done(&send(h.path(), &browser.sign(&[cmd("c1", "trust.add", add)]).remove(0), NOW)).0, "signed by the browser key");
+        let other = Passkey::browser("k3");
+        let add = json!({ "key_id": "k3", "public_key": other.public_key_b64(), "kind": "browser", "user_id": "user1", "cap": "change" });
+        let mut by_later = cmd("c2", "trust.add", add);
+        by_later.key_id = "k2".into();
+        assert!(done(&send(h.path(), &later.sign(&[by_later]).remove(0), NOW)).0, "signed by the passkey it pinned");
+        let kinds: Vec<(String, goethe_proto::KeyKind)> = remote::status(h.path()).trust.into_iter().map(|t| (t.key_id, t.kind)).collect();
+        assert_eq!(kinds, [("k1".into(), goethe_proto::KeyKind::Browser), ("k2".into(), goethe_proto::KeyKind::Passkey), ("k3".into(), goethe_proto::KeyKind::Browser)]);
     }
 
     #[test]

@@ -89,7 +89,7 @@ impl WorkspaceKey {
         }
         let c = self.challenge();
         let signed = trust.iter().any(|t| {
-            t.key_id == self.assertion.key_id && t.user_id == self.user_id && verify(&self.assertion, &t.public_key, &c, RP_ID, CONSOLE_ORIGIN)
+            t.key_id == self.assertion.key_id && t.user_id == self.user_id && verify(&self.assertion, t.kind, &t.public_key, &c, RP_ID, CONSOLE_ORIGIN)
         });
         if signed { Ok(()) } else { Err(KeyRefusal::Signature) }
     }
@@ -218,6 +218,8 @@ mod tests {
         assert_eq!(good.check(&other_user, "w1", 0), Err(KeyRefusal::Signature), "pinned for another user");
         assert_eq!(record(&Passkey::new("k1"), "w1", 2, "u1", &wdk).check(&trust, "w1", 0), Err(KeyRefusal::Signature), "same key id, another key");
         assert_eq!(good.check(&[], "w1", 0), Err(KeyRefusal::Signature), "nothing pinned");
+        let bk = Passkey::browser("b1");
+        assert_eq!(record(&bk, "w1", 2, "u1", &wdk).check(&[bk.trust("u1", Kind::Trust)], "w1", 1), Ok(()), "a browser key signs the workspace key");
         let mut raised = good.clone();
         raised.version = 9;
         assert_eq!(raised.check(&trust, "w1", 0), Err(KeyRefusal::Signature), "the version is signed");
@@ -351,6 +353,13 @@ mod tests {
         assert_eq!(rec.public_key, wdk.public_b64());
         assert_eq!(rec.check(std::slice::from_ref(&trust), &rec.workspace_id, 0), Ok(()));
         assert_eq!(rec.check(&[trust], &rec.workspace_id, rec.version), Err(KeyRefusal::Version));
+
+        let brec: WorkspaceKey = serde_json::from_value(v["browser"]["record"].clone()).unwrap();
+        let btrust: TrustEntry = serde_json::from_value(v["browser"]["trust"].clone()).unwrap();
+        assert_eq!((btrust.kind, b64(&brec.challenge())), (crate::KeyKind::Browser, s("/browser/challenge")));
+        assert!(brec.assertion.authenticator_data_b64.is_none() && unb64(&brec.assertion.signature_b64).unwrap().len() == 64);
+        assert_eq!(brec.check(std::slice::from_ref(&btrust), &brec.workspace_id, 0), Ok(()), "the browser key's signature verifies");
+        assert_eq!(brec.check(&[TrustEntry { kind: crate::KeyKind::Passkey, ..btrust }], &brec.workspace_id, 0), Err(KeyRefusal::Signature));
 
         let k: crate::WorkspaceApiKey = serde_json::from_value(v["wskey"]["record"].clone()).unwrap();
         let ktrust: TrustEntry = serde_json::from_value(v["wskey"]["trust"].clone()).unwrap();
