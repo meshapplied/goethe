@@ -6,7 +6,7 @@ use crate::learn::{self, LearnConfig};
 use crate::security::{token_hash, ResolvedKey};
 use crate::trace::{self, TraceConfig};
 use rusqlite::{Connection, Transaction, TransactionBehavior};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex, RwLock};
@@ -28,6 +28,7 @@ pub struct Route {
 #[derive(Default)]
 pub struct Snapshot {
     keys: HashMap<String, Arc<ResolvedKey>>,
+    elsewhere: HashSet<String>,
     routes: HashMap<String, Vec<Route>>,
     aliases: HashMap<String, String>,
     pattern_aliases: Vec<(String, String)>,
@@ -184,6 +185,11 @@ impl GatewayCache {
         self.snapshot()
     }
 
+    pub fn elsewhere(&self, token: &str) -> bool {
+        // A held, unexpired workspace key for another cluster: valid in the workspace, not on this node.
+        self.exact().elsewhere.contains(&token_hash(token))
+    }
+
     pub fn resolve_token(&self, token: &str) -> Option<Arc<ResolvedKey>> {
         // A miss rechecks the database so a key created a moment ago works on its first request.
         let hash = token_hash(token);
@@ -272,6 +278,7 @@ fn load_snapshot(con: &Connection, home: &Path) -> rusqlite::Result<Snapshot> {
                 expires_at: r.get(3)?,
                 model_scope: r.get(4)?,
                 is_admin: r.get::<_, i64>(5)? != 0,
+                workspace_cluster: None,
             },
         ))
     })?;
@@ -286,10 +293,12 @@ fn load_snapshot(con: &Connection, home: &Path) -> rusqlite::Result<Snapshot> {
             expires_at: k.expires.and_then(|e| chrono::DateTime::from_timestamp(e, 0)).map(|d| d.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)),
             model_scope: (!k.models.is_empty()).then(|| k.models.join(",")),
             is_admin: false,
+            workspace_cluster: Some(k.cluster().to_string()),
             key_id: k.key_id,
         };
         snap.keys.entry(k.key_hash).or_insert_with(|| Arc::new(key));
     }
+    snap.elsewhere = crate::client::wskeys::elsewhere(&tx)?;
     let mut stmt = tx.prepare(
         "SELECT instance_id, model_id, internal_port, status, engine_key FROM loaded_instances
          WHERE status IN ('RUNNING', 'DRAINING') ORDER BY instance_id",

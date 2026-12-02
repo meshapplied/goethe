@@ -160,6 +160,7 @@ pub struct ResolvedKey {
     pub expires_at: Option<String>,
     pub model_scope: Option<String>,
     pub is_admin: bool,
+    pub workspace_cluster: Option<String>,
 }
 
 pub fn key_expired(expires_at: &Option<String>) -> bool {

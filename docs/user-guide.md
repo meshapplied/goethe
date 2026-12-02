@@ -563,7 +563,9 @@ Optional. Set them in your shell, or in `goethe.env` inside Goethe's folder so t
 | No connection | Wrong address or port, `http` instead of `https`, or a firewall | Use the address from `goethe api` |
 | `403` | Your address isn't allowed | `goethe api allow add <your-ip>` |
 | `401` | Missing or wrong key | Send the key, for example `Authorization: Bearer <key>` |
-| `404 Model Not Found` | Unknown model, or the key isn't allowed that model | Use a name from `goethe api` |
+| `403 model_not_allowed` | The key isn't allowed that model | Use a key for that model, or change its `--models` |
+| `403 key_not_for_node` | A workspace key (`goethe_ck_`) for another cluster | Use a key for this node's cluster |
+| `404 Model Not Found` | Unknown model | Use a name from `goethe api` |
 | `429` | Too many requests | Slow down, or raise the key's `--rpm` |
 | `503` | The model isn't ready, or is unloading | Wait, or check `goethe ps` |
 

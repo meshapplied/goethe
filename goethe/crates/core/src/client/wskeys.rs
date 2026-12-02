@@ -76,6 +76,20 @@ pub fn held(con: &Connection) -> rusqlite::Result<Vec<WorkspaceApiKey>> {
     Ok(rows.iter().filter_map(|t| serde_json::from_str::<WorkspaceApiKey>(t).ok()).filter(|k| usable(k, cluster.as_deref(), now)).collect())
 }
 
+pub fn elsewhere(con: &Connection) -> rusqlite::Result<std::collections::HashSet<String>> {
+    // The hashes of held, unexpired records for another cluster than this node's, so the gateway can say the key is valid elsewhere.
+    let cluster = crate::db::setting(con, CLUSTER_KEY);
+    let now = crate::sys::unix_secs();
+    let mut st = con.prepare("SELECT record FROM workspace_api_keys")?;
+    let rows: Vec<String> = st.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+    Ok(rows
+        .iter()
+        .filter_map(|t| serde_json::from_str::<WorkspaceApiKey>(t).ok())
+        .filter(|k| k.expires.is_none_or(|e| e > now) && !usable(k, cluster.as_deref(), now))
+        .map(|k| k.key_hash)
+        .collect())
+}
+
 pub fn usable(k: &WorkspaceApiKey, cluster: Option<&str>, now: i64) -> bool {
     k.expires.is_none_or(|e| e > now) && (k.cluster().is_empty() || Some(k.cluster()) == cluster)
 }

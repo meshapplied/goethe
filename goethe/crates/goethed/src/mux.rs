@@ -261,7 +261,7 @@ async fn api(m: MuxRef, req: Request<Incoming>, path: &str, rid: &str, public: b
     }
     let key = match authenticate(m, req.headers()) {
         Ok(k) => k,
-        Err((message, code)) => return error(StatusCode::UNAUTHORIZED, message, "auth_error", code),
+        Err(refused) => return *refused,
     };
     count_feature(api_tail(path), req.headers());
     if public {
@@ -282,11 +282,8 @@ async fn api(m: MuxRef, req: Request<Incoming>, path: &str, rid: &str, public: b
             }
         }
     }
-    if let Some(retry) = gcra_check(&mut lock(&m.rpm), &key.key_id, key.rpm_limit, Instant::now()) {
-        metrics::inc_rate_limited(&key.key_id);
-        let dims = Dims { model: usage_log::RATE_LIMITED.into(), api_key_id: key.key_id.clone(), ..Dims::default() };
-        usage_log::record(&dims, &Sample::new(429, false, 0.0, None, 0, 0));
-        return rate_limited(retry);
+    if let Some(refused) = throttle(m, &key) {
+        return refused;
     }
     match route {
         Api::Models => list_models(m, &key),
@@ -296,18 +293,32 @@ async fn api(m: MuxRef, req: Request<Incoming>, path: &str, rid: &str, public: b
     }
 }
 
-fn authenticate(
-    m: &Mux,
-    headers: &HeaderMap,
-) -> Result<Arc<ResolvedKey>, (&'static str, &'static str)> {
-    // Client token to a cached key (a miss rechecks the DB); expired keys are refused.
-    let key = client_token(headers)
-        .and_then(|t| m.cache.resolve_token(t))
-        .ok_or(("Invalid or missing Goethe API key", "invalid_api_key"))?;
-    if security::key_expired(&key.expires_at) {
-        return Err(("key expired", "key_expired"));
+fn authenticate(m: &Mux, headers: &HeaderMap) -> Result<Arc<ResolvedKey>, Box<Response<MuxBody>>> {
+    // The key check of every API request, direct or routed (SPEC 6 section 21): a node key or a held workspace key record, by hash; a miss rechecks the DB. Unknown or expired is invalid_api_key, a workspace key for another cluster key_not_for_node.
+    let token = client_token(headers);
+    match token.and_then(|t| m.cache.resolve_token(t)) {
+        Some(k) if security::key_expired(&k.expires_at) => Err(Box::new(refusal(error(StatusCode::UNAUTHORIZED, "key expired", "auth_error", "key_expired"), "invalid_api_key"))),
+        Some(k) => Ok(k),
+        None if token.is_some_and(|t| m.cache.elsewhere(t)) => {
+            Err(Box::new(refusal(error(StatusCode::FORBIDDEN, "This API key is not valid on this node", "permission_error", "key_not_for_node"), "key_not_for_node")))
+        }
+        None => Err(Box::new(revoked())),
     }
-    Ok(key)
+}
+
+fn throttle(m: &Mux, key: &ResolvedKey) -> Option<Response<MuxBody>> {
+    // The key's requests per minute on this node; a refusal is counted in the usage log as rate limited.
+    let retry = gcra_check(&mut lock(&m.rpm), &key.key_id, key.rpm_limit, Instant::now())?;
+    metrics::inc_rate_limited(&key.key_id);
+    let dims = Dims { model: usage_log::RATE_LIMITED.into(), api_key_id: key.key_id.clone(), ..Dims::default() };
+    usage_log::record(&dims, &Sample::new(429, false, 0.0, None, 0, 0));
+    Some(rate_limited(retry))
+}
+
+fn refusal(mut resp: Response<MuxBody>, why: &'static str) -> Response<MuxBody> {
+    // A refusal by the key check names itself, so the platform can try the next node (SPEC 6 section 21).
+    resp.headers_mut().insert(goethe_proto::REFUSAL_HEADER, HeaderValue::from_static(why));
+    resp
 }
 
 const GOETHE_PREFIX: &str = "goethe_sk_";
@@ -362,7 +373,42 @@ fn model_object(snap: &Snapshot, id: &str) -> Value {
 }
 
 fn revoked() -> Response<MuxBody> {
-    error(StatusCode::UNAUTHORIZED, "Invalid or missing Goethe API key", "auth_error", "invalid_api_key")
+    refusal(error(StatusCode::UNAUTHORIZED, "Invalid or missing Goethe API key", "auth_error", "invalid_api_key"), "invalid_api_key")
+}
+
+fn model_not_allowed(model: &str) -> Response<MuxBody> {
+    refusal(error(StatusCode::FORBIDDEN, &format!("This API key may not use {model}"), "permission_error", "model_not_allowed"), "model_not_allowed")
+}
+
+fn routed_models(m: &Mux, key: &ResolvedKey, headers: &HeaderMap) -> Response<MuxBody> {
+    // A routed GET /v1/models: a workspace key lists the workspace's running ids and aliases (goethe-workspace-models) in its cluster and models; a node key, or no list, this node's own.
+    #[derive(Deserialize)]
+    struct Running {
+        id: String,
+        cluster_id: Option<String>,
+    }
+    let (Some(cluster), Some(raw)) = (key.workspace_cluster.as_deref(), headers.get(goethe_proto::WORKSPACE_MODELS_HEADER)) else {
+        return list_models(m, key);
+    };
+    let Some(running) = raw.to_str().ok().and_then(|t| serde_json::from_str::<Vec<Running>>(t).ok()) else {
+        return bad_request("goethe-workspace-models is not a list of {id, cluster_id}");
+    };
+    let snap = m.cache.exact();
+    if !snap.has_key(key) {
+        return revoked();
+    }
+    metrics::record_request("", 200, 0.0, 0, 0);
+    m.cache.record_usage(&key.key_id, 0, 0);
+    let mut ids: Vec<&str> = running
+        .iter()
+        .filter(|r| cluster.is_empty() || r.cluster_id.as_deref() == Some(cluster))
+        .map(|r| r.id.as_str())
+        .filter(|id| security::model_allowed(&key.model_scope, id))
+        .collect();
+    ids.sort_unstable();
+    ids.dedup();
+    let data: Vec<Value> = ids.into_iter().map(|id| model_object(&snap, id)).collect();
+    json_response(StatusCode::OK, json!({"object": "list", "data": data}))
 }
 
 fn scoped_models<'a>(snap: &'a Snapshot, key: &ResolvedKey) -> Vec<&'a str> {
@@ -491,20 +537,16 @@ impl Finish {
 
 pub struct Routed {
     pub request_id: String,
-    pub key_id: String,
-    pub user_id: String,
     pub dispatch_ms: Option<u64>,
     pub instance: Option<String>,
 }
 
 impl Routed {
     fn from_headers(h: &HeaderMap) -> Routed {
-        // The ids the platform puts on a forwarded request; read only on the node connection, never on a local listener.
+        // The request id, dispatch time and instance the platform puts on a forwarded request; never anything about the key, which the node checks itself.
         let get = |name: &str| h.get(name).and_then(|v| v.to_str().ok()).map(str::trim).filter(|v| !v.is_empty() && v.len() <= 128).map(str::to_string);
         Routed {
             request_id: get(goethe_proto::REQUEST_ID_HEADER).unwrap_or_default(),
-            key_id: get(goethe_proto::KEY_ID_HEADER).unwrap_or_default(),
-            user_id: get(goethe_proto::USER_HEADER).unwrap_or_default(),
             dispatch_ms: get(goethe_proto::DISPATCH_HEADER).and_then(|v| v.parse().ok()),
             instance: get(goethe_proto::INSTANCE_HEADER),
         }
@@ -519,18 +561,7 @@ impl Routed {
 #[derive(Clone, Copy)]
 enum Caller<'a> {
     Local { key: &'a ResolvedKey, public: bool },
-    Routed(&'a Routed),
-}
-
-impl Caller<'_> {
-    fn key_id(&self) -> String {
-        // Workspace key ids get a prefix so they never collide with this node's own key ids.
-        match self {
-            Caller::Local { key, .. } => key.key_id.clone(),
-            Caller::Routed(r) if r.key_id.is_empty() => String::new(),
-            Caller::Routed(r) => format!("ck:{}", r.key_id),
-        }
-    }
+    Routed { key: &'a ResolvedKey, r: &'a Routed },
 }
 
 pub fn running() -> Option<MuxRef> {
@@ -538,7 +569,7 @@ pub fn running() -> Option<MuxRef> {
 }
 
 pub fn gateway(m: MuxRef) -> goethe_core::client::Gateway {
-    // The /v1 handler of the node connection (goethe-core client): the connection is the authentication, so its headers are trusted here and only here.
+    // The /v1 handler of the node connection (goethe-core client): the connection proves the platform, the client's key header is checked as on the gateway.
     Arc::new(move |req: Request<Incoming>| {
         let r = Routed::from_headers(req.headers());
         Box::pin(routed(m, req, r))
@@ -546,7 +577,7 @@ pub fn gateway(m: MuxRef) -> goethe_core::client::Gateway {
 }
 
 async fn routed(m: MuxRef, req: Request<Incoming>, r: Routed) -> Response<MuxBody> {
-    // A request the platform forwarded: no node-local key, address or rate check, otherwise the local path; a proxied answer ends with the goethe-usage trailer.
+    // A request the platform forwarded: the client's key checked as on the gateway (no address check), then the local path; an accepted one names its key in goethe-key-id, a proxied answer ends with the goethe-usage trailer.
     let path = req.uri().path().to_string();
     let rid = if r.request_id.is_empty() { request_id(&HeaderMap::new()) } else { r.request_id.clone() };
     let (tx, rx) = oneshot::channel();
@@ -555,12 +586,21 @@ async fn routed(m: MuxRef, req: Request<Incoming>, r: Routed) -> Response<MuxBod
     }
     let mut resp = match api_route(&path) {
         Some((allowed, _)) if req.method() != allowed => method_not_allowed(&allowed),
-        Some((_, Api::Proxy(upstream))) => route_post(m, req, &upstream, Caller::Routed(&r), &rid, Some(tx)).await,
-        Some((_, Api::Models)) => {
-            let snap = m.cache.exact();
-            let data: Vec<Value> = snap.serving_models().into_iter().map(|id| model_object(&snap, id)).collect();
-            json_response(StatusCode::OK, json!({"object": "list", "data": data}))
-        }
+        Some((_, route @ (Api::Proxy(_) | Api::Models))) => match authenticate(m, req.headers()).and_then(|k| throttle(m, &k).map(Box::new).map_or(Ok(k), Err)) {
+            Err(refused) => *refused,
+            Ok(key) => {
+                let mut resp = match route {
+                    Api::Proxy(upstream) => route_post(m, req, &upstream, Caller::Routed { key: &key, r: &r }, &rid, Some(tx)).await,
+                    _ => routed_models(m, &key, req.headers()),
+                };
+                if !resp.headers().contains_key(goethe_proto::REFUSAL_HEADER) {
+                    if let Ok(v) = HeaderValue::from_str(&key.key_id) {
+                        resp.headers_mut().insert(goethe_proto::KEY_ID_HEADER, v);
+                    }
+                }
+                resp
+            }
+        },
         _ => not_found(),
     };
     if is_anthropic(&path) {
@@ -606,20 +646,20 @@ async fn route_post(
     rid: &str,
     trailer: Option<oneshot::Sender<HeaderMap>>,
 ) -> Response<MuxBody> {
-    // Parse the body once, resolve the model, take the in-flight guard before the drain check, then proxy; a routed request without a key id gets no session notes, which its callers would share.
+    // Parse the body once, refuse a model outside the key's scope, take the in-flight guard before the drain check, then proxy.
     let started = Instant::now();
     let wall = SystemTime::now();
     let network = match caller {
         Caller::Local { public: true, .. } => "public",
         Caller::Local { .. } => network_path(req.headers().get("x-real-ip").and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse().ok())),
-        Caller::Routed(_) => "routed",
+        Caller::Routed { .. } => "routed",
     };
     let (key, routed) = match caller {
-        Caller::Local { key, .. } => (Some(key), None),
-        Caller::Routed(r) => (None, Some(r)),
+        Caller::Local { key, .. } => (key, None),
+        Caller::Routed { key, r } => (key, Some(r)),
     };
-    let key_id = caller.key_id();
-    let hint = session_hint(req.headers()).filter(|_| !key_id.is_empty());
+    let key_id = key.key_id.clone();
+    let hint = session_hint(req.headers());
     let audio = api_tail(path) == "/audio/transcriptions";
     let content_type = req.headers().get(CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
     let declared = req
@@ -660,20 +700,19 @@ async fn route_post(
         engine: snap.engine(&model).map_or("", |e| e.id).into(),
         variant: snap.variant(&model).into(),
         api_key_id: key_id.clone(),
-        user_id: routed.map(|r| r.user_id.clone()).unwrap_or_default(),
         modality: modality(path).into(),
         network_path: network.into(),
         ..Dims::default()
     };
     let now_ms = wall.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
     let router_ms = routed.and_then(|r| r.router_ms(now_ms));
-    let finish = Finish { m, label, key_id: key.map(|k| k.key_id.clone()).unwrap_or_default(), started, dims, router_ms, trailer };
-    if key.is_some_and(|k| !security::model_allowed(&k.model_scope, &model)) {
-        return finish.now(model_not_found());
+    let finish = Finish { m, label, key_id: key.key_id.clone(), started, dims, router_ms, trailer };
+    if !security::model_allowed(&key.model_scope, &model) {
+        return finish.now(model_not_allowed(&raw_model));
     }
     let mut guard = inflight::track(&model);
     let snap = m.cache.exact();
-    if key.is_some_and(|k| !snap.has_key(k)) {
+    if !snap.has_key(key) {
         drop(guard);
         return finish.now(revoked());
     }
@@ -1766,7 +1805,7 @@ fn method_not_allowed(allowed: &Method) -> Response<MuxBody> {
 }
 
 fn rate_limited(retry_after_secs: u64) -> Response<MuxBody> {
-    let mut resp = error(StatusCode::TOO_MANY_REQUESTS, "Rate limit exceeded", "rate_limit_error", "rate_limit_exceeded");
+    let mut resp = refusal(error(StatusCode::TOO_MANY_REQUESTS, "Rate limit exceeded", "rate_limit_error", "rate_limit_exceeded"), "rate_limited");
     resp.headers_mut().insert(RETRY_AFTER, HeaderValue::from(retry_after_secs));
     resp
 }
@@ -2218,73 +2257,162 @@ data: {\"error\":{\"message\":\"context too long\",\"type\":\"BadRequestError\",
         assert_eq!(rebuilt_reply(StatusCode::OK, fine.clone(), false), (StatusCode::OK, fine));
     }
 
-    #[tokio::test]
-    async fn a_routed_request_needs_no_node_key_streams_back_with_the_usage_trailer_and_is_logged_as_routed() {
+    struct KeyWorld {
+        m: MuxRef,
+        dir: std::path::PathBuf,
+        node_key: (String, String),
+        scoped_key: String,
+        seen: Arc<Mutex<Vec<u8>>>,
+    }
+
+    async fn key_world(name: &str) -> KeyWorld {
+        // One running model behind a fake engine, a node key, a node key scoped to another model, and held workspace key records: ck-here (every cluster), ck-there (cluster c2), ck-narrow (org/far only), ck-slow (rpm 1, org/routed and org/far); this node is in cluster c1.
         let sse = b"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hi\"}}]}\n\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":7,\"completion_tokens\":2}}\n\ndata: [DONE]\n\n";
         let (port, seen) = fake_engine(sse, "text/event-stream").await;
-        let dir = tempfile_dir("routed");
+        let dir = tempfile_dir(name);
         let con = db::open(&dir).unwrap();
         con.execute_batch(&format!(
             "INSERT INTO loaded_instances (instance_id, model_id, pid, pgid, internal_port, gpu_indices, allocated_vram_gb_per_gpu, mem_fraction_static, ctx_len, max_conc, status)
              VALUES ('i-0', 'org/routed', 1, 1, 1, '0', 1, 0.8, 4096, 8, 'RUNNING'), ('i-1', 'org/routed', 1, 1, {port}, '0', 1, 0.8, 4096, 8, 'RUNNING');"
         ))
         .unwrap();
-        let m = test_mux_at(&dir);
-        let node = Arc::new(goethe_core::client::Node::new(dir.clone(), "n1", "h1"));
+        let node_key = security::create_key(&dir, "laptop", None, None, None, false).unwrap();
+        let scoped_key = security::create_key(&dir, "scoped", None, None, Some("org/other"), false).unwrap().1;
+        for (id, cluster, rpm, models) in [("ck-here", None, None, vec![]), ("ck-there", Some("c2"), None, vec![]), ("ck-narrow", None, None, vec!["org/far"]), ("ck-slow", None, Some(1), vec!["org/routed", "org/far"])] {
+            let record = json!({"key_id": id, "key_hash": security::token_hash(&format!("goethe_ck_{id}")), "prefix": "goethe_ck_", "cluster_id": cluster, "models": models,
+                "rpm": rpm, "expires": null, "user_id": "u1", "assertion": {"key_id": "b1", "signature_b64": "x"}});
+            con.execute("INSERT INTO workspace_api_keys (key_id, key_hash, record) VALUES (?1, ?2, ?3)", [id, record["key_hash"].as_str().unwrap(), &record.to_string()]).unwrap();
+        }
+        db::set_setting(&con, "cluster_id", "c1").unwrap();
+        KeyWorld { m: test_mux_at(&dir), dir, node_key, scoped_key, seen }
+    }
+
+    async fn routed_client(w: &KeyWorld) -> hyper::client::conn::http2::SendRequest<Full<Bytes>> {
+        // The node connection as goethe-server holds it.
+        let node = Arc::new(goethe_core::client::Node::new(w.dir.clone(), "n1", "h1"));
         let (ours, theirs) = tokio::io::duplex(1 << 16);
-        tokio::spawn(goethe_core::client::serve(ours, node, gateway(m)));
-        let (mut c, conn) = hyper::client::conn::http2::handshake(TokioExecutor::new(), TokioIo::new(theirs)).await.unwrap();
+        tokio::spawn(goethe_core::client::serve(ours, node, gateway(w.m)));
+        let (c, conn) = hyper::client::conn::http2::handshake(TokioExecutor::new(), TokioIo::new(theirs)).await.unwrap();
         tokio::spawn(conn);
+        c
+    }
+
+    async fn direct(m: MuxRef, req: Request<Full<Bytes>>) -> Response<Incoming> {
+        // One request to the gateway's own listener.
+        let (ours, theirs) = tokio::io::duplex(1 << 16);
+        tokio::spawn(connection(m, ours, false));
+        let (mut c, conn) = hyper::client::conn::http1::handshake(TokioIo::new(theirs)).await.unwrap();
+        tokio::spawn(conn);
+        c.send_request(req).await.unwrap()
+    }
+
+    fn chat(key: &str, model: &str) -> Request<Full<Bytes>> {
+        Request::post("http://node/v1/chat/completions")
+            .header(AUTHORIZATION, format!("Bearer {key}"))
+            .body(Full::new(Bytes::from(format!(r#"{{"model":"{model}","stream":true}}"#))))
+            .unwrap()
+    }
+
+    fn models(key: &str, workspace: Option<&str>) -> Request<Full<Bytes>> {
+        let mut r = Request::get("http://node/v1/models").header("x-api-key", key);
+        if let Some(list) = workspace {
+            r = r.header(goethe_proto::WORKSPACE_MODELS_HEADER, list);
+        }
+        r.body(Full::new(Bytes::new())).unwrap()
+    }
+
+    fn refused_as(resp: &Response<Incoming>) -> (u16, Option<&str>) {
+        (resp.status().as_u16(), resp.headers().get(goethe_proto::REFUSAL_HEADER).and_then(|v| v.to_str().ok()))
+    }
+
+    #[tokio::test]
+    async fn every_key_refusal_names_itself_on_both_paths_and_never_reaches_an_engine() {
+        let w = key_world("refusals").await;
+        let mut routed = routed_client(&w).await;
+        let cases = [
+            ("goethe_sk_unknown", "org/routed", (401, Some("invalid_api_key"))),
+            ("goethe_ck_ck-there", "org/routed", (403, Some("key_not_for_node"))),
+            (w.scoped_key.as_str(), "org/routed", (403, Some("model_not_allowed"))),
+            ("goethe_ck_ck-narrow", "org/routed", (403, Some("model_not_allowed"))),
+        ];
+        for (key, model, want) in cases {
+            let r = routed.send_request(chat(key, model)).await.unwrap();
+            assert_eq!(refused_as(&r), want, "routed {key}");
+            assert!(r.headers().get(goethe_proto::KEY_ID_HEADER).is_none(), "a refusal names no key");
+            assert_eq!(refused_as(&direct(w.m, chat(key, model)).await), want, "direct {key}");
+        }
+        let none = routed.send_request(Request::post("http://node/v1/chat/completions").body(Full::new(Bytes::from_static(br#"{"model":"org/routed"}"#))).unwrap()).await.unwrap();
+        assert_eq!(refused_as(&none), (401, Some("invalid_api_key")), "no key header at all");
+        let body: Value = serde_json::from_slice(&none.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        assert_eq!(body["error"]["code"], "invalid_api_key");
+        assert_eq!(refused_as(&routed.send_request(models("goethe_ck_ck-slow", None)).await.unwrap()).0, 200);
+        let slow = routed.send_request(models("goethe_ck_ck-slow", None)).await.unwrap();
+        assert_eq!(refused_as(&slow), (429, Some("rate_limited")));
+        assert!(slow.headers().contains_key(RETRY_AFTER));
+        assert_eq!(refused_as(&direct(w.m, models("goethe_ck_ck-slow", None)).await), (429, Some("rate_limited")), "the same budget per node on both paths");
+        assert!(w.seen.lock().unwrap().is_empty(), "no refused request reached the engine");
+    }
+
+    #[tokio::test]
+    async fn a_routed_request_is_checked_like_a_direct_one_streams_back_with_the_usage_trailer_and_names_its_key() {
+        let w = key_world("routed").await;
+        let mut c = routed_client(&w).await;
         let now_ms = goethe_core::sys::unix_ms();
-        let req = Request::post("http://node/v1/chat/completions")
-            .header(goethe_proto::REQUEST_ID_HEADER, "r-1")
-            .header(goethe_proto::KEY_ID_HEADER, "key1")
-            .header(goethe_proto::USER_HEADER, "u1")
-            .header(goethe_proto::DISPATCH_HEADER, (now_ms - 50).to_string())
-            .header(goethe_proto::INSTANCE_HEADER, "i-1")
-            .body(Full::new(Bytes::from_static(br#"{"model":"org/routed","stream":true}"#)))
-            .unwrap();
+        let mut req = chat(&w.node_key.1, "org/routed");
+        for (k, v) in [(goethe_proto::REQUEST_ID_HEADER, "r-1".to_string()), (goethe_proto::DISPATCH_HEADER, (now_ms - 50).to_string()), (goethe_proto::INSTANCE_HEADER, "i-1".into()), ("x-goethe-key-id", "forged".into())] {
+            req.headers_mut().insert(HeaderName::from_static(k), HeaderValue::from_str(&v).unwrap());
+        }
         let resp = c.send_request(req).await.unwrap();
         assert_eq!((resp.status(), resp.headers()[X_REQUEST_ID].to_str().unwrap()), (StatusCode::OK, "r-1"));
+        assert_eq!(resp.headers()[goethe_proto::KEY_ID_HEADER].to_str().unwrap(), w.node_key.0, "the key the node checked, never a header the platform sent");
         let got = resp.into_body().collect().await.unwrap();
         let trailer = got.trailers().and_then(|t| t.get(goethe_proto::USAGE_TRAILER)).and_then(|v| v.to_str().ok()).map(str::to_string);
         let usage = trailer.as_deref().and_then(goethe_proto::Usage::parse).expect("the answer ends with the usage trailer");
         assert_eq!((usage.prompt, usage.completion), (7, 2));
-        let body = got.to_bytes();
-        assert!(body.starts_with(b"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hi\"}}]}") && body.ends_with(b"data: [DONE]\n\n"), "{body:?}");
-        assert!(!seen.lock().unwrap().is_empty(), "the pinned instance answered");
+        assert!(!w.seen.lock().unwrap().is_empty(), "the pinned instance answered");
 
-        usage_log::flush(&dir);
+        usage_log::flush(&w.dir);
+        let con = db::open(&w.dir).unwrap();
         let rows: Vec<(String, i64, i64)> = con
             .prepare("SELECT k, router_n, router_ms_sum FROM req_minute")
             .unwrap()
             .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get(1)?, r.get(2)?)))
             .unwrap()
             .map(Result::unwrap)
-            .filter(|(k, _, _)| k.starts_with("org/routed"))
+            .filter(|(k, _, _)| k.split('\u{1f}').nth(3) == Some(w.node_key.0.as_str()))
             .collect();
         assert_eq!(rows.len(), 1, "{rows:?}");
         let (k, n, ms) = &rows[0];
         let parts: Vec<&str> = k.split('\u{1f}').collect();
-        assert_eq!((parts[3], parts[4], parts[6]), ("ck:key1", "u1", "routed"));
+        assert_eq!((parts[0], parts[6]), ("org/routed", "routed"));
         assert!(*n == 1 && (50..600_000).contains(ms), "router_ms {ms}");
-
-        let models = c.send_request(Request::get("http://node/v1/models").body(Full::new(Bytes::new())).unwrap()).await.unwrap();
-        let v: Value = serde_json::from_slice(&models.into_body().collect().await.unwrap().to_bytes()).unwrap();
-        assert_eq!(v["data"][0]["id"], "org/routed", "no key needed on the connection");
         let missing = c.send_request(Request::post("http://node/v1/nope").body(Full::new(Bytes::new())).unwrap()).await.unwrap();
         assert_eq!(missing.status(), StatusCode::NOT_FOUND);
     }
 
+    #[tokio::test]
+    async fn routed_model_lists_follow_the_key() {
+        let w = key_world("models").await;
+        let mut c = routed_client(&w).await;
+        let workspace = r#"[{"id":"org/routed","cluster_id":"c1"},{"id":"org/far","cluster_id":"c2"},{"id":"org/free","cluster_id":null},{"id":"org/routed","cluster_id":"c1"}]"#;
+        let ids = |v: Value| v["data"].as_array().unwrap().iter().map(|m| m["id"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        let list = |r: Response<Incoming>| async move { serde_json::from_slice::<Value>(&r.into_body().collect().await.unwrap().to_bytes()).unwrap() };
+        let here = c.send_request(models("goethe_ck_ck-here", Some(workspace))).await.unwrap();
+        assert_eq!(here.headers()[goethe_proto::KEY_ID_HEADER], "ck-here");
+        assert_eq!(ids(list(here).await), ["org/far", "org/free", "org/routed"], "a key for every cluster sees the workspace");
+        assert_eq!(ids(list(c.send_request(models("goethe_ck_ck-slow", Some(workspace))).await.unwrap()).await), ["org/far", "org/routed"], "its models only");
+        assert_eq!(ids(list(c.send_request(models(&w.node_key.1, Some(workspace))).await.unwrap()).await), ["org/routed"], "a node key: this node's own models");
+        assert_eq!(c.send_request(models("goethe_ck_ck-here", Some("nope"))).await.unwrap().status(), StatusCode::BAD_REQUEST);
+        assert_eq!(ids(list(direct(w.m, models("goethe_ck_ck-here", Some(workspace))).await).await), ["org/routed"], "the list header counts only on the node connection");
+    }
+
     #[test]
     fn router_time_is_clamped_and_absent_without_a_dispatch_stamp() {
-        let r = |d: Option<u64>| Routed { request_id: String::new(), key_id: String::new(), user_id: String::new(), dispatch_ms: d, instance: None };
+        let r = |d: Option<u64>| Routed { request_id: String::new(), dispatch_ms: d, instance: None };
         assert_eq!(r(Some(1_000)).router_ms(1_250), Some(250.0));
         assert_eq!(r(Some(2_000)).router_ms(1_000), Some(0.0), "a server clock ahead of ours");
         assert_eq!(r(Some(0)).router_ms(10_000_000), Some(600_000.0));
         assert_eq!(r(None).router_ms(5), None);
-        assert_eq!(Caller::Routed(&r(None)).key_id(), "");
-        assert_eq!(Caller::Routed(&Routed { key_id: "k".into(), ..r(None) }).key_id(), "ck:k");
     }
 
     fn tempfile_dir(name: &str) -> std::path::PathBuf {

@@ -24,7 +24,7 @@ pub use private::{
     grant_info, open_private, seal_private, wdk_challenge, Envelope, KeyRefusal, NamePrivate, NodePrivate, PrivateAddress, PrivateApi, PrivateGateway, PrivateGpu,
     WorkspaceKey, ENVELOPE_V, NAME_MAX_CHARS, FEATURES, KINDS, PRIVATE_MAX_BYTES, SCOPE_WORKSPACE,
 };
-pub use route::{Usage, DISPATCH_HEADER, INSTANCE_HEADER, KEY_ID_HEADER, REQUEST_ID_HEADER, USAGE_TRAILER, USER_HEADER};
+pub use route::{Usage, DISPATCH_HEADER, INSTANCE_HEADER, KEY_ID_HEADER, REFUSALS, REFUSAL_HEADER, REQUEST_ID_HEADER, USAGE_TRAILER, WORKSPACE_MODELS_HEADER};
 pub use seal::{open_args, seal_args, Header as SealHeader, Opener, Purpose, SealKey, Sealed, Sealer, SEALED_SCHEMA};
 pub use v2::{prepare_v2, relay_passkey, relay_session, verify_session, Auth, CommandV2, Session, SessionCommand, COMMAND_V2_SCHEMA, SESSION_MAX_MS, SESSION_SCHEMA};
 pub use state::{Instance, Remote, StateEvent, STATE_SCHEMA};
