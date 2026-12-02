@@ -829,6 +829,9 @@ impl Sampler {
             return;
         }
         WRITTEN_TO.store(upto, Ordering::Relaxed);
+        if let Err(e) = crate::features::flush(con) {
+            eprintln!("feature counts: {e}");
+        }
         if hour_of(now) > rolled {
             match roll(con, now) {
                 Ok(()) => self.rolled = hour_of(now),

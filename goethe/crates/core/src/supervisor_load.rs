@@ -260,8 +260,8 @@ pub(super) fn mark_running(s: &Starting) -> Result<bool, String> {
     let tx = con.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
     let changed = tx
         .execute(
-            "UPDATE loaded_instances SET status = 'RUNNING' WHERE instance_id = ?1 AND status = 'STARTING'",
-            [&s.instance_id],
+            "UPDATE loaded_instances SET status = 'RUNNING', load_ms = ?2 WHERE instance_id = ?1 AND status = 'STARTING'",
+            rusqlite::params![s.instance_id, s.started.elapsed().as_millis() as i64],
         )
         .map_err(|e| e.to_string())?;
     if changed == 1 {

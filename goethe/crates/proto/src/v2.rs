@@ -174,7 +174,7 @@ fn signed_passkey<'a>(signed: &SignedCommand, x: &Expect<'a>) -> Result<(Command
         return Err(Refusal::Sig);
     }
     let signer = x.trust.iter().find(|t| t.key_id == key_id).ok_or(Refusal::KeyUnknown)?;
-    if !webauthn::verify(&signed.assertion, &signer.public_key, &sha256(&manifest), x.rp_id, x.origin) || signer.user_id != cmd.issued_by {
+    if !webauthn::verify(&signed.assertion, signer.kind, &signer.public_key, &sha256(&manifest), x.rp_id, x.origin) || signer.user_id != cmd.issued_by {
         return Err(Refusal::Sig);
     }
     Ok((cmd, body, signer))
@@ -207,7 +207,7 @@ fn signed_session<'a>(s: &SessionCommand, x: &Expect<'a>) -> Result<(CommandV2, 
         return Err(Refusal::Sig);
     }
     let signer = x.trust.iter().find(|t| t.key_id == d.key_id).ok_or(Refusal::KeyUnknown)?;
-    if !webauthn::verify(&s.delegation_assertion, &signer.public_key, &sha256(&delegation), x.rp_id, x.origin) || signer.user_id != d.user_id {
+    if !webauthn::verify(&s.delegation_assertion, signer.kind, &signer.public_key, &sha256(&delegation), x.rp_id, x.origin) || signer.user_id != d.user_id {
         return Err(Refusal::Sig);
     }
     let session_pub = unb64(&d.session_pub).ok_or(Refusal::Sig)?;
@@ -363,6 +363,22 @@ mod tests {
         body.reply_pub = reply();
         swapped.body_b64 = b64(&serde_json::to_vec(&body).unwrap());
         assert_eq!(crate::verify(&swapped, &expect(&trust, ALL)).map(|_| ()), Err(Refusal::Sig), "a relay cannot swap in its own reply key");
+    }
+
+    #[test]
+    fn a_browser_key_signs_writes_and_delegates_sessions_but_only_as_its_own_kind() {
+        let (bk, sk) = (Passkey::browser("k1"), SessionKey::new());
+        let trust = [bk.trust("user1", Kind::Trust)];
+        let signed = bk.sign_v2(&[write("model.load", json!({"model_id": "qwen"}))]).remove(0);
+        assert!(verify_sealed(&signed, &expect(&trust, ALL), None).is_ok());
+        let delegation = bk.delegate(&session(&sk));
+        assert!(verify_session(&sk.sign(&read("status.read", json!({})), &delegation), &expect(&trust, ALL), None).is_ok());
+        let as_passkey = [TrustEntry { kind: crate::KeyKind::Passkey, ..trust[0].clone() }];
+        assert_eq!(verify_sealed(&signed, &expect(&as_passkey, ALL), None).map(|_| ()), Err(Refusal::Sig), "pinned as a passkey");
+        let pk = Passkey::new("k1");
+        let as_browser = [TrustEntry { kind: crate::KeyKind::Browser, ..pk.trust("user1", Kind::Trust) }];
+        let webauthn = pk.sign_v2(&[write("model.load", json!({"model_id": "qwen"}))]).remove(0);
+        assert_eq!(verify_sealed(&webauthn, &expect(&as_browser, ALL), None).map(|_| ()), Err(Refusal::Sig), "a passkey assertion for a key pinned as a browser key");
     }
 
     #[test]

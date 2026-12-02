@@ -178,29 +178,41 @@ fn replace_old_link(home: &Path, old: Option<Credentials>, same_node: Option<&st
 }
 
 fn pin_root(home: &Path, root: &TrustRoot, device_code: &Secret, node: &InstallKey) -> Result<String, String> {
-    // The approver's passkey, pinned only when it signed this device code for this install key at the console's origin.
+    // The approver's credential (a passkey or a browser key), pinned only when it signed this device code for this install key at the console's origin.
     let challenge = goethe_proto::link_challenge(&crate::security::token_hash(device_code.expose()), &node.hash());
-    if root.assertion.key_id != root.key_id || !goethe_proto::verify_assertion(&root.assertion, &root.public_key, &challenge, goethe_proto::RP_ID, goethe_proto::CONSOLE_ORIGIN) {
-        return Err("the console's approval signature does not verify, so no passkey was pinned".into());
+    if root.assertion.key_id != root.key_id || !goethe_proto::verify_assertion(&root.assertion, root.kind, &root.public_key, &challenge, goethe_proto::RP_ID, goethe_proto::CONSOLE_ORIGIN) {
+        return Err("the console's approval signature does not verify, so no key was pinned".into());
     }
     let now = crate::sys::unix_ms();
-    let entry = TrustEntry { key_id: root.key_id.clone(), public_key: root.public_key.clone(), user_id: root.user_id.clone(), cap: root.cap, added_by: root.user_id.clone(), added_ms: now };
+    let entry = TrustEntry { key_id: root.key_id.clone(), public_key: root.public_key.clone(), kind: root.kind, user_id: root.user_id.clone(), cap: root.cap, added_by: root.user_id.clone(), added_ms: now };
     crate::client::remote::pin(home, entry, "login")?;
     Ok(goethe_proto::key_fingerprint(&root.public_key))
 }
 
+fn pin_link(home: &Path, root: Option<TrustRoot>, pairing: Option<goethe_proto::Pairing>, linked: Option<(&Secret, &InstallKey)>) -> Option<Result<(String, String), String>> {
+    // Whom a new link pins: the approver of a device code (their signature over this code and install), or for an auth key the pairing its creator signed in the console; an auth key without one pins nobody and says so.
+    match (linked, root, pairing) {
+        (Some((code, node)), Some(root), _) => Some(pin_root(home, &root, code, node).map(|fp| (format!("approver's key ({})", link::clean_text(&root.user_id, 64)), fp))),
+        (Some(_), None, _) => None,
+        (None, _, Some(p)) => Some(
+            crate::client::remote::pin_pairing(home, p, "login", crate::sys::unix_ms())
+                .map(|t| (format!("auth key creator's key ({})", link::clean_text(&t.user_id, 64)), goethe_proto::key_fingerprint(&t.public_key))),
+        ),
+        (None, _, None) => Some(Err("this auth key carries no signed pairing, so no key was pinned".into())),
+    }
+}
+
 fn finish(home: &Path, approved: Approved, url: &str, linked: Option<(&Secret, &InstallKey)>) -> Result<(), String> {
-    // Store the credentials, pin the approver's passkey when the console sent one, tell goethed, and report the first heartbeat when goethed is up.
-    let root = approved.trust_root.clone();
+    // Store the credentials, pin the approver's key (or the auth key creator's) when the console sent one, tell goethed, and report the first heartbeat when goethed is up.
+    let (root, pairing) = (approved.trust_root.clone(), approved.pairing.clone());
     let creds = approved.into_credentials(url);
     link::save_credentials(home, &creds)?;
     let ws = link::clean_text(&creds.workspace.name, 64);
     println!("{} this node to workspace {ws} on {url}.", paint("Linked", Color::Green));
-    if let (Some(root), Some((code, node))) = (root, linked) {
-        match pin_root(home, &root, code, node) {
-            Ok(fp) => println!("Pinned the approver's passkey ({}); check the console shows the same fingerprint: {}", link::clean_text(&root.user_id, 64), paint(&fp, Color::Bold)),
-            Err(e) => println!("{e}; remote changes from the console stay off until a passkey is paired (goethe remote trust add)."),
-        }
+    match pin_link(home, root, pairing, linked) {
+        Some(Ok((who, fp))) => println!("Pinned the {who}; check the console shows the same fingerprint: {}", paint(&fp, Color::Bold)),
+        Some(Err(e)) => println!("{e}; remote changes from the console stay off until a key is paired (goethe remote trust add)."),
+        None => {}
     }
     if !link::poke_daemon() {
         if crate::service::goethed_running() {
@@ -254,14 +266,14 @@ pub fn login(platform_url: Option<&str>, authkey: Option<&str>) -> Result<(), St
     let (hostname, fingerprint, install_key, node) = (link::hostname(), link::fingerprint(), link::install_key(&home)?, link::node_key(&home)?);
     let _ctrl_c = CtrlC::catch();
     if let Some(key) = key {
-        let approved = with_retries(|| client.enroll(&key, &hostname, &fingerprint, &install_key, &node)).map_err(|e| match e {
+        let approved = with_retries(|| client.enroll(&key, &fingerprint, &install_key, &node)).map_err(|e| match e {
             ApiError::Unauthorized => "the console did not accept the auth key (wrong, used or expired); nothing was changed".to_string(),
             e => format!("{e}; nothing was changed"),
         })?;
         replace_old_link(&home, old, Some(&approved.node_id))?;
         return finish(&home, approved, &client.base(), None);
     }
-    let started = with_retries(|| client.auth_start(&hostname, &fingerprint, &install_key, &node)).map_err(|e| format!("{e}; nothing was changed"))?;
+    let started = with_retries(|| client.auth_start(&fingerprint, &install_key, &node)).map_err(|e| format!("{e}; nothing was changed"))?;
     replace_old_link(&home, old, None)?;
     println!(
         "\nTo link this node ({hostname}), open:\n\n{}\n\nand enter the code {} (it is valid for {})\n",
@@ -454,24 +466,56 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_approvers_passkey_is_pinned_only_for_this_device_code_and_install() {
-        let dir = tempfile::tempdir().unwrap();
-        let home = dir.path().join("home");
-        let node = link::node_key(&home).unwrap();
-        let code = Secret::new("device-code-1");
-        let pk = goethe_proto::testkit::Passkey::new("k1");
-        let sign = |code: &str, install: &str| {
-            let challenge = goethe_proto::link_challenge(&crate::security::token_hash(code), install);
-            pk.assert(&challenge, goethe_proto::RP_ID, goethe_proto::CONSOLE_ORIGIN, true)
+    fn the_approvers_credential_is_pinned_only_for_this_device_code_and_install() {
+        use goethe_proto::testkit::Passkey;
+        for pk in [Passkey::new("k1"), Passkey::browser("k1")] {
+            let dir = tempfile::tempdir().unwrap();
+            let home = dir.path().join("home");
+            let node = link::node_key(&home).unwrap();
+            let code = Secret::new("device-code-1");
+            let sign = |code: &str, install: &str| {
+                let challenge = goethe_proto::link_challenge(&crate::security::token_hash(code), install);
+                pk.assert(&challenge, goethe_proto::RP_ID, goethe_proto::CONSOLE_ORIGIN, true)
+            };
+            let root = |assertion| TrustRoot { key_id: "k1".into(), public_key: pk.public_key_b64(), kind: pk.kind, user_id: "u1".into(), cap: goethe_proto::Kind::Network, assertion };
+            assert!(pin_root(&home, &root(sign("device-code-2", &node.hash())), &code, &node).is_err(), "another device code");
+            assert!(pin_root(&home, &root(sign("device-code-1", "other-install")), &code, &node).is_err(), "another install");
+            let other_kind = if pk.kind.is_passkey() { goethe_proto::KeyKind::Browser } else { goethe_proto::KeyKind::Passkey };
+            assert!(pin_root(&home, &TrustRoot { kind: other_kind, ..root(sign("device-code-1", &node.hash())) }, &code, &node).is_err(), "claimed as the other kind");
+            assert!(crate::client::remote::status(&home).trust.is_empty());
+            let fp = pin_root(&home, &root(sign("device-code-1", &node.hash())), &code, &node).unwrap();
+            assert_eq!(fp, goethe_proto::key_fingerprint(&pk.public_key_b64()));
+            let pinned = crate::client::remote::status(&home).trust;
+            assert_eq!((pinned.len(), pinned[0].cap, pinned[0].user_id.as_str(), pinned[0].kind), (1, goethe_proto::Kind::Network, "u1", pk.kind));
+        }
+    }
+
+    #[test]
+    fn an_auth_key_link_pins_its_creators_signed_pairing_and_nothing_else() {
+        use goethe_proto::testkit::Passkey;
+        use goethe_proto::{Kind, Pairing};
+        let pairing = |pk: &Passkey, cap: Kind| {
+            let c = goethe_proto::pair_challenge(&pk.key_id, &pk.public_key_b64(), "u1", cap);
+            Pairing { key_id: pk.key_id.clone(), public_key: pk.public_key_b64(), kind: pk.kind, user_id: "u1".into(), cap, assertion: pk.assert(&c, goethe_proto::RP_ID, goethe_proto::CONSOLE_ORIGIN, true) }
         };
-        let root = |assertion| TrustRoot { key_id: "k1".into(), public_key: pk.public_key_b64(), user_id: "u1".into(), cap: goethe_proto::Kind::Network, assertion };
-        assert!(pin_root(&home, &root(sign("device-code-2", &node.hash())), &code, &node).is_err(), "another device code");
-        assert!(pin_root(&home, &root(sign("device-code-1", "other-install")), &code, &node).is_err(), "another install");
-        assert!(crate::client::remote::status(&home).trust.is_empty());
-        let fp = pin_root(&home, &root(sign("device-code-1", &node.hash())), &code, &node).unwrap();
-        assert_eq!(fp, goethe_proto::key_fingerprint(&pk.public_key_b64()));
-        let pinned = crate::client::remote::status(&home).trust;
-        assert_eq!((pinned.len(), pinned[0].cap, pinned[0].user_id.as_str()), (1, goethe_proto::Kind::Network, "u1"));
+        for pk in [Passkey::new("k1"), Passkey::browser("b1")] {
+            let dir = tempfile::tempdir().unwrap();
+            let home = dir.path();
+            let mut raised = pairing(&pk, Kind::Change);
+            raised.cap = Kind::Trust;
+            assert!(matches!(pin_link(home, None, Some(raised), None), Some(Err(_))), "a tampered pairing");
+            assert!(matches!(pin_link(home, None, None, None), Some(Err(e)) if e.contains("no signed pairing")), "an older auth key");
+            assert!(crate::client::remote::status(home).trust.is_empty(), "nothing pinned");
+            let (who, fp) = pin_link(home, None, Some(pairing(&pk, Kind::Trust)), None).unwrap().unwrap();
+            assert!(who.contains("u1") && fp == goethe_proto::key_fingerprint(&pk.public_key_b64()));
+            let pinned = crate::client::remote::status(home).trust;
+            assert_eq!((pinned.len(), pinned[0].kind, pinned[0].cap), (1, pk.kind, Kind::Trust));
+            assert_eq!(crate::client::remote::load(home).unwrap().log[0].by, "login");
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let node = link::node_key(&dir.path().join("h")).unwrap();
+        let p = pairing(&Passkey::new("k9"), Kind::Trust);
+        assert!(pin_link(dir.path(), None, Some(p), Some((&Secret::new("dc"), &node))).is_none(), "a device code link without a trust root ignores a pairing");
     }
 
     #[test]
@@ -499,7 +543,7 @@ mod tests {
     }
 
     fn approved() -> Approved {
-        Approved { node_id: "n1".into(), node_token: Secret::new("mesh_node_cccccccccccccccc"), workspace: Workspace { id: "w".into(), name: "Lab".into() }, trust_root: None }
+        Approved { node_id: "n1".into(), node_token: Secret::new("mesh_node_cccccccccccccccc"), workspace: Workspace { id: "w".into(), name: "Lab".into() }, trust_root: None, pairing: None }
     }
 
     fn run(replies: Vec<Result<Poll, ApiError>>, s: &Started, cancel_after: Option<usize>) -> (Result<Approved, WaitError>, Vec<Duration>, usize) {
@@ -567,7 +611,7 @@ mod tests {
             (200, r#"{"status":"approved","node_id":"n7","node_token":"mesh_node_dddddddddddddddd","workspace":{"id":"w7","name":"Prod"}}"#.into()),
         ]);
         let c = Client::new(&m.url, Duration::from_secs(5)).unwrap();
-        let s = c.auth_start("h", "f", &Secret::new("gik_install"), &InstallKey::from_pkcs8(&InstallKey::generate().unwrap()).unwrap()).unwrap();
+        let s = c.auth_start("f", &Secret::new("gik_install"), &InstallKey::from_pkcs8(&InstallKey::generate().unwrap()).unwrap()).unwrap();
         let mut blips = 0;
         let a = wait_for_approval(&s, &mut || c.auth_poll(&s.device_code), &mut |_| true, &mut |_| blips += 1).unwrap();
         assert_eq!((a.node_id.as_str(), a.workspace.name.as_str(), blips), ("n7", "Prod", 1));

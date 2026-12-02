@@ -279,6 +279,8 @@ pub struct Empty {}
 pub struct TrustAdd {
     pub key_id: String,
     pub public_key: String,
+    #[serde(default, skip_serializing_if = "crate::KeyKind::is_passkey")]
+    pub kind: crate::KeyKind,
     pub user_id: String,
     pub cap: Kind,
 }

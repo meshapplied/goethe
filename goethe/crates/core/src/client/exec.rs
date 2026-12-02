@@ -407,13 +407,17 @@ fn run(home: &Path, v: &Verified, engines: &Engines, now_ms: u64) -> Result<Opti
             crate::security::revoke_key(home, &a.key_id).map_err(|e| fail(Code::RemoteArgs, e)).map(|()| None)
         }
         Action::TrustAdd(a) => {
-            let entry = TrustEntry { key_id: a.key_id.clone(), public_key: a.public_key.clone(), user_id: a.user_id.clone(), cap: a.cap, added_by: v.signer.user_id.clone(), added_ms: now_ms };
+            let entry = TrustEntry { key_id: a.key_id.clone(), public_key: a.public_key.clone(), kind: a.kind, user_id: a.user_id.clone(), cap: a.cap, added_by: v.signer.user_id.clone(), added_ms: now_ms };
             remote::pin(home, entry, &v.signer.key_id).map_err(failed).map(|()| None)
         }
         Action::TrustRemove(a) => remote::unpin(home, &a.key_id, &v.signer.key_id, now_ms).map_err(|e| fail(Code::RemoteArgs, e)).map(|_| None),
         Action::StatusRead(_) => {
-            let mut c = crate::snapshot::Collector::new(crate::snapshot::now_rfc3339());
-            Ok(Some(serde_json::to_value(c.build(home, "status", None)).map_err(|e| fail(Code::CmdFailed, e.to_string()))?))
+            let snap = crate::snapshot::Collector::new(crate::snapshot::now_rfc3339()).build(home, "status", None);
+            let mut out = serde_json::to_value(&snap).map_err(|e| fail(Code::CmdFailed, e.to_string()))?;
+            if v.reply_pub.is_some() {
+                out["node_private"] = serde_json::to_value(&snap.node_private).map_err(|e| fail(Code::CmdFailed, e.to_string()))?;
+            }
+            Ok(Some(out))
         }
         Action::LogsRead(a) => {
             let lines = crate::logs::tail_text(home, &a.target, a.lines as usize).map_err(|e| fail(Code::RemoteArgs, e))?;
@@ -579,6 +583,23 @@ mod tests {
     }
 
     #[test]
+    fn a_browser_key_pins_the_passkey_added_later_and_trust_add_keeps_the_kind() {
+        let h = linked();
+        let browser = Passkey::browser("k1");
+        remote::pin(h.path(), browser.trust("user1", Kind::Trust), remote::LOCAL).unwrap();
+        let later = Passkey::new("k2");
+        let add = json!({ "key_id": "k2", "public_key": later.public_key_b64(), "user_id": "user1", "cap": "trust" });
+        assert!(done(&send(h.path(), &browser.sign(&[cmd("c1", "trust.add", add)]).remove(0), NOW)).0, "signed by the browser key");
+        let other = Passkey::browser("k3");
+        let add = json!({ "key_id": "k3", "public_key": other.public_key_b64(), "kind": "browser", "user_id": "user1", "cap": "change" });
+        let mut by_later = cmd("c2", "trust.add", add);
+        by_later.key_id = "k2".into();
+        assert!(done(&send(h.path(), &later.sign(&[by_later]).remove(0), NOW)).0, "signed by the passkey it pinned");
+        let kinds: Vec<(String, goethe_proto::KeyKind)> = remote::status(h.path()).trust.into_iter().map(|t| (t.key_id, t.kind)).collect();
+        assert_eq!(kinds, [("k1".into(), goethe_proto::KeyKind::Browser), ("k2".into(), goethe_proto::KeyKind::Passkey), ("k3".into(), goethe_proto::KeyKind::Browser)]);
+    }
+
+    #[test]
     fn a_trusted_key_adds_the_next_one_and_a_lower_cap_cannot() {
         let h = linked();
         let owner = pinned(h.path(), Kind::Trust);
@@ -636,6 +657,23 @@ mod tests {
         let revoke = json!({ "key_id": admin_id });
         assert_eq!(done(&send(h.path(), &pk.sign(&[cmd("c4", "api.key.revoke", revoke)]).remove(0), NOW)).2.as_deref(), Some("REMOTE_ARGS"));
         assert!(crate::db::open(h.path()).unwrap().query_row("SELECT 1 FROM api_keys WHERE key_id = ?1", [&admin_id], |_| Ok(())).is_ok(), "the admin key stays");
+    }
+
+    #[test]
+    fn a_key_made_with_the_cli_shows_with_its_prefix_and_the_console_can_revoke_it_once() {
+        let h = linked();
+        let pk = pinned(h.path(), Kind::Keys);
+        let (key_id, secret) = crate::security::create_key(h.path(), "laptop", None, None, None, false).unwrap();
+        let snap = crate::snapshot::Collector::new(String::new()).build(h.path(), "interval", None);
+        let listed = snap.apis.iter().find(|a| a.id == key_id).expect("in the heartbeat inventory");
+        assert!(!listed.prefix.is_empty() && secret.starts_with(&listed.prefix));
+        let revoke = json!({ "key_id": key_id });
+        assert!(done(&send(h.path(), &pk.sign(&[cmd("c1", "api.key.revoke", revoke.clone())]).remove(0), NOW)).0);
+        assert_eq!(
+            done(&send(h.path(), &pk.sign(&[cmd("c2", "api.key.revoke", revoke)]).remove(0), NOW)).2.as_deref(),
+            Some("REMOTE_ARGS"),
+            "a key already gone at the machine refuses with the node's code"
+        );
     }
 
     #[test]
@@ -766,7 +804,7 @@ mod tests {
                 let mut o = goethe_proto::Opener::new(&reply, goethe_proto::Purpose::Result, &cmd_id, "n1");
                 let pt = o.open(s).expect("opens with the reply key");
                 let v: Value = serde_json::from_slice(&pt).unwrap();
-                assert!(v["result"]["node"]["hostname"].is_string());
+                assert!(v["result"]["node_private"]["hostname"].is_string(), "the sealed status result carries the class P part for the operator");
             }
             other => panic!("expected a sealed status: {other:?}"),
         }
