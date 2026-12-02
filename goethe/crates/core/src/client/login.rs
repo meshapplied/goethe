@@ -181,7 +181,7 @@ fn pin_root(home: &Path, root: &TrustRoot, device_code: &Secret, node: &InstallK
     // The approver's credential (a passkey or a browser key), pinned only when it signed this device code for this install key at the console's origin.
     let challenge = goethe_proto::link_challenge(&crate::security::token_hash(device_code.expose()), &node.hash());
     if root.assertion.key_id != root.key_id || !goethe_proto::verify_assertion(&root.assertion, root.kind, &root.public_key, &challenge, goethe_proto::RP_ID, goethe_proto::CONSOLE_ORIGIN) {
-        return Err("the console's approval signature does not verify, so no passkey was pinned".into());
+        return Err("the console's approval signature does not verify, so no key was pinned".into());
     }
     let now = crate::sys::unix_ms();
     let entry = TrustEntry { key_id: root.key_id.clone(), public_key: root.public_key.clone(), kind: root.kind, user_id: root.user_id.clone(), cap: root.cap, added_by: root.user_id.clone(), added_ms: now };
@@ -203,7 +203,7 @@ fn pin_link(home: &Path, root: Option<TrustRoot>, pairing: Option<goethe_proto::
 }
 
 fn finish(home: &Path, approved: Approved, url: &str, linked: Option<(&Secret, &InstallKey)>) -> Result<(), String> {
-    // Store the credentials, pin the approver's passkey when the console sent one, tell goethed, and report the first heartbeat when goethed is up.
+    // Store the credentials, pin the approver's key (or the auth key creator's) when the console sent one, tell goethed, and report the first heartbeat when goethed is up.
     let (root, pairing) = (approved.trust_root.clone(), approved.pairing.clone());
     let creds = approved.into_credentials(url);
     link::save_credentials(home, &creds)?;
@@ -211,7 +211,7 @@ fn finish(home: &Path, approved: Approved, url: &str, linked: Option<(&Secret, &
     println!("{} this node to workspace {ws} on {url}.", paint("Linked", Color::Green));
     match pin_link(home, root, pairing, linked) {
         Some(Ok((who, fp))) => println!("Pinned the {who}; check the console shows the same fingerprint: {}", paint(&fp, Color::Bold)),
-        Some(Err(e)) => println!("{e}; remote changes from the console stay off until a passkey is paired (goethe remote trust add)."),
+        Some(Err(e)) => println!("{e}; remote changes from the console stay off until a key is paired (goethe remote trust add)."),
         None => {}
     }
     if !link::poke_daemon() {

@@ -159,9 +159,9 @@ pub fn status_text(home: &Path) -> Result<String, String> {
 
 pub fn trust_text(trust: &[TrustEntry]) -> String {
     if trust.is_empty() {
-        return "No pinned passkeys; goethe remote trust add PAIRING pins one.\n".into();
+        return "No pinned keys; goethe remote trust add PAIRING pins one.\n".into();
     }
-    let mut out = String::from("Pinned passkeys:\n");
+    let mut out = String::from("Pinned keys (passkeys and browser keys):\n");
     for t in trust {
         out.push_str(&format!("  {}\n", key_line(t)));
     }

@@ -476,7 +476,7 @@ enum RemoteCommands {
         #[arg(value_name = "KIND", value_parser = remote_kinds(), help = "The kind of change: read, change, network, keys, data, update, destructive or trust.")]
         kind: String,
     },
-    #[command(add = CmdMeta::read(), about = "Each kind on or off, and the pinned passkeys.")]
+    #[command(add = CmdMeta::read(), about = "Each kind on or off, and the pinned keys.")]
     Status,
     #[command(add = CmdMeta::read(), about = "The passkeys this node trusts: list, add one from a pairing string, or remove one.")]
     Trust(TrustArgs),
@@ -496,14 +496,14 @@ struct TrustArgs {
 
 #[derive(Subcommand)]
 enum TrustCommands {
-    #[command(add = CmdMeta::read(), about = "The pinned passkeys: key id, user, cap and fingerprint.")]
+    #[command(add = CmdMeta::read(), about = "The pinned keys: key id, kind, user, cap and fingerprint.")]
     List,
     #[command(add = CmdMeta::network().says(&["pin", "pair"]), about = "Pin a passkey from the pairing string the console shows; its signature is checked first.")]
     Add {
         #[arg(add = ArgMeta::of(spec::Value::Text), value_name = "PAIRING", help = "The pairing string from the console.")]
         pairing: String,
     },
-    #[command(add = CmdMeta::change().says(&["unpin", "delete", "revoke"]), about = "Stop trusting a pinned passkey.")]
+    #[command(add = CmdMeta::change().says(&["unpin", "delete", "revoke"]), about = "Stop trusting a pinned key.")]
     Remove {
         #[arg(add = ArgMeta::of(spec::Value::TrustKey), value_name = "KEY_ID", help = "The key id, as goethe remote trust list shows it.")]
         key_id: String,
@@ -1316,7 +1316,7 @@ fn do_remote(cmd: Option<RemoteCommands>) -> Result<(), String> {
     let kind = |k: &str| remote::Kind::parse(k).unwrap_or_else(|| usage(format!("{k} is not a kind of change")));
     let now = goethe_core::sys::unix_ms();
     match cmd {
-        Some(RemoteCommands::Allow { kind: k }) => remote::set_allowed(&home, kind(&k), true).map(|()| println!("This node now accepts {k} commands signed by a pinned passkey whose cap allows them.")),
+        Some(RemoteCommands::Allow { kind: k }) => remote::set_allowed(&home, kind(&k), true).map(|()| println!("This node now accepts {k} commands signed by a pinned key whose cap allows them.")),
         Some(RemoteCommands::Deny { kind: k }) => remote::set_allowed(&home, kind(&k), false).map(|()| println!("This node refuses {k} commands from the console.")),
         Some(RemoteCommands::Trust(TrustArgs { cmd: Some(TrustCommands::Add { pairing }) })) => remote::add_pairing(&home, &pairing, now).map(|t| println!("Pinned {}", remote::key_line(&t))),
         Some(RemoteCommands::Trust(TrustArgs { cmd: Some(TrustCommands::Remove { key_id }) })) => remote::unpin(&home, &key_id, remote::LOCAL, now).map(|t| println!("Removed {}", remote::key_line(&t))),

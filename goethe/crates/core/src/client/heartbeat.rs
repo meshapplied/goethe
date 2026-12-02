@@ -113,7 +113,7 @@ impl Worker {
                 }
                 if let Some(list) = reply.api_keys {
                     match crate::client::wskeys::receive(&self.home, &creds.workspace.id, &list) {
-                        Ok(a) if a.refused > 0 => self.note(&format!("console: {} workspace key record(s) not signed by a pinned passkey were ignored", a.refused)),
+                        Ok(a) if a.refused > 0 => self.note(&format!("console: {} workspace key record(s) not signed by a pinned key were ignored", a.refused)),
                         Ok(_) => {}
                         Err(e) => self.note(&format!("console: workspace keys not updated: {e}")),
                     }
