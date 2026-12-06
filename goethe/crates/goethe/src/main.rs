@@ -2137,7 +2137,8 @@ fn do_share(
                     port,
                     dangerously_allow_all_inbound,
                 },
-            )?;
+            )
+            .map_err(|e| goethe_core::errcode::coded(goethe_core::errcode::Code::ShareOpen, e))?;
             let ip = o.public_ip.map(|i| i.to_string()).unwrap_or_else(|| "<public IP>".into());
             let url = format!("https://{}/v1", host_port(&ip, o.share.port));
             println!("Shared until {} ({}); the public gateway is open until {}\n", share::local_time(goethe_core::sys::unix_secs() + secs), left(secs), share::local_time(o.share.until));
