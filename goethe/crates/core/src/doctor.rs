@@ -141,9 +141,9 @@ pub enum JitVerdict {
     Skip,
 }
 
-pub fn jit_verdict(has_gpu: bool, probe: impl FnOnce() -> Result<(), String>) -> (JitVerdict, Option<String>) {
-    // Pure decision: no GPU skips (not a failure), a GPU runs the probe and WARNs on failure.
-    if !has_gpu {
+pub fn jit_verdict(has_gpu: bool, has_torch: bool, probe: impl FnOnce() -> Result<(), String>) -> (JitVerdict, Option<String>) {
+    // Pure decision: no GPU, or no engine layer with torch yet, skips (not a failure); otherwise the probe runs and WARNs on failure.
+    if !has_gpu || !has_torch {
         return (JitVerdict::Skip, None);
     }
     match probe() {
@@ -156,31 +156,58 @@ const JIT_PROBE_PY: &str = "import torch\ntorch.cuda.init()\na = torch.ones(1, d
 
 pub fn deep_jit_check(home: &Path) -> Check {
     let has_gpu = crate::hw::profile(home).map(|hw| !hw.gpus.is_empty()).unwrap_or(false);
-    let (verdict, detail) = jit_verdict(has_gpu, || run_jit_probe(home));
+    let has_torch = pyenv::has(home, pyenv::Layer::Engine) || pyenv::has(home, pyenv::Layer::Sglang);
+    let (verdict, detail) = jit_verdict(has_gpu, has_torch, || run_jit_probe(home));
     match verdict {
-        JitVerdict::Ok => Check { name: "jit".into(), status: "OK".into(), hint: "a small CUDA kernel ran in the engine's Python environment".into() },
-        JitVerdict::Skip => Check { name: "jit".into(), status: "INFO".into(), hint: "no GPU on this machine; skipped".into() },
+        JitVerdict::Ok => Check { name: "jit".into(), status: "OK".into(), hint: "a CUDA kernel ran in the engine's Python environment".into() },
+        JitVerdict::Skip if !has_gpu => Check { name: "jit".into(), status: "INFO".into(), hint: "no GPU on this machine; skipped".into() },
+        JitVerdict::Skip => Check { name: "jit".into(), status: "INFO".into(), hint: "no engine layer with torch installed yet; skipped".into() },
         JitVerdict::Warn => Check { name: "jit".into(), status: "WARN".into(), hint: detail.unwrap_or_default() },
     }
 }
 
+const JIT_PROBE_TIMEOUT: Duration = Duration::from_secs(120);
+
 fn run_jit_probe(home: &Path) -> Result<(), String> {
-    let Some(site) = pyenv::site_packages(home) else {
+    // The engine env's python runs the probe with stderr to a temp file; a probe that hangs (a wedged driver) is killed after JIT_PROBE_TIMEOUT.
+    if pyenv::site_packages(home).is_none() {
         return Err("no engine Python environment is installed; run goethe install MODEL first".to_string());
-    };
-    let python = site.ancestors().nth(3).ok_or_else(|| "engine Python environment path is malformed".to_string())?.join("bin/python");
-    let out = std::process::Command::new(&python)
+    }
+    let python = home.join("py-env/bin/python");
+    let dir = crate::paths::private_temp_dir("goethe-deep")?;
+    let probe = run_probe_in(&python, &dir);
+    let _ = fs::remove_dir_all(&dir);
+    probe
+}
+
+fn run_probe_in(python: &Path, dir: &Path) -> Result<(), String> {
+    // One probe run, stderr kept in dir so a long traceback can never block the child on a full pipe.
+    let log = dir.join("stderr");
+    let err = fs::File::create(&log).map_err(|e| e.to_string())?;
+    let mut child = std::process::Command::new(python)
         .args(["-c", JIT_PROBE_PY])
         .stdin(Stdio::null())
-        .stderr(Stdio::piped())
         .stdout(Stdio::null())
-        .output()
+        .stderr(err)
+        .spawn()
         .map_err(|e| format!("could not run {}: {e}", python.display()))?;
-    if out.status.success() {
-        Ok(())
-    } else {
-        Err(String::from_utf8_lossy(&out.stderr).lines().next_back().unwrap_or("the probe failed").to_string())
+    let deadline = std::time::Instant::now() + JIT_PROBE_TIMEOUT;
+    let status = loop {
+        if let Some(s) = child.try_wait().map_err(|e| e.to_string())? {
+            break s;
+        }
+        if std::time::Instant::now() > deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!("the probe did not finish within {}s", JIT_PROBE_TIMEOUT.as_secs()));
+        }
+        thread::sleep(Duration::from_millis(200));
+    };
+    if status.success() {
+        return Ok(());
     }
+    let text = fs::read_to_string(&log).unwrap_or_default();
+    Err(text.lines().next_back().unwrap_or("the probe failed").to_string())
 }
 
 fn fold_ok(checks: &[Check], all: bool) -> (Vec<&Check>, Vec<&str>) {
@@ -1275,17 +1302,19 @@ mod tests {
 
     #[test]
     fn jit_verdict_skips_without_a_gpu_and_never_probes() {
-        let (v, detail) = jit_verdict(false, || panic!("a probe must not run without a GPU"));
+        let (v, detail) = jit_verdict(false, true, || panic!("a probe must not run without a GPU"));
         assert_eq!(v, JitVerdict::Skip);
         assert_eq!(detail, None);
+        let (v, _) = jit_verdict(true, false, || panic!("a probe must not run without torch"));
+        assert_eq!(v, JitVerdict::Skip, "only the base layer: nothing to run the probe with");
     }
 
     #[test]
     fn jit_verdict_warns_on_a_failed_probe_and_oks_a_working_one() {
-        let (v, detail) = jit_verdict(true, || Err("kernel did not compile".to_string()));
+        let (v, detail) = jit_verdict(true, true, || Err("kernel did not compile".to_string()));
         assert_eq!(v, JitVerdict::Warn);
         assert_eq!(detail.as_deref(), Some("kernel did not compile"));
-        let (v, detail) = jit_verdict(true, || Ok(()));
+        let (v, detail) = jit_verdict(true, true, || Ok(()));
         assert_eq!(v, JitVerdict::Ok);
         assert_eq!(detail, None);
     }

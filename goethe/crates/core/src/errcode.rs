@@ -178,13 +178,13 @@ impl Code {
             Code::CrashPanic => ("The process panicked.", "Check the detail and file a bug with the frames shown."),
             Code::CrashRestart => ("goethed did not stop cleanly last run.", "Check system logs for what killed it (OOM killer, power loss)."),
             Code::EngineExit => ("An engine process exited while serving.", "Check the engine log path in the detail."),
-            Code::EngineOom => ("An engine process was killed for running out of memory.", "Lower --ctx or --max-conc, or free GPU/host memory."),
+            Code::EngineOom => ("An engine process ran out of memory: SIGKILL (usually the kernel OOM killer, host RAM) or a CUDA out-of-memory error in its log (GPU memory).", "Lower --ctx or --max-conc, or free GPU/host memory."),
             Code::GatewayUpstream => ("The gateway could not reach the engine it was proxying to.", "Check the engine is still running (goethe status) and its log."),
             Code::UpdateFailed => ("goethe update failed.", "Read the detail; retry, or run goethe update --check to see what changed."),
             Code::ShareOpen => ("Opening public sharing failed.", "Read the detail; check the port and allowed addresses."),
             Code::DoctorExposure => ("The gateway's public exposure could not be read.", "Run goethe api expose to see bind, port and allowlist."),
             Code::DoctorCuda => ("CUDA versions used by the driver, the Python engine env and llama.cpp could not be read or disagree.", "Run goethe doctor --fix, or reinstall the mismatched engine."),
-            Code::DoctorJit => ("A small JIT kernel (triton or torch.cuda) failed to compile or run in the engine's Python environment.", "Check the CUDA toolkit and driver match (goethe doctor --fix), or reinstall the engine layer."),
+            Code::DoctorJit => ("A small CUDA op failed to run in the engine's Python environment (goethe doctor --deep).", "Check the CUDA toolkit and driver match (goethe doctor --fix), or reinstall the engine layer."),
         }
     }
 

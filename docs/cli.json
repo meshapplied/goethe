@@ -1796,7 +1796,7 @@
           "long": "deep",
           "required": false,
           "multiple": false,
-          "help": "Run a small JIT kernel in the engine's Python environment (skipped with no GPU)."
+          "help": "Run one CUDA kernel in the engine's Python environment (skipped with no GPU or no engine layer)."
         },
         {
           "id": "public",
