@@ -822,10 +822,15 @@ pub(super) fn log_file_len(path: &Path) -> u64 {
 }
 
 fn report_exit(home: &Path, i: &Inst) {
-    // ENGINE_EXIT for an engine that ended while RUNNING: how it ended and the end of its log, scrubbed.
+    // ENGINE_EXIT or ENGINE_OOM for an engine that ended while RUNNING: how it ended and the end of its log, scrubbed.
     let how = i.identity.as_ref().and_then(|id| proc_ident::take_exit(id.pid)).unwrap_or_else(|| "exit status unknown".into());
     let log = crate::logs::tail_text(home, &i.instance_id, 20).unwrap_or_default();
-    crate::errcode::record_at(home, crate::errcode::Code::EngineExit, &exit_detail(&i.model_id, &how, &log));
+    crate::errcode::record_at(home, exit_code(&how), &exit_detail(&i.model_id, &how, &log));
+}
+
+fn exit_code(how: &str) -> crate::errcode::Code {
+    // SIGKILL (9) with no other explanation is the kernel OOM killer's usual signature.
+    if how == "signal 9" { crate::errcode::Code::EngineOom } else { crate::errcode::Code::EngineExit }
 }
 
 fn exit_detail(model: &str, how: &str, log: &str) -> String {
@@ -1140,6 +1145,13 @@ mod tests {
         let long: String = (1..=20).map(|n| format!("{n} {}\n", "x".repeat(60))).collect();
         let d = exit_detail("org/m", "exit status 1", &long);
         assert!(d.chars().count() < crate::scrub::MAX_CHARS && d.ends_with(&"x".repeat(60)) && d.contains("| 20 "), "the newest lines are kept: {d}");
+    }
+
+    #[test]
+    fn exit_code_flags_sigkill_as_oom() {
+        assert_eq!(exit_code("signal 9"), crate::errcode::Code::EngineOom);
+        assert_eq!(exit_code("signal 11"), crate::errcode::Code::EngineExit);
+        assert_eq!(exit_code("exit status 1"), crate::errcode::Code::EngineExit);
     }
 
     #[test]
