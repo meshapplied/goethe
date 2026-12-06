@@ -164,10 +164,10 @@ fn heading(n: usize, of: usize, text: &str) {
 fn stage_bin(from: &str, sums: &Path, rel: &str, tmp: &Path, dest: &Path, own: Option<&Path>) -> Result<Option<crate::update::Staged>, String> {
     // A binary to replace, or None when the installed one is already the signed build; this goethe is copied instead of downloaded when it is that build.
     let want = crate::update::lookup_sum(sums, rel)?;
-    if crate::update::sha256_file(dest).ok().as_deref() == Some(want.as_str()) {
+    if crate::sha::sha256_file(dest).ok().as_deref() == Some(want.as_str()) {
         return Ok(None);
     }
-    if let Some(own) = own.filter(|p| crate::update::sha256_file(p).ok().as_deref() == Some(want.as_str())) {
+    if let Some(own) = own.filter(|p| crate::sha::sha256_file(p).ok().as_deref() == Some(want.as_str())) {
         let part = tmp.join(rel.replace('/', "__"));
         fs::copy(own, &part).map_err(|e| format!("{}: {e}", own.display()))?;
         return Ok(Some(crate::update::Staged { rel: rel.to_string(), part, dest: dest.to_path_buf() }));

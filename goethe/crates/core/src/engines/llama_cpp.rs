@@ -126,7 +126,7 @@ fn fetch_into(part: &Path, x: &Path, (url, sha): (&str, &str), get: Get, name: &
     let mut src = get(url).map_err(offline)?;
     let mut f = std::fs::File::create(&tgz).map_err(|e| format!("{}: {e}", tgz.display()))?;
     std::io::copy(&mut src, &mut f).map_err(|e| offline(e.to_string()))?;
-    let got = crate::update::sha256_file(&tgz)?;
+    let got = crate::sha::sha256_file(&tgz)?;
     if !got.eq_ignore_ascii_case(sha) {
         return Err(format!("{name} download from {url} has sha256 {got}, the pin says {sha}: refused, nothing was installed"));
     }
@@ -556,9 +556,7 @@ mod tests {
         }
     }
 
-    fn sha(bytes: &[u8]) -> String {
-        crate::sha::digest_hex(bytes)
-    }
+    use crate::sha::digest_hex as sha;
 
     const URL: &str = "https://example.invalid/llama-b1-bin.tar.gz";
     const CUDA_URL: &str = "https://example.invalid/cudart-llama-b1-bin.tar.gz";

@@ -844,7 +844,7 @@ static HASHED: AtomicU64 = AtomicU64::new(0);
 
 fn sha256_file(path: &Path) -> Result<String, String> {
     let meta = fs::metadata(path).map_err(|e| e.to_string())?;
-    let digest = crate::update::sha256_file(path)?;
+    let digest = crate::sha::sha256_file(path)?;
     HASHED.fetch_add(meta.len(), Ordering::Relaxed);
     Ok(digest)
 }
