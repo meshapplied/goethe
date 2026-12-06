@@ -441,6 +441,7 @@ Checks the machine and the setup: GPU and driver, compiler, FFmpeg, Python envir
 | `--fix` | Fix what doctor finds on this machine (NVIDIA driver, CUDA forward compatibility, a C++ compiler), asking before each change |
 | `--yes` | With `--fix`, make every change without asking |
 | `--explain CODE` | Print what an error code means and the next step, e.g. `MODEL_FIT`; the full table is `docs/errors.md` |
+| `--report` | Print a redacted block to paste when asking for help: error codes, versions, GPU, the last 20 errors |
 
 ## Settings
 

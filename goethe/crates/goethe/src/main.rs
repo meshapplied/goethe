@@ -320,6 +320,8 @@ enum Commands {
         json: bool,
         #[arg(add = ArgMeta::of(spec::Value::Text), long, value_name = "CODE", help = "Print what an error code means and the next step, e.g. MODEL_FIT.")]
         explain: Option<String>,
+        #[arg(long, help = "Print a redacted block to paste when asking for help: error codes, versions, GPU, the last 20 errors.")]
+        report: bool,
     },
     #[command(args_conflicts_with_subcommands = true, add = CmdMeta::download().confirms(), display_order = 17, about = "Install a signed update of Goethe, its engines or kernel packs; rollback puts the previous kernel packs back.")]
     Update {
@@ -1248,6 +1250,10 @@ fn main() {
             }
             None => Err(format!("{code} is not a known error code")),
         },
+        Commands::Doctor { report: true, .. } => {
+            println!("{}", goethe_core::doctor::report(&goethe_home()));
+            Ok(())
+        }
         Commands::Doctor { snapshot: true, .. } => {
             let snap = goethe_core::snapshot::Collector::new(goethe_core::snapshot::now_rfc3339()).build(&goethe_home(), "interval", None);
             goethe_core::snapshot::encode(&snap).map(|data| println!("{}", String::from_utf8_lossy(&data)))
@@ -1989,7 +1995,7 @@ fn do_gateway_status(json: bool) -> Result<(), String> {
     let interface = nginx::bind_interface(&home);
     let waiting = nginx::bind_waiting(&home).is_some();
     let port = nginx::public_port_u16(&home);
-    let url = format!("https://{}", nginx::gateway_connect_addr(&home));
+    let url = format!("{}://{}", nginx::gateway_scheme(&home), nginx::gateway_connect_addr(&home));
     let running = nginx::format_gateway_line(&home).is_some();
     let allowlist = security::allowlist_list()?.len();
     let endpoints = goethe_core::host::probe_environment(port).public_endpoints;
@@ -2049,8 +2055,8 @@ fn do_status() -> Result<(), String> {
     }
     let api = match nginx::format_gateway_line(&home) {
         Some(_) => match nginx::bind_waiting(&home) {
-            Some(n) => format!("https://{}/v1 (waiting for {n}; only this machine can connect until it has an address)", nginx::gateway_connect_addr(&home)),
-            None => format!("https://{}/v1", nginx::gateway_connect_addr(&home)),
+            Some(n) => format!("{}://{}/v1 (waiting for {n}; only this machine can connect until it has an address)", nginx::gateway_scheme(&home), nginx::gateway_connect_addr(&home)),
+            None => format!("{}://{}/v1", nginx::gateway_scheme(&home), nginx::gateway_connect_addr(&home)),
         },
         None => "not listening yet (goethe logs gateway shows why)".to_string(),
     };
@@ -2203,7 +2209,7 @@ fn status_text(api: Option<&str>, keys: &[(String, String)]) -> String {
 fn do_api(json: bool) -> Result<(), String> {
     // The endpoint, the models it serves, the keys that may call it, and one curl command to try it.
     let home = goethe_home();
-    let api = format!("https://{}/v1", nginx::gateway_connect_addr(&home));
+    let api = format!("{}://{}/v1", nginx::gateway_scheme(&home), nginx::gateway_connect_addr(&home));
     let (ps, models) = served_models();
     let keys = security::key_list_detailed()?;
     if json {
@@ -2277,10 +2283,10 @@ fn cert_path() -> String {
 }
 
 fn curl_example(api: &str) -> String {
+    let cacert = if api.starts_with("https://") { format!("--cacert {} ", cert_path()) } else { String::new() };
     format!(
-        "curl --cacert {} {api}/chat/completions -H \"Authorization: Bearer <your_bearer_token>\" -H \"Content-Type: application/json\" \
+        "curl {cacert}{api}/chat/completions -H \"Authorization: Bearer <your_bearer_token>\" -H \"Content-Type: application/json\" \
          -d '{{\"model\": \"<model_name>\", \"messages\": [{{\"role\": \"user\", \"content\": \"Hello!\"}}]}}'",
-        cert_path()
     )
 }
 
@@ -2341,6 +2347,12 @@ mod tests {
         std::fs::create_dir_all(&odd).unwrap();
         assert_eq!(quant_suffix(odd.to_str().unwrap()), (odd.to_str().unwrap().to_string(), None), "a folder named with a ':'");
         let _ = std::fs::remove_dir(&odd);
+    }
+
+    #[test]
+    fn curl_example_skips_the_cert_flag_on_plain_http() {
+        assert!(curl_example("http://127.0.0.1:8443/v1").starts_with("curl http://127.0.0.1:8443/v1/chat/completions"), "loopback is plain HTTP, no cert flag needed");
+        assert!(curl_example("https://10.0.0.2:8443/v1").starts_with("curl --cacert "), "a TLS endpoint still needs the cert flag");
     }
 
     #[test]
