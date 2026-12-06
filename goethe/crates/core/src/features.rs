@@ -29,7 +29,10 @@ const SDK_PREFIXES: &[(&str, &str)] = &[
     ("curl/", "curl"),
 ];
 
-pub const SDK_FAMILIES: &[&str] = &["openai-python", "openai-node", "anthropic-python", "anthropic-node", "curl", "other"];
+pub fn sdk_families() -> Vec<&'static str> {
+    // Every name sdk_family can return, for the check that goethe_proto::FEATURES lists them.
+    SDK_PREFIXES.iter().map(|(_, f)| *f).chain(["other"]).collect()
+}
 
 pub const API_NAMES: &[&str] = &["chat", "completions", "messages", "embeddings", "responses", "models", "other"];
 
@@ -123,6 +126,14 @@ pub fn mark_sent(home: &Path, sent: &BTreeMap<String, u64>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn api_names_cover_every_route_name() {
+        for tail in ["/chat/completions", "/completions", "/messages", "/embeddings", "/responses", "/models", "/models/x", "/model/info", "/rerank", ""] {
+            assert!(API_NAMES.contains(&api_name(tail)), "{tail} maps to {} outside API_NAMES", api_name(tail));
+        }
+        assert!(API_NAMES.iter().all(|n| *n == "other" || ["/chat/completions", "/completions", "/messages", "/embeddings", "/responses", "/models"].iter().any(|t| api_name(t) == *n)), "API_NAMES lists only names api_name returns");
+    }
 
     #[test]
     fn user_agents_map_to_families_and_never_leave_as_text() {

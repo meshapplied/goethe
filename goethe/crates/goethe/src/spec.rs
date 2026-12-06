@@ -730,7 +730,7 @@ mod tests {
         // ask is handled outside clap (never a registered subcommand), so its feature name is added by hand.
         let mut want: Vec<String> = crate::Cli::command().get_subcommands().filter(|c| c.get_name() != "help").map(|c| format!("cli.{}", c.get_name())).collect();
         want.push("cli.ask".to_string());
-        want.extend(goethe_core::features::SDK_FAMILIES.iter().map(|f| format!("sdk.{f}")));
+        want.extend(goethe_core::features::sdk_families().iter().map(|f| format!("sdk.{f}")));
         want.extend(goethe_core::features::API_NAMES.iter().map(|n| format!("api.{n}")));
         want.sort();
         let mut have: Vec<String> = goethe_proto::FEATURES.iter().map(|f| f.to_string()).collect();
