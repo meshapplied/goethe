@@ -28,7 +28,7 @@ pub fn run(json: bool, probe_public: bool) -> Result<(), String> {
     let home = goethe_home();
     let checks = collect_checks(&home);
     let fail = checks.iter().any(|c| c.status == "FAIL");
-    for c in checks.iter().filter(|c| c.status == "FAIL") {
+    for c in checks.iter().filter(|c| c.status == "FAIL" || c.status == "WARN") {
         if let Some(code) = crate::errcode::Code::for_check(&c.name) {
             crate::errcode::record(code, &c.hint);
         }
