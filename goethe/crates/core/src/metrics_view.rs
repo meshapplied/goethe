@@ -86,10 +86,18 @@ fn p95(r: &Requests) -> String {
     }
 }
 
+fn cache_hit_pct(r: &Requests) -> String {
+    // Only a model whose engine reported prefix cache hits on at least one request gets a figure; others show nothing, not zero.
+    if r.cache_reported == 0 || r.prompt_tokens == 0 {
+        return "-".to_string();
+    }
+    format!("{:.0}%", r.cached_tokens as f64 / r.prompt_tokens as f64 * 100.0)
+}
+
 fn model_cells(r: &Requests) -> Vec<String> {
     // A key that made no request in the range shows zeros all the way.
     if r.requests == 0 {
-        return vec!["0".into(), "0".into(), "0".into(), "0".into(), "0 ms".into(), "0.0".into(), "0 ms".into()];
+        return vec!["0".into(), "0".into(), "0".into(), "0".into(), "0 ms".into(), "0.0".into(), "0 ms".into(), "-".into()];
     }
     let avg = |sum: f64, n: i64| (n > 0).then(|| sum / n as f64);
     vec![
@@ -100,6 +108,7 @@ fn model_cells(r: &Requests) -> Vec<String> {
         ms(avg(r.ttft_ms_sum as f64, r.ttft_n)),
         avg(r.decode_tps_sum, r.decode_n).map_or("-".to_string(), |t| format!("{t:.1}")),
         p95(r),
+        cache_hit_pct(r),
     ]
 }
 
@@ -132,7 +141,7 @@ fn table(head: &[&str], left: usize, rows: &[Vec<String>], total: Option<&[Strin
     out
 }
 
-const MODEL_HEAD: [&str; 7] = ["REQUESTS", "ERRORS", "INPUT TOKENS", "OUTPUT TOKENS", "AVG TTFT", "AVG TOK/S", "P95 LATENCY"];
+const MODEL_HEAD: [&str; 8] = ["REQUESTS", "ERRORS", "INPUT TOKENS", "OUTPUT TOKENS", "AVG TTFT", "AVG TOK/S", "P95 LATENCY", "CACHE HIT"];
 
 fn model_name(id: &str) -> String {
     // Requests that never reached a model: an id goethe does not serve, or a key over its rate limit (checked before the body is read).
@@ -326,6 +335,16 @@ mod tests {
         let total = &t[head + 3];
         assert!(total.trim_start().starts_with("Total") && total.contains(" 3 ") && total.contains(" 1 "), "3 requests, 1 error: {total}");
         assert!(total.contains("750 ms"), "the mean over every request with a first token: {total}");
+    }
+
+    #[test]
+    fn cache_hit_shows_only_when_the_engine_reported_it() {
+        let mut reported = Requests::default();
+        reported.add(&crate::usage_log::Sample { cached: 75, cache_reported: true, ..crate::usage_log::Sample::new(200, false, 1.0, None, 100, 10) });
+        assert_eq!(cache_hit_pct(&reported), "75%");
+        let mut silent = Requests::default();
+        silent.add(&crate::usage_log::Sample::new(200, false, 1.0, None, 100, 10));
+        assert_eq!(cache_hit_pct(&silent), "-", "an engine that never reports cache shows nothing, not 0%");
     }
 
     #[test]

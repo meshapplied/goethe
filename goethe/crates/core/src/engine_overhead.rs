@@ -96,13 +96,11 @@ fn key(gpu_name: &str, kind: Kind) -> String {
 pub const PACK_RUNTIME: &str = "goethe-engine";
 const MAX_LEARNED_OVERHEAD_GB: f64 = 8.0;
 
-// Per-engine Python layer size when it still has to come down, from the CDN wheel sizes pyenv.rs
-// quotes in its progress lines: SGLang about 8 GB, goethe-engine about 5 GB with PyTorch. llama.cpp
-// ships a small native binary, no Python layer, so it adds nothing here.
 const SGLANG_LAYER_GB: f64 = 8.0;
 const GOETHE_ENGINE_LAYER_GB: f64 = 5.0;
 
 pub fn engine_layer_gb(home: &Path, runtime: &str) -> f64 {
+    // Sizes from pyenv.rs's own progress lines: SGLang about 8 GB, goethe-engine about 5 GB with PyTorch; llama.cpp ships a native binary, no Python layer.
     let layer = match runtime {
         "llama.cpp" => return 0.0,
         PACK_RUNTIME => crate::pyenv::Layer::Engine,
