@@ -90,7 +90,7 @@ pub fn log_line(line: &str) {
     let _ = writeln!(l.file, "{line}");
 }
 
-pub struct Captured {
+pub(crate) struct Captured {
     pub status: ExitStatus,
     pub tail: Vec<String>,
     pub error: Option<String>,
@@ -125,7 +125,7 @@ fn pump(src: impl Read, tail: &Mutex<VecDeque<String>>, error: &Mutex<Option<Str
     }
 }
 
-pub fn run(cmd: &mut Command) -> std::io::Result<Captured> {
+pub(crate) fn run(cmd: &mut Command) -> std::io::Result<Captured> {
     // The command with stdout and stderr captured; with -v its lines also go to stderr as they come.
     run_with(cmd, verbose().then_some(&|l: &str| eprintln!("{l}")))
 }
@@ -149,7 +149,7 @@ fn run_with(cmd: &mut Command, echo: Option<&(dyn Fn(&str) + Sync)>) -> std::io:
     Ok(Captured { status, tail, error })
 }
 
-pub fn failure(what: &str, c: &Captured, next: &str) -> String {
+pub(crate) fn failure(what: &str, c: &Captured, next: &str) -> String {
     // The step and its exit code, the last line of the output that names an error, where the whole log is, and what to do; with -v the output was already on screen.
     let code = c.status.code().map_or("killed by a signal".to_string(), |n| format!("exit {n}"));
     let mut out = format!("{what} failed ({code})");

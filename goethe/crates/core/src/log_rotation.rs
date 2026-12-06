@@ -103,7 +103,7 @@ fn list_engine_logs(logs_dir: &Path, loaded_instance_ids: &HashSet<String>) -> V
     out
 }
 
-pub fn run_prune_pass(home: &Path, now_secs: i64) -> Result<usize, String> {
+fn run_prune_pass(home: &Path, now_secs: i64) -> Result<usize, String> {
     let logs = home.join("logs");
     if !logs.is_dir() {
         return Ok(0);

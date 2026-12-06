@@ -33,13 +33,13 @@ pub const SDK_FAMILIES: &[&str] = &["openai-python", "openai-node", "anthropic-p
 
 pub const API_NAMES: &[&str] = &["chat", "completions", "messages", "embeddings", "responses", "models", "other"];
 
-pub fn sdk_family(user_agent: &str) -> &'static str {
+fn sdk_family(user_agent: &str) -> &'static str {
     // The SDK a request came from, by the User-Agent prefix each vendor SDK sends; anything else, or none, is other.
     let ua = user_agent.trim().to_ascii_lowercase();
     SDK_PREFIXES.iter().find(|(prefix, _)| ua.starts_with(prefix)).map_or("other", |(_, f)| f)
 }
 
-pub fn api_name(tail: &str) -> &'static str {
+fn api_name(tail: &str) -> &'static str {
     // An API route (without /v1) as its feature name.
     match tail {
         "/chat/completions" => "chat",

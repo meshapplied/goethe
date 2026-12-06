@@ -108,7 +108,7 @@ pub(crate) mod test_key {
         set_many(&[pem])
     }
 
-    pub fn set_many(pems: &[&str]) -> Held {
+    pub(crate) fn set_many(pems: &[&str]) -> Held {
         let held = hold();
         KEYS.lock().unwrap_or_else(|e| e.into_inner()).replace(pems.iter().map(|p| p.to_string()).collect());
         held

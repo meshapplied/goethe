@@ -8,9 +8,9 @@ use crate::spec::{Asked, Fact};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
-pub const TAU_OOD: f32 = 0.30;
-pub const TAU_HI: f32 = 0.56;
-pub const DELTA_MARGIN: f32 = 0.08;
+const TAU_OOD: f32 = 0.30;
+const TAU_HI: f32 = 0.56;
+const DELTA_MARGIN: f32 = 0.08;
 pub(super) const NO_MATCH_EXAMPLE: &str = "show the status";
 
 pub type Validate<'a> = dyn Fn(&[String]) -> Result<(), clap::Error> + 'a;
@@ -75,7 +75,7 @@ pub struct PlanLine {
 }
 
 #[derive(Clone, Debug)]
-pub struct PlanPart {
+pub(crate) struct PlanPart {
     pub text: String,
     pub options: Vec<ScoredIntent>,
     pub left_out: bool,

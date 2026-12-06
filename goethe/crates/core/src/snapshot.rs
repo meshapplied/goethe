@@ -88,11 +88,11 @@ pub struct Network {
 pub struct Gateway {
     pub port: u16,
     pub waiting: bool,
-    pub public: Option<PublicGateway>,
+    pub(crate) public: Option<PublicGateway>,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
-pub struct PublicGateway {
+pub(crate) struct PublicGateway {
     pub port: u16,
     pub until: String,
 }
@@ -269,7 +269,7 @@ fn custom(id: &str, catalog: Option<&HashSet<String>>) -> bool {
     catalog.is_none_or(|c| !c.contains(id))
 }
 
-pub fn install_channel(pkg_url: &str, version: &str, debug_build: bool) -> &'static str {
+fn install_channel(pkg_url: &str, version: &str, debug_build: bool) -> &'static str {
     // local for a debug build or a package tree on this machine, dev for a prerelease or another package host, else stable.
     if debug_build || pkg_url.starts_with("file://") || pkg_url.starts_with("http://") {
         "local"

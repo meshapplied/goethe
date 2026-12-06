@@ -129,7 +129,7 @@ fn link(home: &Path) {
     }
 }
 
-pub fn setup_lines(text: &str) -> Result<Vec<Vec<String>>, String> {
+fn setup_lines(text: &str) -> Result<Vec<Vec<String>>, String> {
     // One goethe command per line ("goethe" in front is optional, # starts a comment), each checked by clap before any runs; no shell is involved.
     let mut out = Vec::new();
     for (n, raw) in text.lines().enumerate() {

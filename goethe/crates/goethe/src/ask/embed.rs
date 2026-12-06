@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::ops::{AddAssign, MulAssign};
 use std::path::{Path, PathBuf};
 
-pub const MODEL_FILE: &str = "ask-model-v1.bin";
+const MODEL_FILE: &str = "ask-model-v1.bin";
 const MAGIC: &[u8; 4] = b"GASK";
 const FORMAT_VERSION: u32 = 1;
 

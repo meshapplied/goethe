@@ -33,7 +33,7 @@ use std::path::{Path, PathBuf};
 pub const CARD_FILE: &str = "goethe_card.toml";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct GoetheCard {
+pub(crate) struct GoetheCard {
     pub model_id: String,
     pub context_length: u64,
     pub max_running_requests: u64,
@@ -785,7 +785,7 @@ fn copy_dir_all(src: &Path, dst: &Path) -> Result<(), String> {
     Ok(())
 }
 
-pub struct VramEstimate {
+pub(crate) struct VramEstimate {
     pub weights_gb: f64,
     pub state_gb: f64,
     pub host_offload_gb: f64,
@@ -800,7 +800,7 @@ pub(crate) fn ctx_limit(facts: &model_facts::ModelFacts, entry: Option<&Registry
     crate::config::ctx_above_max(pin, max).map_or(Ok(max), |why| Err(crate::errcode::coded(crate::errcode::Code::ModelFit, why)))
 }
 
-pub fn vram_estimate(dir: &Path, cfg: &Value, facts: &model_facts::ModelFacts, extra: &[String], kv_dtype: &str) -> VramEstimate {
+pub(crate) fn vram_estimate(dir: &Path, cfg: &Value, facts: &model_facts::ModelFacts, extra: &[String], kv_dtype: &str) -> VramEstimate {
     // Weights left on the GPU after host offload, per-request state for 4 requests, and KV bytes per token.
     let kv_elem_bytes = kv_element_bytes(kv_dtype, cfg);
     let ple_offload = (sgl::has_flag(extra, "--ple-offload-embedding") || config_ple_offload(cfg))
@@ -1522,7 +1522,7 @@ pub fn write_card_table(dir: &Path, table: &toml::Table) -> Result<(), String> {
     fs::rename(&tmp, dir.join(CARD_FILE)).map_err(|e| format!("{}: {e}", dir.join(CARD_FILE).display()))
 }
 
-pub fn read_card(dir: &Path) -> Result<GoetheCard, String> {
+pub(crate) fn read_card(dir: &Path) -> Result<GoetheCard, String> {
     let text = fs::read_to_string(dir.join(CARD_FILE)).map_err(|e| e.to_string())?;
     toml::from_str(&text).map_err(|e| e.to_string())
 }

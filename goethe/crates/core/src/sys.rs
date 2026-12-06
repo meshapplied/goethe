@@ -1,7 +1,7 @@
 // Process and host facts the rest of goethe needs, one API for Linux (/proc) and macOS (libproc, sysctl, mach).
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ProcStat {
+pub(crate) struct ProcStat {
     pub state: char,
     pub ppid: i32,
     pub start_ticks: u64,
@@ -67,7 +67,7 @@ mod imp {
             .unwrap_or_default()
     }
 
-    pub fn stat(pid: i32) -> Option<ProcStat> {
+    pub(crate) fn stat(pid: i32) -> Option<ProcStat> {
         // State, ppid and start time (fields 3, 4 and 22) of /proc/<pid>/stat.
         if pid <= 0 {
             return None;
@@ -189,7 +189,7 @@ mod imp {
         (got == size).then_some(info)
     }
 
-    pub fn stat(pid: i32) -> Option<ProcStat> {
+    pub(crate) fn stat(pid: i32) -> Option<ProcStat> {
         // Start time in microseconds stands in for Linux start ticks: it only has to stay the same for the life of a process.
         let i = bsdinfo(pid)?;
         let state = if i.pbi_status == libc::SZOMB { 'Z' } else { 'S' };
@@ -264,7 +264,7 @@ mod imp {
         (rc == 0).then_some(info.ri_phys_footprint)
     }
 
-    pub fn rss_bytes(pid: i32) -> Option<u64> {
+    fn rss_bytes(pid: i32) -> Option<u64> {
         let mut info: libc::proc_taskinfo = unsafe { std::mem::zeroed() };
         let size = std::mem::size_of::<libc::proc_taskinfo>() as libc::c_int;
         let got = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDTASKINFO, 0, (&mut info as *mut libc::proc_taskinfo).cast(), size) };

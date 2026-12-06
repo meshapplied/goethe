@@ -69,12 +69,12 @@ pub const RESERVED_FLAGS: &[(&str, &str)] = &[
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ArgGroup {
+pub(crate) struct ArgGroup {
     pub flag: String,
     pub values: Vec<String>,
 }
 
-pub fn parse_groups(args: &[String]) -> Result<Vec<ArgGroup>, String> {
+pub(crate) fn parse_groups(args: &[String]) -> Result<Vec<ArgGroup>, String> {
     // Split tokens into a flag plus the values that follow it; --flag=value counts as one group.
     let mut out: Vec<ArgGroup> = Vec::new();
     for tok in args {
@@ -96,7 +96,7 @@ pub fn parse_groups(args: &[String]) -> Result<Vec<ArgGroup>, String> {
     Ok(out)
 }
 
-pub fn render(groups: &[ArgGroup]) -> Vec<String> {
+pub(crate) fn render(groups: &[ArgGroup]) -> Vec<String> {
     groups
         .iter()
         .flat_map(|g| std::iter::once(g.flag.clone()).chain(g.values.iter().cloned()))
@@ -107,7 +107,7 @@ pub fn takes_value(flag: &str) -> bool {
     VALUE_FLAGS.contains(&flag)
 }
 
-pub fn check_arity(groups: &[ArgGroup]) -> Result<(), String> {
+pub(crate) fn check_arity(groups: &[ArgGroup]) -> Result<(), String> {
     for g in groups {
         if takes_value(&g.flag) && g.values.is_empty() {
             return Err(format!("SGLang flag {} needs a value", g.flag));

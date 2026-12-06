@@ -129,7 +129,7 @@ fn cand_pairs(cands: Vec<clap_complete::engine::CompletionCandidate>) -> Vec<(St
 }
 
 #[derive(Clone, Debug, Default)]
-pub struct SlotExtraction {
+pub(crate) struct SlotExtraction {
     pub positionals: HashMap<String, Vec<String>>,
     pub flags: Vec<(String, Vec<String>)>,
     pub passthrough: Vec<String>,
@@ -218,13 +218,13 @@ fn typed_token(kind: Kind) -> bool {
     matches!(kind, Kind::Cidr | Kind::Gpu | Kind::Key | Kind::KeyId | Kind::Interface | Kind::Domain | Kind::Url | Kind::AuthKey)
 }
 
-pub enum PosMatch {
+enum PosMatch {
     None,
     Values(Vec<String>),
     Ambiguous(Vec<String>),
 }
 
-pub fn find_kind(kind: Kind, possible: &[String], text: &str, tokens: &[String], world: &World) -> PosMatch {
+fn find_kind(kind: Kind, possible: &[String], text: &str, tokens: &[String], world: &World) -> PosMatch {
     // The value of one kind in a request, from typed spans and the live state.
     let one = |v: Option<String>| v.map_or(PosMatch::None, |x| PosMatch::Values(vec![x]));
     let many = |vs: Vec<String>| if vs.is_empty() { PosMatch::None } else { PosMatch::Values(vs) };
@@ -362,7 +362,7 @@ fn name_parts(s: &str) -> Vec<String> {
     s.to_ascii_lowercase().split(|c: char| !c.is_ascii_alphanumeric()).filter(|p| !p.is_empty()).map(str::to_string).collect()
 }
 
-pub fn match_api_key(tokens: &[String], world: &World) -> PosMatch {
+fn match_api_key(tokens: &[String], world: &World) -> PosMatch {
     // A live key written by its name or id, as a whole word; several are a pick, and a long hex word with no live match is taken as an id.
     let said = |w: &str| !w.is_empty() && tokens.iter().any(|t| t.eq_ignore_ascii_case(w));
     let mut hits: Vec<String> = world.keys.iter().filter_map(|(id, name)| if said(name) { Some(name.clone()) } else { said(id).then(|| id.clone()) }).collect();

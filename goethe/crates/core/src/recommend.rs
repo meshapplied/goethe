@@ -11,13 +11,13 @@ use serde::Serialize;
 use std::path::Path;
 
 #[derive(Debug, Serialize)]
-pub struct RecommendOutput {
+pub(crate) struct RecommendOutput {
     pub recommended: Vec<RecommendedModel>,
     pub excluded: Vec<ExcludedModel>,
 }
 
 #[derive(Debug, Serialize)]
-pub struct RecommendedModel {
+pub(crate) struct RecommendedModel {
     pub model_id: String,
     pub tp: u64,
     pub gpus: Vec<u32>,
@@ -27,7 +27,7 @@ pub struct RecommendedModel {
 }
 
 #[derive(Debug, Serialize)]
-pub struct ExcludedModel {
+pub(crate) struct ExcludedModel {
     pub model_id: String,
     pub reason: String,
 }
@@ -196,7 +196,7 @@ fn band_label(total_gb: f64) -> String {
     }
 }
 
-pub fn banded(header: &[&str], mut rows: Vec<(f64, Vec<String>)>) -> String {
+fn banded(header: &[&str], mut rows: Vec<(f64, Vec<String>)>) -> String {
     // Rows grouped under their size band, smallest first, each band a titled table.
     rows.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut out = String::new();
@@ -284,7 +284,7 @@ pub fn cannot_run(home: &Path, model: &RegistryModel) -> Option<String> {
     None
 }
 
-pub fn recommend(view: &View, reg: &Registry, cannot_run: &dyn Fn(&RegistryModel) -> Option<String>) -> RecommendOutput {
+pub(crate) fn recommend(view: &View, reg: &Registry, cannot_run: &dyn Fn(&RegistryModel) -> Option<String>) -> RecommendOutput {
     // Fitting downloadable entries this machine can run are recommended and the rest say why not; entries goethe cannot download are left out.
     let total_gb: f64 = view.hw.gpus.iter().map(|g| g.vram_total_mb as f64 / 1024.0).sum();
     let sm_set: Vec<String> = view.hw.gpus.iter().map(|g| g.compute_capability.clone()).collect();

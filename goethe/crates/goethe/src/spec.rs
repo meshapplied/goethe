@@ -224,15 +224,15 @@ pub struct Widens;
 
 impl ArgExt for Widens {}
 
-pub fn cmd_meta(cmd: &Command) -> Option<CmdMeta> {
+fn cmd_meta(cmd: &Command) -> Option<CmdMeta> {
     cmd.get::<CmdMeta>().copied()
 }
 
-pub fn arg_meta(arg: &Arg) -> Option<ArgMeta> {
+fn arg_meta(arg: &Arg) -> Option<ArgMeta> {
     arg.get::<ArgMeta>().copied()
 }
 
-pub fn value_of(arg: &Arg) -> Option<Value> {
+fn value_of(arg: &Arg) -> Option<Value> {
     // What an argument takes: its declared kind, else a choice from its possible values or a number from its parser; None for a plain flag.
     if !arg.get_action().takes_values() {
         return None;

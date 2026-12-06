@@ -30,7 +30,7 @@ pub fn scrub(text: &str) -> String {
     scrub_as(text, Who::current())
 }
 
-pub fn scrub_as(text: &str, who: &Who) -> String {
+fn scrub_as(text: &str, who: &Who) -> String {
     // Lines joined with " | "; home to ~, then hostname and user name as whole words; then each word on its own; at most MAX_CHARS characters.
     let mut s = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" | ");
     if who.home.len() > 1 {
