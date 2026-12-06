@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Gate: Prometheus /metrics on loopback mux only, never through the public gateway."""
+"""Gate: Prometheus /metrics on the loopback mux, and through the gateway only with an admin key."""
 
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ from lib.goethe_test import (
 
 
 def main() -> None:
-    """Scrape mux /metrics, then prove an allowlisted client with a valid key cannot read it via nginx."""
+    """Scrape mux /metrics, then prove only an admin key reads it via nginx."""
     goethe = require_cli("goethe")
     gpu = roomiest_test_gpu()
     with gpu_flock([gpu]), temp_home(stub_python=True) as home:
@@ -49,13 +49,18 @@ def main() -> None:
         run_goethe([str(goethe), "api", "allow", "add", "127.0.0.1/32"], env=env)
         out = run_goethe([str(goethe), "api", "keys", "create", "m", "--raw"], env=env).stdout
         token = next(ln for ln in out.splitlines() if ln.startswith("goethe_sk_"))
-        public = f"https://127.0.0.1:{test_public_port(home)}"
+        public = f"http://127.0.0.1:{test_public_port(home)}"
         if not wait_until(lambda: http_get(f"{public}/health")[0] == 200, timeout=20):
             raise RuntimeError("public gateway not serving /health, so the /metrics check would prove nothing")
         for headers in ({}, {"Authorization": f"Bearer {token}"}):
             code, body = http_get(f"{public}/metrics", headers=headers)
             if code == 200 or b"goethe_up" in body:
                 raise RuntimeError(f"nginx exposed /metrics (st={code}, auth={bool(headers)})")
+        out = run_goethe([str(goethe), "api", "keys", "create", "ops", "--admin", "--raw"], env=env).stdout
+        admin = next(ln for ln in out.splitlines() if ln.startswith("goethe_sk_"))
+        code, body = http_get(f"{public}/metrics", headers={"Authorization": f"Bearer {admin}"})
+        if code != 200 or b"goethe_up" not in body:
+            raise RuntimeError(f"an admin key could not read /metrics through the gateway (st={code})")
         run_goethe([str(goethe), "unload", "--all"], env=env, timeout=60)
         goethed.stop()
     print("stage3_metrics ok")
