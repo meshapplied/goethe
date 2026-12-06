@@ -83,7 +83,7 @@ pub struct Route {
     pub dst: Option<Net>,
 }
 
-fn parse_ip_json(text: &str) -> Option<Vec<Route>> {
+pub fn parse_ip_json(text: &str) -> Option<Vec<Route>> {
     // `ip -j -4 route show table all`: unicast routes only; "default" has no destination.
     let rows: Vec<serde_json::Value> = serde_json::from_str(text).ok()?;
     Some(
@@ -99,7 +99,7 @@ fn parse_ip_json(text: &str) -> Option<Vec<Route>> {
     )
 }
 
-fn parse_proc_route(text: &str) -> Vec<Route> {
+pub fn parse_proc_route(text: &str) -> Vec<Route> {
     // /proc/net/route (main table only): hex destination and mask in host byte order.
     let hex = |s: &str| u32::from_str_radix(s, 16).ok().map(|v| Ipv4Addr::from(u32::from_be(v)));
     text.lines()
@@ -136,8 +136,7 @@ fn output_within(cmd: &mut Command, limit: Duration) -> Option<String> {
     }
 }
 
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn parse_netstat(text: &str) -> Vec<Route> {
+pub fn parse_netstat(text: &str) -> Vec<Route> {
     // `netstat -rn -f inet` on macOS: Destination, Gateway, Flags, Netif; "default" has no destination, short ones drop zero octets.
     text.lines()
         .filter_map(|l| {

@@ -30,7 +30,7 @@ const LOOPBACK_V4: &[&str] = &[
 ];
 const ANY_V6: &str = "00000000000000000000000000000000";
 
-fn parse_listen_inodes(table: &str, port: u16) -> Vec<(u64, bool)> {
+pub fn parse_listen_inodes(table: &str, port: u16) -> Vec<(u64, bool)> {
     // LISTEN (state 0A) sockets on port that a connection to 127.0.0.1 can reach, as (inode, only_if_dual_stack).
     table
         .lines()
