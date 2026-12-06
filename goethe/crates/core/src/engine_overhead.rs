@@ -96,6 +96,27 @@ fn key(gpu_name: &str, kind: Kind) -> String {
 pub const PACK_RUNTIME: &str = "goethe-engine";
 const MAX_LEARNED_OVERHEAD_GB: f64 = 8.0;
 
+// Per-engine Python layer size when it still has to come down, from the CDN wheel sizes pyenv.rs
+// quotes in its progress lines: SGLang about 8 GB, goethe-engine about 5 GB with PyTorch. llama.cpp
+// ships a small native binary, no Python layer, so it adds nothing here.
+const SGLANG_LAYER_GB: f64 = 8.0;
+const GOETHE_ENGINE_LAYER_GB: f64 = 5.0;
+
+pub fn engine_layer_gb(home: &Path, runtime: &str) -> f64 {
+    let layer = match runtime {
+        "llama.cpp" => return 0.0,
+        PACK_RUNTIME => crate::pyenv::Layer::Engine,
+        _ => crate::pyenv::Layer::Sglang,
+    };
+    if crate::pyenv::has(home, layer) {
+        return 0.0;
+    }
+    match layer {
+        crate::pyenv::Layer::Engine => GOETHE_ENGINE_LAYER_GB,
+        _ => SGLANG_LAYER_GB,
+    }
+}
+
 fn runtime_key(gpu_name: &str, kind: Kind, runtime: &str) -> String {
     // A figure learned under one serving runtime: the kernel pack, llama.cpp and SGLang hold different memory for the same model.
     format!("{} @{runtime}", key(gpu_name, kind))
@@ -327,6 +348,14 @@ mod tests {
         let budget = |runtime: &str| crate::chooser::with_learned(base, read_learned(&con, m, gpu, 1, runtime));
         assert_eq!(crate::calc::shortfall(&budget(PACK_RUNTIME), 0, 31.3), None, "the pack: 26.9 GB on a card with 31.3 free");
         assert!(crate::calc::shortfall(&budget("llama.cpp"), 0, 31.3).is_some(), "the plain runtime keeps what it learned");
+    }
+
+    #[test]
+    fn engine_layer_counts_the_python_layer_not_only_weights() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(engine_layer_gb(dir.path(), "sglang"), SGLANG_LAYER_GB, "sglang not installed yet");
+        assert_eq!(engine_layer_gb(dir.path(), PACK_RUNTIME), GOETHE_ENGINE_LAYER_GB, "goethe-engine not installed yet");
+        assert_eq!(engine_layer_gb(dir.path(), "llama.cpp"), 0.0, "a native binary, no Python layer");
     }
 
     #[test]
