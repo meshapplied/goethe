@@ -61,7 +61,7 @@ impl Drop for SlotInFlight {
     fn drop(&mut self) {
         let g = slots().lock().unwrap_or_else(|e| e.into_inner());
         if let Some(s) = g.get(&self.0) {
-            if s.in_flight.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)) == Ok(1) {
+            if s.in_flight.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)) == Ok(1) {
                 let (lock, cv) = &*s.done;
                 lock.lock().unwrap_or_else(|e| e.into_inner()).clone_from(&true);
                 cv.notify_all();
