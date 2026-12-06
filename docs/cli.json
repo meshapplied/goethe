@@ -1782,6 +1782,23 @@
       ],
       "args": [
         {
+          "id": "model",
+          "kind": "positional",
+          "value_name": "MODEL",
+          "value": "text",
+          "required": false,
+          "multiple": false,
+          "help": "Print one block for this model: its kernel pack for this GPU, tier, login, and fit."
+        },
+        {
+          "id": "deep",
+          "kind": "flag",
+          "long": "deep",
+          "required": false,
+          "multiple": false,
+          "help": "Run a small JIT kernel in the engine's Python environment (skipped with no GPU)."
+        },
+        {
           "id": "public",
           "kind": "flag",
           "long": "public",

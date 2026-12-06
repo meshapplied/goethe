@@ -106,6 +106,7 @@ codes! {
     ShareOpen = "SHARE_OPEN",
     DoctorExposure = "DOCTOR_EXPOSURE",
     DoctorCuda = "DOCTOR_CUDA",
+    DoctorJit = "DOCTOR_JIT",
 }
 
 impl Code {
@@ -183,6 +184,7 @@ impl Code {
             Code::ShareOpen => ("Opening public sharing failed.", "Read the detail; check the port and allowed addresses."),
             Code::DoctorExposure => ("The gateway's public exposure could not be read.", "Run goethe api expose to see bind, port and allowlist."),
             Code::DoctorCuda => ("CUDA versions used by the driver, the Python engine env and llama.cpp could not be read or disagree.", "Run goethe doctor --fix, or reinstall the mismatched engine."),
+            Code::DoctorJit => ("A small JIT kernel (triton or torch.cuda) failed to compile or run in the engine's Python environment.", "Check the CUDA toolkit and driver match (goethe doctor --fix), or reinstall the engine layer."),
         }
     }
 

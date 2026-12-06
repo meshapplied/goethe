@@ -77,3 +77,4 @@ Generated from `crates/core/src/errcode.rs`; do not edit by hand. Regenerate wit
 | `SHARE_OPEN` | Opening public sharing failed. | Read the detail; check the port and allowed addresses. |
 | `DOCTOR_EXPOSURE` | The gateway's public exposure could not be read. | Run goethe api expose to see bind, port and allowlist. |
 | `DOCTOR_CUDA` | CUDA versions used by the driver, the Python engine env and llama.cpp could not be read or disagree. | Run goethe doctor --fix, or reinstall the mismatched engine. |
+| `DOCTOR_JIT` | A small JIT kernel (triton or torch.cuda) failed to compile or run in the engine's Python environment. | Check the CUDA toolkit and driver match (goethe doctor --fix), or reinstall the engine layer. |

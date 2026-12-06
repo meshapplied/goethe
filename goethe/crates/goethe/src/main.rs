@@ -306,6 +306,10 @@ enum Commands {
     },
     #[command(add = CmdMeta::read().says(&["diagnose", "diagnostics", "health"]), display_order = 16, about = "Check the machine and the setup, with a fix for each problem.")]
     Doctor {
+        #[arg(add = ArgMeta::of(spec::Value::Text), value_name = "MODEL", help = "Print one block for this model: its kernel pack for this GPU, tier, login, and fit.")]
+        model: Option<String>,
+        #[arg(long, help = "Run a small JIT kernel in the engine's Python environment (skipped with no GPU).")]
+        deep: bool,
         #[arg(long, help = "Also check that the API is reachable from the internet.")]
         public: bool,
         #[arg(long, help = "Print the hardware profile instead: GPUs and links, CPU, RAM, disk, OS, container and cloud.")]
@@ -1262,6 +1266,48 @@ fn main() {
             goethe_core::snapshot::encode(&snap).map(|data| println!("{}", String::from_utf8_lossy(&data)))
         }
         Commands::Doctor { fix: true, yes, .. } => goethe_core::fix::run(yes),
+        Commands::Doctor { model: Some(model), deep, json, .. } => {
+            let home = goethe_home();
+            let mut checks = goethe_core::doctor::model(&home, &model);
+            if deep {
+                checks.push(goethe_core::doctor::deep_jit_check(&home));
+            }
+            for c in checks.iter().filter(|c| c.status == "FAIL" || c.status == "WARN") {
+                if let Some(code) = goethe_core::errcode::Code::for_check(&c.name) {
+                    goethe_core::errcode::record(code, &c.hint);
+                }
+            }
+            let printed = if json {
+                serde_json::to_string_pretty(&checks).map(|s| println!("{s}")).map_err(|e| e.to_string())
+            } else {
+                let mut table = goethe_core::term::Table::new(&["CHECK", "STATUS", "DETAIL"]);
+                for c in &checks {
+                    table.row(vec![c.name.clone(), goethe_core::term::status(&c.status), c.hint.clone()]);
+                }
+                table.print();
+                Ok(())
+            };
+            if checks.iter().any(|c| c.status == "FAIL") {
+                std::process::exit(1);
+            }
+            printed
+        }
+        Commands::Doctor { deep: true, model: None, public, json, .. } => {
+            let home = goethe_home();
+            let c = goethe_core::doctor::deep_jit_check(&home);
+            if c.status == "WARN" {
+                goethe_core::errcode::record(goethe_core::errcode::Code::DoctorJit, &c.hint);
+            }
+            let printed = if json {
+                serde_json::to_string_pretty(&c).map(|s| println!("{s}")).map_err(|e| e.to_string())
+            } else {
+                let mut table = goethe_core::term::Table::new(&["CHECK", "STATUS", "DETAIL"]);
+                table.row(vec![c.name.clone(), goethe_core::term::status(&c.status), c.hint.clone()]);
+                table.print();
+                Ok(())
+            };
+            printed.and_then(|()| goethe_core::doctor::run(json, public))
+        }
         Commands::Doctor { public, hardware, json, .. } => match hardware {
             true => hw::run_profile(json),
             false => goethe_core::doctor::run(json, public),
