@@ -19,7 +19,7 @@ const RUNNING_MARK: &str = "goethed.running";
 
 static RECORDED: AtomicBool = AtomicBool::new(false);
 static PROCESS: OnceLock<&'static str> = OnceLock::new();
-pub const COMPONENTS: [&str; 9] = ["cli", "daemon", "gateway", "engine", "doctor", "install", "update", "remote", "link"];
+const COMPONENTS: [&str; 9] = ["cli", "daemon", "gateway", "engine", "doctor", "install", "update", "remote", "link"];
 
 macro_rules! codes {
     ($($v:ident = $l:literal),* $(,)?) => {
@@ -207,7 +207,7 @@ pub fn set_component(c: &'static str) {
     let _ = PROCESS.set(c);
 }
 
-pub fn component_of(code: &str) -> &'static str {
+fn component_of(code: &str) -> &'static str {
     match code {
         c if c.starts_with("INSTALL_") => "install",
         c if c.starts_with("DOCTOR_") => "doctor",
@@ -352,7 +352,8 @@ pub fn mark_sent(home: &Path, last: &Event) {
     }
 }
 
-pub fn docs_table() -> String {
+#[cfg(test)]
+fn docs_table() -> String {
     // docs/errors.md's body: one row per code, generated from Code::meaning so the table can never drift from the enum.
     let mut out = String::from("# Error codes\n\nGenerated from `crates/core/src/errcode.rs`; do not edit by hand. Regenerate with `cargo test -p goethe-core --lib errcode::tests::write_docs_errors_md -- --ignored` after changing a code, then commit the diff.\n\n| Code | Meaning | Next step |\n| --- | --- | --- |\n");
     for c in Code::ALL {

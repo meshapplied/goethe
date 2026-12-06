@@ -40,8 +40,8 @@ use tokio::net::{TcpListener, UnixListener};
 use tokio::sync::oneshot;
 
 type MuxBody = http_body_util::combinators::BoxBody<Bytes, hyper::Error>;
-pub type Upstream = Client<HttpConnector, Full<Bytes>>;
-pub type MuxRef = &'static Mux;
+type Upstream = Client<HttpConnector, Full<Bytes>>;
+type MuxRef = &'static Mux;
 
 const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(10);
 const UPSTREAM_IDLE: Duration = Duration::from_secs(4);

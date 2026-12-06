@@ -1018,13 +1018,13 @@ fn prune(dir: &Path) -> Result<(), String> {
     .map_err(|e| format!("pruning {}: {e}", dir.display()))
 }
 
-pub struct ModelTraces {
+pub(crate) struct ModelTraces {
     pub folder: PathBuf,
     pub bytes: u64,
     pub sessions: u64,
 }
 
-pub fn model_traces(home: &Path, model_id: &str) -> Result<Option<ModelTraces>, String> {
+pub(crate) fn model_traces(home: &Path, model_id: &str) -> Result<Option<ModelTraces>, String> {
     // The model's session files in the configured trace folder, or None when it has none.
     let con = db::open(home).map_err(|e| e.to_string())?;
     Ok(model_traces_in(&load_config(&con).dir(home), model_id))
@@ -1036,7 +1036,7 @@ fn model_traces_in(dir: &Path, model_id: &str) -> Option<ModelTraces> {
     (folder.is_dir() && sessions > 0).then_some(ModelTraces { folder, bytes, sessions })
 }
 
-pub fn delete_model_traces(home: &Path, model_id: &str) -> Result<Option<ModelTraces>, String> {
+pub(crate) fn delete_model_traces(home: &Path, model_id: &str) -> Result<Option<ModelTraces>, String> {
     // Delete v1/<model> and its index entries; a running goethed notices the missing folder and reloads.
     let con = db::open(home).map_err(|e| e.to_string())?;
     delete_model_traces_in(&load_config(&con).dir(home), model_id)

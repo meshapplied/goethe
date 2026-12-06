@@ -93,18 +93,18 @@ pub(crate) fn section(icon: &str, title: &str, width: usize) -> String {
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct GpuLine {
+pub(crate) struct GpuLine {
     pub index: u32,
     pub used_mb: u64,
     pub goethe_mb: u64,
     pub total_mb: u64,
-    pub processes: Vec<Proc>,
+    pub(crate) processes: Vec<Proc>,
     pub denied: bool,
     pub bandwidth: Option<u32>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Cpu {
+pub(crate) struct Cpu {
     pub total: f64,
     pub top: Vec<(usize, f64)>,
     pub load: (f64, f64, f64),
@@ -131,8 +131,8 @@ pub struct Summary {
 
 pub struct StatusView {
     pub summary: Summary,
-    pub gpus: Vec<GpuLine>,
-    pub cpu: Cpu,
+    pub(crate) gpus: Vec<GpuLine>,
+    pub(crate) cpu: Cpu,
     pub memory: Memory,
     stat: Option<(Vec<u64>, Vec<Vec<u64>>)>,
     managed: HashSet<i32>,
@@ -212,7 +212,7 @@ fn role(pid: i32) -> String {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Proc {
+pub(crate) enum Proc {
     Foreign(u32),
     Model(u32, String),
     Part(u32, String),

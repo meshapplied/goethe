@@ -16,7 +16,7 @@ const REVISION_FILE: &str = ".goethe_hf_revision";
 const VERIFIED_FILE: &str = ".goethe_verified.json";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct HfSibling {
+pub(crate) struct HfSibling {
     pub rfilename: String,
     pub size: u64,
     #[serde(default)]
@@ -26,7 +26,7 @@ pub struct HfSibling {
 #[derive(Debug, Clone)]
 pub struct ModelPreflight {
     pub gated: bool,
-    pub siblings: Vec<HfSibling>,
+    pub(crate) siblings: Vec<HfSibling>,
     pub sha: Option<String>,
     pub base_models: Vec<String>,
     pub gguf_arch: Option<String>,
@@ -190,7 +190,7 @@ pub fn is_hf_organization(owner: &str) -> Result<bool, String> {
     Ok(resp.status == 200)
 }
 
-pub fn has_weight_files(siblings: &[HfSibling]) -> bool {
+pub(crate) fn has_weight_files(siblings: &[HfSibling]) -> bool {
     siblings.iter().any(|s| {
         !s.rfilename.starts_with("original/")
             && (s.rfilename.ends_with(".safetensors")
@@ -245,11 +245,11 @@ fn wanted<'a>(siblings: &'a [HfSibling], excludes: &[String]) -> Vec<&'a HfSibli
         .collect()
 }
 
-pub fn download_bytes(siblings: &[HfSibling]) -> u64 {
+pub(crate) fn download_bytes(siblings: &[HfSibling]) -> u64 {
     wanted(siblings, &download_excludes(siblings)).iter().map(|s| s.size).sum()
 }
 
-pub fn weight_bytes_from_siblings(model_id: &str, revision: &str, siblings: &[HfSibling]) -> Result<u64, String> {
+pub(crate) fn weight_bytes_from_siblings(model_id: &str, revision: &str, siblings: &[HfSibling]) -> Result<u64, String> {
     // Bytes of the files the safetensors index names, else of every downloaded .safetensors file.
     let size_of: HashMap<&str, u64> = siblings.iter().map(|s| (s.rfilename.as_str(), s.size)).collect();
     if size_of.contains_key("model.safetensors.index.json") {

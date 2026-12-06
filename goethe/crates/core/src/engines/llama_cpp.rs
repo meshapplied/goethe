@@ -439,7 +439,7 @@ pub(crate) fn write_test_gguf_with(path: &Path, extra: &[(&str, u32)]) {
 }
 
 #[cfg(test)]
-pub fn write_gguf(path: &Path, arch: &str, nums: &[(&str, Vec<u32>)], bools: &[(&str, Vec<bool>)]) {
+fn write_gguf(path: &Path, arch: &str, nums: &[(&str, Vec<u32>)], bools: &[(&str, Vec<bool>)]) {
     // A GGUF header of `arch` with u32 keys (an array when several values) and bool arrays.
     let s = |v: &str| [(v.len() as u64).to_le_bytes().to_vec(), v.as_bytes().to_vec()].concat();
     let arr = |t: u32, items: Vec<Vec<u8>>| [t.to_le_bytes().to_vec(), (items.len() as u64).to_le_bytes().to_vec(), items.concat()].concat();

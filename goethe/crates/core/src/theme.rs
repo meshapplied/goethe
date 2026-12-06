@@ -3,13 +3,13 @@
 use std::sync::atomic::{AtomicU8, Ordering};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Theme {
+pub(crate) enum Theme {
     Default,
     Sea,
     Earth,
 }
 
-pub const ALL: [Theme; 3] = [Theme::Default, Theme::Sea, Theme::Earth];
+pub(crate) const ALL: [Theme; 3] = [Theme::Default, Theme::Sea, Theme::Earth];
 
 struct Rgb(u8, u8, u8, u8);
 
@@ -42,7 +42,7 @@ fn file() -> std::path::PathBuf {
     crate::paths::goethe_home().join("theme")
 }
 
-pub fn current() -> Theme {
+pub(crate) fn current() -> Theme {
     // GOETHE_THEME, else the theme chosen in the menu, else default.
     let at = CURRENT.load(Ordering::Relaxed);
     if let Some(t) = ALL.get(at as usize) {
@@ -57,7 +57,7 @@ pub fn current() -> Theme {
     chosen
 }
 
-pub fn set(theme: Theme) {
+pub(crate) fn set(theme: Theme) {
     // Use the theme now and remember it for the next goethe.
     CURRENT.store(ALL.iter().position(|t| *t == theme).unwrap_or(0) as u8, Ordering::Relaxed);
     let _ = std::fs::write(file(), format!("{}\n", theme.name()));

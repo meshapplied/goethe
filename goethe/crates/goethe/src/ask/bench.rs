@@ -1,6 +1,6 @@
 // Ask's checks: held-out request sets with their bars, scripted dialogues, the catalog against clap, and the GASK format.
 
-use super::embed::{HybridRetriever, RetrievalMode, ShortlistBackend, StaticModel};
+use super::embed::{HybridRetriever, RetrievalMode, StaticModel};
 use super::planner::{PendingDecision, PlanAction, PlanLine, PlanState, PlanStep};
 use super::schema::{build_catalog, IntentCard, Kind, Risk};
 use super::slots::World;
@@ -905,7 +905,7 @@ fn primary(p: &PlanState) -> Option<&PlanStep> {
     p.goals.iter().find(|g| g.reason.is_none())
 }
 
-fn eval_system(name: &'static str, report_misses: bool, ret: &dyn ShortlistBackend, cat: &super::schema::CliCatalog, live: &World) -> EvalSummary {
+fn eval_system(name: &'static str, report_misses: bool, ret: &HybridRetriever, cat: &super::schema::CliCatalog, live: &World) -> EvalSummary {
     // One ranking setup over every held-out set: how often it is right, and how often clap accepts what it plans.
     let core = load_rows("core.json");
     let para = load_rows("paraphrase.json");

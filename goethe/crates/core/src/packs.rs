@@ -104,12 +104,12 @@ impl Broker for HttpBroker<'_> {
 
 const RETRY_DELAYS: [Duration; 2] = [Duration::from_secs(2), Duration::from_secs(6)];
 
-pub enum Attempt {
+pub(crate) enum Attempt {
     Again(String),
     Final(String),
 }
 
-pub fn retry<T>(delays: &[Duration], sleep: &dyn Fn(Duration), say: &mut dyn FnMut(String), mut f: impl FnMut() -> Result<T, Attempt>) -> Result<T, String> {
+pub(crate) fn retry<T>(delays: &[Duration], sleep: &dyn Fn(Duration), say: &mut dyn FnMut(String), mut f: impl FnMut() -> Result<T, Attempt>) -> Result<T, String> {
     // Up to delays.len() + 1 tries: a transient failure (network, timeout, 5xx) waits and tries again with one line each, a final one stops.
     for (i, delay) in delays.iter().enumerate() {
         match f() {
@@ -226,7 +226,7 @@ pub struct Offer {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct Overlay {
+pub(crate) struct Overlay {
     pub file: String,
     pub base: String,
     pub size: u64,
@@ -244,7 +244,7 @@ pub struct Entry {
     pub aux: Value,
     pub drafter: Value,
     pub min_engine: (u64, u64, u64),
-    pub overlays: Vec<Overlay>,
+    pub(crate) overlays: Vec<Overlay>,
     pub untested: bool,
     pub max_ctx: Option<u64>,
     pub lanes: Option<u64>,
@@ -517,14 +517,14 @@ pub fn aux(e: &Entry) -> Option<(String, Option<String>, Vec<String>)> {
     (!files.is_empty()).then(|| (repo.to_string(), e.aux["revision"].as_str().map(String::from), files))
 }
 
-pub struct Drafter {
+pub(crate) struct Drafter {
     pub name: String,
     pub repo: String,
     pub revision: Option<String>,
     pub files: Vec<(String, u64, String)>,
 }
 
-pub fn drafter(e: &Entry) -> Option<Drafter> {
+pub(crate) fn drafter(e: &Entry) -> Option<Drafter> {
     // The speculative-decoding drafter the signed entry names: aux's rules, plus each file's bytes and sha256; any bad field drops it whole.
     let d = &e.drafter;
     let repo = d["repo"].as_str().filter(|r| crate::paths::validate_model_id(r).is_ok())?.to_string();
@@ -606,7 +606,7 @@ fn s(p: &Path) -> String {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct Variant {
+pub(crate) struct Variant {
     pub id: String,
     pub quant: String,
     pub files: Vec<String>,
@@ -619,7 +619,7 @@ pub struct Variant {
 pub struct Plan {
     pub entry: Entry,
     pub prefix: Vec<u8>,
-    pub variants: Vec<Variant>,
+    pub(crate) variants: Vec<Variant>,
     pub serial: u64,
 }
 
@@ -720,7 +720,7 @@ pub fn plan(home: &Path, model_id: &str, arch: &str, quant: Option<&str>, broker
     Ok(Some(Plan { entry, prefix, variants, serial }))
 }
 
-pub fn pick(variants: &[Variant], in_repo: impl Fn(&str) -> bool, fits: impl Fn(&[String]) -> bool) -> Result<&Variant, Option<String>> {
+pub(crate) fn pick(variants: &[Variant], in_repo: impl Fn(&str) -> bool, fits: impl Fn(&[String]) -> bool) -> Result<&Variant, Option<String>> {
     // The variant to download: among those this GPU runs with every file in the repo, the first that fits disk and VRAM, else the first. Err(Some(why)): this GPU runs none; Err(None): no runnable variant's files are in the repo. O(variants x files).
     let ok: Vec<&Variant> = variants.iter().filter(|v| v.why.is_none() && v.files.iter().all(|f| in_repo(f))).collect();
     ok.iter().find(|v| fits(&v.files)).or(ok.first()).copied().ok_or_else(|| variants.iter().find_map(|v| v.why.clone()))

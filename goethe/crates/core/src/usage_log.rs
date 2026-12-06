@@ -914,7 +914,7 @@ pub struct ModelRow {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct TupleRow {
+pub(crate) struct TupleRow {
     pub t: i64,
     #[serde(flatten)]
     pub dims: Dims,
@@ -931,7 +931,7 @@ pub struct GpuRow {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct HostRow {
+pub(crate) struct HostRow {
     pub t: i64,
     #[serde(flatten)]
     pub stats: Host,
@@ -943,9 +943,9 @@ pub struct Report {
     pub to: i64,
     pub bounds_ms: Vec<u32>,
     pub models: Vec<ModelRow>,
-    pub requests: Vec<TupleRow>,
+    pub(crate) requests: Vec<TupleRow>,
     pub gpus: Vec<GpuRow>,
-    pub host: Vec<HostRow>,
+    pub(crate) host: Vec<HostRow>,
 }
 
 impl Report {

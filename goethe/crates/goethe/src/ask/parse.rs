@@ -238,7 +238,7 @@ pub fn find_cidrs(tokens: &[String]) -> Vec<String> {
     out
 }
 
-pub fn is_cidr(s: &str) -> bool {
+fn is_cidr(s: &str) -> bool {
     let Some((ip, prefix)) = s.split_once('/') else {
         return false;
     };

@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::ops::{AddAssign, MulAssign};
 use std::path::{Path, PathBuf};
 
-pub const MODEL_FILE: &str = "ask-model-v1.bin";
+const MODEL_FILE: &str = "ask-model-v1.bin";
 const MAGIC: &[u8; 4] = b"GASK";
 const FORMAT_VERSION: u32 = 1;
 
@@ -22,11 +22,6 @@ pub enum RetrievalMode {
     LexicalOnly,
     #[cfg(test)]
     DenseOnly,
-}
-
-pub trait ShortlistBackend {
-    fn rank(&self, query: &str, top_k: usize) -> Vec<ScoredIntent>;
-    fn knows(&self, word: &str) -> bool;
 }
 
 pub struct StaticModel {
@@ -309,13 +304,13 @@ impl HybridRetriever {
     }
 }
 
-impl ShortlistBackend for HybridRetriever {
-    fn knows(&self, word: &str) -> bool {
+impl HybridRetriever {
+    pub fn knows(&self, word: &str) -> bool {
         // Whether any command's words hold this one.
         self.idf.contains_key(word)
     }
 
-    fn rank(&self, query: &str, top_k: usize) -> Vec<ScoredIntent> {
+    pub fn rank(&self, query: &str, top_k: usize) -> Vec<ScoredIntent> {
         // BM25 and embedding similarity, fused by reciprocal rank and blended with both scores.
         let head = query.split_once(" -- ").map_or(query, |(l, _)| l);
         let q_lower = head.trim().to_ascii_lowercase();

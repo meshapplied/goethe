@@ -21,12 +21,12 @@ pub struct Stored {
     pub policy: Policy,
     pub trust: Vec<TrustEntry>,
     #[serde(default)]
-    pub log: Vec<LogEntry>,
+    pub(crate) log: Vec<LogEntry>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct LogEntry {
+pub(crate) struct LogEntry {
     pub t_ms: u64,
     pub event: String,
     pub key_id: String,

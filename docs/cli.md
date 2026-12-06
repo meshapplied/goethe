@@ -35,7 +35,7 @@ Exit codes:
 - [Learning and traces](#learning-and-traces): `learn`, `trace`
 - [GPUs and system](#gpus-and-system): `gpu`, `doctor`, `update`, `uninstall`, `completion`, `--version`
 - [Settings](#settings): `config path`, `config status`, `config edit`
-- [Console](#console): `login`, `logout`, `remote`
+- [Console](#console): `login`, `logout`
 
 ## Start and stop
 
@@ -545,20 +545,3 @@ Workspace API keys (`goethe_ck_`, made in the console) work on every node of the
 
 Ends this node's login and deletes the local credentials. The console keeps the node, offline and with its token revoked, so the next `goethe login` to that workspace links the same node again; remove it on the console to delete it and its analytics. When the console cannot be reached, the local link is still removed and the node shows offline on the console.
 
-### `goethe remote`
-
-Which console changes this node accepts, and whose keys may sign them. A console command names one action from a fixed catalog (no shell), is signed in the browser (with a passkey, or the browser key the console makes on its own; a delegated session key for a read or a `data` read), and is checked on the node: it must be for this node and its workspace, signed by a pinned key (or a session it delegated; a passkey signs over `console.goethe.sh` with user verification), unexpired, not a reused command id, of a kind this node allows, and within the cap of the key that signed it. Every kind is off until you allow it here; a refusal is logged in `GOETHE_HOME/errors.log` under its `REMOTE_*` code. This node runs `status.read` and `logs.read`, `model.load`/`unload`, GPU allow/deny, API key create/rotate/revoke and trust add/remove remotely; every other catalog action is still refused as `REMOTE_ACTION_UNKNOWN` until it lands here.
-
-Kinds, from least to most powerful: `read` (status, `data` reads like logs need the signing passkey capped at `data` or higher), `change` (load, unload, GPU allow and deny), `network`, `keys` (create, rotate and revoke API keys; a new secret is encrypted to the browser that asked), `data`, `update`, `destructive`, `trust` (pin and remove passkeys).
-
-| Command | Does |
-|---|---|
-| `goethe remote` or `goethe remote status` | Each kind on or off, and the pinned keys with their kind (`passkey` or `browser`) |
-| `goethe remote allow <kind>` | Accept signed commands of that kind |
-| `goethe remote deny <kind>` | Refuse them again |
-| `goethe remote trust list` | The pinned keys: key id, kind, user, cap and fingerprint |
-| `goethe remote trust add <pairing>` | Pin a passkey or browser key from the pairing string the console shows; the string is signed by that key over its key id, key, user and cap, and is refused when the signature does not verify |
-| `goethe remote trust remove <key-id>` | Stop trusting a passkey |
-| `goethe remote reseal` | Replace the key that seals console results to this node on demand (it also rotates on `goethe update`); the next heartbeat carries the new directory entry |
-
-A person signs with a passkey or, until they add one, with the browser key the console makes for them silently (a P-256 key kept in that browser, with no fingerprint or PIN for each signature; the console recommends adding a passkey). A node pins either kind the same way, at link or with a pairing string, and checks each signature by the kind it pinned: a browser key's signature never passes as a passkey's, or the other way round. The policy and the pinned keys live in `GOETHE_HOME/remote.json` (0600); a copy other users can read or change is refused, and then nothing is accepted. Each pin and removal is logged in the same file. The result-sealing key lives in `GOETHE_HOME/seal_key.json` (0600); its public half and a signed sequence number go out on every heartbeat so the console can trust it (SPEC 1.5). A copy that cannot be read is left alone and logged under `REMOTE_SEAL`, and commands are refused with that code until `goethe remote reseal` replaces it. Up to four reads run at once, and one write of each kind; a result over 4 MB is not sent, and the command ends with `REMOTE_RESULT_DROPPED`.

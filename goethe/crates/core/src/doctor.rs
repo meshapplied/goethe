@@ -65,7 +65,7 @@ pub fn run(json: bool, probe_public: bool) -> Result<(), String> {
     Ok(())
 }
 
-pub fn report_text(goethe_version: &str, engine_version: &str, pack_versions: &[(String, String)], gpu: &str, errors: &[(i64, String, String)]) -> String {
+fn report_text(goethe_version: &str, engine_version: &str, pack_versions: &[(String, String)], gpu: &str, errors: &[(i64, String, String)]) -> String {
     // goethe doctor --report: a block to paste with error codes, versions and GPU, scrubbed line by line so secrets, tokens, IPs, hostnames and home paths never appear.
     let mut lines = vec![format!("goethe {goethe_version}"), format!("engine {engine_version}")];
     for (id, v) in pack_versions {
@@ -191,7 +191,8 @@ pub fn mac_hardware_note(chip: &str, arm64: bool, version: &str, limit_mb: u64, 
     ("OK", text)
 }
 
-pub fn mac_memory_warning(free_mb: u64, smallest: Option<(f64, &str)>) -> Option<String> {
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn mac_memory_warning(free_mb: u64, smallest: Option<(f64, &str)>) -> Option<String> {
     // RAM and GPU memory are one pool on a Mac, so the only memory warning is: even the smallest installed model does not fit now.
     let (weights_gb, id) = smallest?;
     let need = weights_gb + crate::calc::LIGHT_OVERHEAD_GB;
@@ -799,7 +800,7 @@ fn check_goethed() -> Check {
     }
 }
 
-pub fn completion_check(model_id: &str, result: &Result<(), String>) -> Check {
+fn completion_check(model_id: &str, result: &Result<(), String>) -> Check {
     // One max_tokens:1 completion per loaded model: proves the engine actually answers, not just that a port accepts TCP.
     match result {
         Ok(()) => Check { name: format!("completion:{model_id}"), status: "OK".into(), hint: "answered a 1-token completion".into() },
@@ -825,7 +826,7 @@ fn check_model_completions(home: &Path) -> Vec<Check> {
     models.into_iter().map(|(id, port, key)| completion_check(&id, &probe_completion(port, &key, &id))).collect()
 }
 
-pub fn exposure_row(mode: &str, until: Option<i64>, now: i64, allowlist: usize, port: u16) -> Check {
+fn exposure_row(mode: &str, until: Option<i64>, now: i64, allowlist: usize, port: u16) -> Check {
     // mode (bind), when public sharing ends, the allowlist size and the public port: one line, fail-closed to FAIL on a read error upstream.
     let sharing = match until {
         Some(u) if u > now => format!("open for {}s more", u - now),
@@ -851,7 +852,7 @@ fn check_exposure(home: &Path) -> Check {
     exposure_row(&mode, until, crate::sys::unix_secs(), allowlist, crate::nginx::public_port_u16(home))
 }
 
-pub fn cuda_versions_row(driver: Option<&str>, python_env: Option<&str>, llama_cpp: Option<&str>) -> Check {
+fn cuda_versions_row(driver: Option<&str>, python_env: Option<&str>, llama_cpp: Option<&str>) -> Check {
     // Driver, the Python engine env's CUDA, and llama.cpp's CUDA, read together so a mismatch is one glance.
     Check {
         name: "cuda".into(),
@@ -918,7 +919,7 @@ fn check_tls(home: &Path) -> Check {
     check("tls", "OK", end)
 }
 
-pub fn hf_identity_note(whoami: Option<Result<String, String>>) -> String {
+fn hf_identity_note(whoami: Option<Result<String, String>>) -> String {
     // Whether a token is set and, when it is, the account it belongs to (so gated repos it was granted follow from that account).
     match whoami {
         None => "no HF token set; gated repos need --hf-token at install".to_string(),

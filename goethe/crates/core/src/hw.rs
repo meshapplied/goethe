@@ -307,7 +307,7 @@ fn mac_managed(managed: &HashSet<i32>) -> Vec<(i32, u64)> {
     out
 }
 
-pub struct LiveGpu {
+pub(crate) struct LiveGpu {
     pub index: u32,
     pub uuid: String,
     pub free_mb: u64,
@@ -315,7 +315,7 @@ pub struct LiveGpu {
 }
 
 #[cfg_attr(target_os = "macos", allow(unreachable_code))]
-pub fn live_gpus() -> Result<Vec<LiveGpu>, String> {
+pub(crate) fn live_gpus() -> Result<Vec<LiveGpu>, String> {
     // Live free VRAM (after the unified-memory reserve), uuid and process ids per GPU.
     #[cfg(target_os = "macos")]
     {
