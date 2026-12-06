@@ -262,7 +262,7 @@ fn login_step(home: &Path, platform_url: Option<&str>) {
             c.wait()
         });
         if !ok.is_ok_and(|s| s.success()) {
-            eprintln!("WARNING: goethe is installed, but linking to the console failed; retry with: goethe login --authkey <key>");
+            eprintln!("WARNING: goethe is installed, but linking to the console failed; retry with: goethe login --authkey - (then paste the key and press Enter, so it stays out of shell history and the process list)");
         }
         return;
     }
