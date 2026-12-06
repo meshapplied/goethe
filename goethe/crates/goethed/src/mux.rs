@@ -870,6 +870,11 @@ fn prepare_body(path: &str, body: Bytes) -> Bytes {
     Bytes::from(serde_json::to_vec(&v).unwrap_or_else(|_| body.to_vec()))
 }
 
+fn record_upstream_failure(home: &std::path::Path, detail: &str) {
+    // Best effort, never blocks the reply: the console sees GATEWAY_UPSTREAM even when the restart itself fixes things.
+    goethe_core::errcode::record_at(home, goethe_core::errcode::Code::GatewayUpstream, detail);
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn proxy(
     m: MuxRef,
@@ -916,9 +921,11 @@ async fn proxy(
     let resp = match answered {
         Ok(Ok(r)) => r,
         Ok(Err(_)) => {
+            record_upstream_failure(&goethe_home(), "engine unreachable");
             return finish.now(error(StatusCode::BAD_GATEWAY, "engine unreachable", "upstream_error", "bad_gateway"));
         }
         Err(_) => {
+            record_upstream_failure(&goethe_home(), "engine did not answer in time");
             return finish.now(error(
                 StatusCode::GATEWAY_TIMEOUT,
                 "engine did not answer in time",
@@ -1831,6 +1838,14 @@ mod tests {
         assert_eq!(parse_bearer("Basic abc"), None);
         assert_eq!(parse_bearer("Bearer a b"), None);
         assert_eq!(parse_bearer("Bearerabc"), None);
+    }
+
+    #[test]
+    fn upstream_failures_are_logged_under_gateway_upstream() {
+        let dir = tempfile::tempdir().unwrap();
+        record_upstream_failure(dir.path(), "engine unreachable");
+        let log = std::fs::read_to_string(dir.path().join("errors.log")).unwrap();
+        assert!(log.contains("GATEWAY_UPSTREAM") && log.contains("engine unreachable"), "{log}");
     }
 
     fn headers(pairs: &[(&str, &str)]) -> HeaderMap {
