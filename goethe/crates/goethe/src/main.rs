@@ -306,6 +306,10 @@ enum Commands {
     },
     #[command(add = CmdMeta::read().says(&["diagnose", "diagnostics", "health"]), display_order = 16, about = "Check the machine and the setup, with a fix for each problem.")]
     Doctor {
+        #[arg(add = ArgMeta::of(spec::Value::Text), value_name = "MODEL", help = "Print one block for this model: its kernel pack for this GPU, tier, login, and fit.")]
+        model: Option<String>,
+        #[arg(long, help = "Run a small JIT kernel in the engine's Python environment (skipped with no GPU).")]
+        deep: bool,
         #[arg(long, help = "Also check that the API is reachable from the internet.")]
         public: bool,
         #[arg(long, help = "Print the hardware profile instead: GPUs and links, CPU, RAM, disk, OS, container and cloud.")]
@@ -1261,6 +1265,48 @@ fn main() {
             goethe_core::snapshot::encode(&snap).map(|data| println!("{}", String::from_utf8_lossy(&data)))
         }
         Commands::Doctor { fix: true, yes, .. } => goethe_core::fix::run(yes),
+        Commands::Doctor { model: Some(model), deep, json, .. } => {
+            let home = goethe_home();
+            let mut checks = goethe_core::doctor::model(&home, &model);
+            if deep {
+                checks.push(goethe_core::doctor::deep_jit_check(&home));
+            }
+            for c in checks.iter().filter(|c| c.status == "FAIL" || c.status == "WARN") {
+                if let Some(code) = goethe_core::errcode::Code::for_check(&c.name) {
+                    goethe_core::errcode::record(code, &c.hint);
+                }
+            }
+            let printed = if json {
+                serde_json::to_string_pretty(&checks).map(|s| println!("{s}")).map_err(|e| e.to_string())
+            } else {
+                let mut table = goethe_core::term::Table::new(&["CHECK", "STATUS", "DETAIL"]);
+                for c in &checks {
+                    table.row(vec![c.name.clone(), goethe_core::term::status(&c.status), c.hint.clone()]);
+                }
+                table.print();
+                Ok(())
+            };
+            if checks.iter().any(|c| c.status == "FAIL") {
+                std::process::exit(1);
+            }
+            printed
+        }
+        Commands::Doctor { deep: true, model: None, public, json, .. } => {
+            let home = goethe_home();
+            let c = goethe_core::doctor::deep_jit_check(&home);
+            if c.status == "WARN" {
+                goethe_core::errcode::record(goethe_core::errcode::Code::DoctorJit, &c.hint);
+            }
+            let printed = if json {
+                serde_json::to_string_pretty(&c).map(|s| println!("{s}")).map_err(|e| e.to_string())
+            } else {
+                let mut table = goethe_core::term::Table::new(&["CHECK", "STATUS", "DETAIL"]);
+                table.row(vec![c.name.clone(), goethe_core::term::status(&c.status), c.hint.clone()]);
+                table.print();
+                Ok(())
+            };
+            printed.and_then(|()| goethe_core::doctor::run(json, public))
+        }
         Commands::Doctor { public, hardware, json, .. } => match hardware {
             true => hw::run_profile(json),
             false => goethe_core::doctor::run(json, public),
@@ -1478,9 +1524,19 @@ fn do_load(args: DoLoadArgs) -> Result<(), String> {
         "extra_sglang_args": extra,
         "async_finish": true,
     });
-    install::run_load(params, args.no_wait, args.json)
+    install::run_load(params, args.no_wait, args.json)?;
+    if !args.json {
+        print!("{}", client_snippet_text(&args.model_id));
+    }
+    Ok(())
 }
 
+fn client_snippet_text(model: &str) -> String {
+    // Every way to call the loaded model, after goethe load.
+    let home = goethe_home();
+    let base = goethe_core::api_schema::base_url(&home);
+    format!("\n{}\n", goethe_core::api_schema::snippet(&base, model, "<your_api_key>"))
+}
 
 fn rpm_text(rpm: i64) -> String {
     if rpm <= 0 {
@@ -2075,6 +2131,9 @@ fn do_status() -> Result<(), String> {
     if let Some(line) = goethe_core::public_share::status_line(&home) {
         println!("\n{line}");
     }
+    if let Some(line) = goethe_core::update::status_line(&home) {
+        println!("\n{}", goethe_core::term::paint(&line, goethe_core::term::Color::Gray));
+    }
     print_platform_lines(&home, true);
     Ok(())
 }
@@ -2147,6 +2206,10 @@ fn do_share(
                     Some(token) => println!("Key:  {} {token}  models: {models}", k.name),
                     None => println!("Key:  {} (id {}, secret unchanged)  models: {models}", k.name, k.id),
                 }
+            }
+            if let Some(first) = o.keys.first() {
+                let model = first.models.as_deref().and_then(|m| m.split(',').next()).map(str::trim).filter(|m| !m.is_empty()).unwrap_or("<model_name>");
+                println!("\n{}", goethe_core::api_schema::snippet(&url, model, "<the key above>"));
             }
             let clients: Vec<String> = o.share.allow.clone();
             if clients.iter().any(|c| c.ends_with("/0")) {

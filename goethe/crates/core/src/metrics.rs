@@ -57,6 +57,12 @@ impl TokenWindow {
 }
 
 #[derive(Default)]
+struct Cache {
+    hits: u64,
+    total: u64,
+}
+
+#[derive(Default)]
 struct Inner {
     requests: BTreeMap<(String, u16), u64>,
     tokens: BTreeMap<(String, &'static str), u64>,
@@ -64,6 +70,7 @@ struct Inner {
     duration: BTreeMap<String, Summary>,
     ttft: BTreeMap<String, Summary>,
     window: HashMap<String, TokenWindow>,
+    cache: BTreeMap<String, Cache>,
 }
 
 fn inner() -> MutexGuard<'static, Inner> {
@@ -100,6 +107,17 @@ pub fn record_ttft(model: &str, secs: f64) {
     inner().ttft.entry(model.to_string()).or_default().observe(secs);
 }
 
+pub fn record_cache(model: &str, cached_tokens: i64, prompt_tokens: i64) {
+    // Only called for a response that actually reported prefix cache hits; a model whose engine never does has no entry here.
+    if prompt_tokens <= 0 {
+        return;
+    }
+    let mut g = inner();
+    let c = g.cache.entry(model.to_string()).or_default();
+    c.hits += cached_tokens.max(0) as u64;
+    c.total += prompt_tokens as u64;
+}
+
 pub fn model_tokens_per_s_1m(model_id: &str) -> f64 {
     let g = inner();
     let sum = g.window.get(model_id).map(|w| w.sum(crate::sys::unix_secs() as u64)).unwrap_or(0);
@@ -130,9 +148,24 @@ pub fn render_prometheus() -> String {
     write_metric_header(&mut out, "goethe_up", "gauge", "1 if goethe mux is serving metrics");
     let _ = writeln!(out, "goethe_up 1");
     write_counters(&mut out);
+    write_cache(&mut out);
     write_instances(&mut out);
     write_gpu_memory(&mut out);
     out
+}
+
+fn write_cache(out: &mut String) {
+    // Prefix cache hit ratio per model, only for a model whose engine has reported at least one cache figure.
+    let g = inner();
+    if g.cache.is_empty() {
+        return;
+    }
+    write_metric_header(out, "goethe_prefix_cache_hit_ratio", "gauge", "Prefix cache hit ratio per model, from engines that report it");
+    for (model, c) in &g.cache {
+        if c.total > 0 {
+            let _ = writeln!(out, "goethe_prefix_cache_hit_ratio{{model=\"{}\"}} {:.4}", esc(model), c.hits as f64 / c.total as f64);
+        }
+    }
 }
 
 fn write_counters(out: &mut String) {
@@ -253,6 +286,16 @@ mod tests {
         assert_eq!(w.sum(1_059), 15_005);
         assert_eq!(w.sum(1_060), 5);
         assert_eq!(w.sum(1_090), 0);
+    }
+
+    #[test]
+    fn cache_hit_ratio_shows_only_for_a_model_that_reported_it() {
+        let mut out = String::new();
+        record_cache("reporting-model", 90, 100);
+        record_cache("reporting-model", 10, 100);
+        write_cache(&mut out);
+        assert!(out.contains("goethe_prefix_cache_hit_ratio{model=\"reporting-model\"} 0.5000"), "{out}");
+        assert!(!out.contains("silent-model"), "a model that never reports cache has no series, not a zero one");
     }
 
     #[test]

@@ -72,6 +72,23 @@ pub fn example(schema: &str, base: &str, model: &str, key: &str) -> Vec<String> 
     lines
 }
 
+pub fn snippet(base: &str, model: &str, key: &str) -> String {
+    // One block for every way a client reaches the gateway: a schema's curl and SDK call, then Open WebUI's connection settings.
+    let mut blocks: Vec<String> = NAMES.iter().map(|s| example(s, base, model, key).join("\n")).collect();
+    blocks.push(openwebui(base, key).join("\n"));
+    blocks.join("\n\n")
+}
+
+fn openwebui(base: &str, key: &str) -> Vec<String> {
+    // Open WebUI has no API call of its own: it is pointed at the gateway from its connection settings.
+    let root = base.trim_end_matches("/v1");
+    vec![
+        "Open WebUI   Settings -> Connections -> OpenAI API".to_string(),
+        format!("URL   {root}/v1"),
+        format!("Key   {key}"),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -98,6 +115,14 @@ mod tests {
         let litellm = text("litellm");
         assert!(litellm.contains("curl -k https://127.0.0.1:8443/chat/completions") && litellm.contains("x-litellm-api-key: API_KEY"));
         assert!(NAMES.iter().all(|n| example(n, base, "m", "k").iter().any(|l| l.contains("\"m\""))));
+    }
+
+    #[test]
+    fn one_snippet_covers_every_client_including_open_webui() {
+        let text = snippet("https://127.0.0.1:8443/v1", "MODEL", "API_KEY");
+        for want in ["curl -k https://127.0.0.1:8443/v1/chat/completions", "/v1/messages", "x-litellm-api-key", "Open WebUI", "URL   https://127.0.0.1:8443/v1"] {
+            assert!(text.contains(want), "{want} missing from {text}");
+        }
     }
 
     #[test]

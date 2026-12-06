@@ -97,6 +97,100 @@ pub fn report(home: &Path) -> String {
     report_text(env!("CARGO_PKG_VERSION"), &engine, &packs, &gpu, &errors)
 }
 
+pub fn model(home: &Path, model_id: &str) -> Vec<Check> {
+    // One block for a model: its kernel pack for this GPU arch and tier, whether a login is needed, and whether it fits.
+    vec![model_pack_check(home, model_id), model_login_check(home), model_fit_check(home, model_id)]
+}
+
+fn model_pack_check(home: &Path, model_id: &str) -> Check {
+    let archs = crate::packs::local_archs(home);
+    match crate::packs::catalog(home) {
+        None => Check { name: "model_pack".into(), status: "WARN".into(), hint: "pack index unreachable".into() },
+        Some(ix) => match crate::packs::entries(&ix, &archs, |r| r.eq_ignore_ascii_case(model_id)).into_iter().next() {
+            Some(e) => Check { name: "model_pack".into(), status: "OK".into(), hint: format!("{} ({})", e.offer.arch, if e.untested { "untested" } else { "base" }) },
+            None => Check { name: "model_pack".into(), status: "WARN".into(), hint: "no kernel pack for this machine's GPU architecture".into() },
+        },
+    }
+}
+
+fn model_login_check(home: &Path) -> Check {
+    let linked = crate::client::link::load_credentials(home).ok().flatten().is_some();
+    Check {
+        name: "model_login".into(),
+        status: if linked { "OK".into() } else { "WARN".into() },
+        hint: if linked { "node is logged in to the console".into() } else { "node is not logged in; some kernel packs need goethe login".into() },
+    }
+}
+
+fn model_fit_check(home: &Path, model_id: &str) -> Check {
+    let reg = match fetch(&registry_url()) {
+        Ok(r) => r,
+        Err(e) => return Check { name: "model_fit".into(), status: "WARN".into(), hint: format!("registry unreachable: {e}") },
+    };
+    let Some(m) = crate::registry::find_model(&reg, model_id) else {
+        return Check { name: "model_fit".into(), status: "WARN".into(), hint: "not in the registry; fit not checked".into() };
+    };
+    let hw = match crate::hw::profile(home) {
+        Ok(hw) => hw,
+        Err(e) => return Check { name: "model_fit".into(), status: "WARN".into(), hint: format!("hardware profile unavailable: {e}") },
+    };
+    let view = crate::recommend::View::capacity(home, hw);
+    let input = crate::recommend::registry_input(m);
+    match view.fit(model_id, &input, None) {
+        Ok(fit) => Check { name: "model_fit".into(), status: "OK".into(), hint: fit.describe(&input) },
+        Err(why) => Check { name: "model_fit".into(), status: "FAIL".into(), hint: why },
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JitVerdict {
+    Ok,
+    Warn,
+    Skip,
+}
+
+pub fn jit_verdict(has_gpu: bool, probe: impl FnOnce() -> Result<(), String>) -> (JitVerdict, Option<String>) {
+    // Pure decision: no GPU skips (not a failure), a GPU runs the probe and WARNs on failure.
+    if !has_gpu {
+        return (JitVerdict::Skip, None);
+    }
+    match probe() {
+        Ok(()) => (JitVerdict::Ok, None),
+        Err(e) => (JitVerdict::Warn, Some(e)),
+    }
+}
+
+const JIT_PROBE_PY: &str = "import torch\ntorch.cuda.init()\na = torch.ones(1, device='cuda') * 2\nassert float(a.sum()) == 2.0\n";
+
+pub fn deep_jit_check(home: &Path) -> Check {
+    let has_gpu = crate::hw::profile(home).map(|hw| !hw.gpus.is_empty()).unwrap_or(false);
+    let (verdict, detail) = jit_verdict(has_gpu, || run_jit_probe(home));
+    match verdict {
+        JitVerdict::Ok => Check { name: "jit".into(), status: "OK".into(), hint: "a small CUDA kernel ran in the engine's Python environment".into() },
+        JitVerdict::Skip => Check { name: "jit".into(), status: "INFO".into(), hint: "no GPU on this machine; skipped".into() },
+        JitVerdict::Warn => Check { name: "jit".into(), status: "WARN".into(), hint: detail.unwrap_or_default() },
+    }
+}
+
+fn run_jit_probe(home: &Path) -> Result<(), String> {
+    let Some(site) = pyenv::site_packages(home) else {
+        return Err("no engine Python environment is installed; run goethe install MODEL first".to_string());
+    };
+    let python = site.ancestors().nth(3).ok_or_else(|| "engine Python environment path is malformed".to_string())?.join("bin/python");
+    let out = std::process::Command::new(&python)
+        .args(["-c", JIT_PROBE_PY])
+        .stdin(Stdio::null())
+        .stderr(Stdio::piped())
+        .stdout(Stdio::null())
+        .output()
+        .map_err(|e| format!("could not run {}: {e}", python.display()))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).lines().next_back().unwrap_or("the probe failed").to_string())
+    }
+}
+
 fn fold_ok(checks: &[Check], all: bool) -> (Vec<&Check>, Vec<&str>) {
     // The rows that need a look (and the hardware row, which says what goethe sees), with the names of the plain OK rows folded away.
     if all {
@@ -1171,5 +1265,34 @@ mod tests {
         assert_eq!(check_ask_model(home.path()).status, "WARN", "another format version");
         fs::write(&p, [b"GASK".as_slice(), &1u32.to_le_bytes(), &[0u8; 32]].concat()).unwrap();
         assert_eq!(check_ask_model(home.path()).status, "OK");
+    }
+
+    #[test]
+    fn jit_verdict_skips_without_a_gpu_and_never_probes() {
+        let (v, detail) = jit_verdict(false, || panic!("a probe must not run without a GPU"));
+        assert_eq!(v, JitVerdict::Skip);
+        assert_eq!(detail, None);
+    }
+
+    #[test]
+    fn jit_verdict_warns_on_a_failed_probe_and_oks_a_working_one() {
+        let (v, detail) = jit_verdict(true, || Err("kernel did not compile".to_string()));
+        assert_eq!(v, JitVerdict::Warn);
+        assert_eq!(detail.as_deref(), Some("kernel did not compile"));
+        let (v, detail) = jit_verdict(true, || Ok(()));
+        assert_eq!(v, JitVerdict::Ok);
+        assert_eq!(detail, None);
+    }
+
+    #[test]
+    fn model_pack_check_names_the_arch_or_says_there_is_none() {
+        let home = tempfile::tempdir().unwrap();
+        assert_eq!(model_pack_check(home.path(), "org/model").status, "WARN", "no catalog cached");
+    }
+
+    #[test]
+    fn model_login_check_follows_the_saved_credentials() {
+        let home = tempfile::tempdir().unwrap();
+        assert_eq!(model_login_check(home.path()).status, "WARN", "no node is linked yet");
     }
 }
