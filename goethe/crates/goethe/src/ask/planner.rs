@@ -1,6 +1,6 @@
 // One request (one or more parts) to an ordered list of clap commands: rank each part, read the live state, ask for what is missing, validate.
 
-use super::embed::{ScoredIntent, ShortlistBackend};
+use super::embed::{HybridRetriever, ScoredIntent};
 use super::parse::{find_hf_or_path, find_shell_metachar, is_obvious_ood, negation, number, question, split_parts, split_words, without_wish};
 use super::schema::{CliCatalog, IntentCard, Kind, Risk};
 use super::slots::{extract_slots, slot_candidates, World};
@@ -97,7 +97,7 @@ impl PlanState {
     pub fn build(
         query: &str,
         catalog: &CliCatalog,
-        retriever: &dyn ShortlistBackend,
+        retriever: &HybridRetriever,
         world: &World,
         validate: &Validate,
     ) -> Self {
@@ -350,7 +350,7 @@ impl PlanState {
         part: usize,
         text: &str,
         catalog: &CliCatalog,
-        retriever: &dyn ShortlistBackend,
+        retriever: &HybridRetriever,
         validate: &Validate,
     ) -> Result<(), String> {
         // New words for one part ("type something else"): rank them like a part of the request and take the best command.
@@ -741,7 +741,7 @@ fn prefer_named_child(open: &mut Vec<ScoredIntent>, text: &str) {
     }
 }
 
-fn changes_beside_a_stray_word(id: &str, text: &str, catalog: &CliCatalog, retriever: &dyn ShortlistBackend, world: &World) -> bool {
+fn changes_beside_a_stray_word(id: &str, text: &str, catalog: &CliCatalog, retriever: &HybridRetriever, world: &World) -> bool {
     // A command that changes something and takes no values is asked, never taken, while a word means nothing to any command and is no value, model or filler: "start the car" is not "goethe start"; so is one that deletes and takes no positional value even with flags ("uninstall the auto-complete feature" is not goethe uninstall); a command that takes values has the unused-value rule instead.
     const FILLER: [&str; 6] = ["all", "everything", "now", "it", "my", "goethe"];
     if !catalog.get(id).is_some_and(|c| super::embed::gated(c) && c.positionals.is_empty() && (c.flags.is_empty() || c.risk == Risk::Destructive)) {

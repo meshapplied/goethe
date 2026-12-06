@@ -24,11 +24,6 @@ pub enum RetrievalMode {
     DenseOnly,
 }
 
-pub trait ShortlistBackend {
-    fn rank(&self, query: &str, top_k: usize) -> Vec<ScoredIntent>;
-    fn knows(&self, word: &str) -> bool;
-}
-
 pub struct StaticModel {
     vocab: HashMap<String, u32>,
     dim: usize,
@@ -309,13 +304,13 @@ impl HybridRetriever {
     }
 }
 
-impl ShortlistBackend for HybridRetriever {
-    fn knows(&self, word: &str) -> bool {
+impl HybridRetriever {
+    pub fn knows(&self, word: &str) -> bool {
         // Whether any command's words hold this one.
         self.idf.contains_key(word)
     }
 
-    fn rank(&self, query: &str, top_k: usize) -> Vec<ScoredIntent> {
+    pub fn rank(&self, query: &str, top_k: usize) -> Vec<ScoredIntent> {
         // BM25 and embedding similarity, fused by reciprocal rank and blended with both scores.
         let head = query.split_once(" -- ").map_or(query, |(l, _)| l);
         let q_lower = head.trim().to_ascii_lowercase();
