@@ -464,6 +464,7 @@ struct Writer {
     last_manifest: Instant,
     last_space: Option<Instant>,
     con: Option<Connection>,
+    free_bytes: fn(&Path) -> Option<u64>,
 }
 
 impl Writer {
@@ -486,7 +487,14 @@ impl Writer {
             last_manifest: Instant::now(),
             last_space: None,
             con: None,
+            free_bytes: crate::paths::free_bytes,
         }
+    }
+
+    #[cfg(test)]
+    fn with_free_bytes_probe(mut self, probe: fn(&Path) -> Option<u64>) -> Writer {
+        self.free_bytes = probe;
+        self
     }
 
     fn open_dir(&mut self, dir: &Path) {
@@ -563,11 +571,7 @@ impl Writer {
             return;
         }
         self.last_space = Some(Instant::now());
-        let low_disk = self
-            .dir
-            .as_deref()
-            .and_then(crate::paths::free_bytes)
-            .is_some_and(|b| (b as f64) < MIN_FREE_GB * 1e9);
+        let low_disk = self.dir.as_deref().and_then(self.free_bytes).is_some_and(|b| (b as f64) < MIN_FREE_GB * 1e9);
         if over_cap && !capped {
             self.turn_off_at_limit(max_gb);
         }
@@ -1193,10 +1197,20 @@ mod tests {
     }
 
     #[test]
+    fn low_free_disk_pauses_recording_whatever_the_real_disk_has() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("traces");
+        let mut w = Writer::new(tmp.path(), Arc::new(AtomicU64::new(0))).with_free_bytes_probe(|_| Some(1_000_000_000));
+        w.dir = Some(dir);
+        w.check_space(DEFAULT_MAX_GB);
+        assert_eq!(w.paused.as_deref(), Some("less than 10 GB free on the disk"));
+    }
+
+    #[test]
     fn follow_up_turns_store_only_new_messages_and_regenerations_share_a_request() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("traces");
-        let mut w = Writer::new(tmp.path(), Arc::new(AtomicU64::new(0)));
+        let mut w = Writer::new(tmp.path(), Arc::new(AtomicU64::new(0))).with_free_bytes_probe(|_| Some(100_000_000_000));
         let sys = json!({"role": "system", "content": "be brief"});
         let u1 = json!({"role": "user", "content": "hi"});
         let a1 = json!({"role": "assistant", "content": "hello"});
@@ -1232,7 +1246,7 @@ mod tests {
     fn other_keys_and_failed_replies_do_not_link() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("traces");
-        let mut w = Writer::new(tmp.path(), Arc::new(AtomicU64::new(0)));
+        let mut w = Writer::new(tmp.path(), Arc::new(AtomicU64::new(0))).with_free_bytes_probe(|_| Some(100_000_000_000));
         let u1 = json!({"role": "user", "content": "hi"});
         let a1 = json!({"role": "assistant", "content": "hello"});
         let u2 = json!({"role": "user", "content": "more"});
@@ -1259,7 +1273,7 @@ mod tests {
     fn deleting_a_models_traces_prunes_the_index_and_the_writer_reloads() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("traces");
-        let mut w = Writer::new(tmp.path(), Arc::new(AtomicU64::new(0)));
+        let mut w = Writer::new(tmp.path(), Arc::new(AtomicU64::new(0))).with_free_bytes_probe(|_| Some(100_000_000_000));
         for (model, text) in [("org/model", "a"), ("org/model", "b"), ("other", "c")] {
             let mut c = capture(&dir, "/chat/completions", json!({"model": model, "messages": [{"role": "user", "content": text}]}), reply("x"));
             c.model = model.into();
@@ -1287,13 +1301,13 @@ mod tests {
     fn drop_counters_survive_a_restart_and_fingerprints_cover_single_file_checkpoints() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("traces");
-        let mut w = Writer::new(tmp.path(), Arc::new(AtomicU64::new(0)));
+        let mut w = Writer::new(tmp.path(), Arc::new(AtomicU64::new(0))).with_free_bytes_probe(|_| Some(100_000_000_000));
         w.handle(capture(&dir, "/completions", json!({"model": "m", "prompt": "x"}), json!({"choices": []})));
         w.dropped.store(3, Ordering::Relaxed);
         w.totals.paused_dropped = 2;
         w.totals.errors = 1;
         w.write_manifest();
-        let mut again = Writer::new(tmp.path(), Arc::new(AtomicU64::new(0)));
+        let mut again = Writer::new(tmp.path(), Arc::new(AtomicU64::new(0))).with_free_bytes_probe(|_| Some(100_000_000_000));
         again.open_dir(&dir);
         again.dropped.fetch_add(1, Ordering::Relaxed);
         again.write_manifest();
@@ -1318,7 +1332,7 @@ mod tests {
     fn responses_resending_history_link_and_store_only_new_items() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("traces");
-        let mut w = Writer::new(tmp.path(), Arc::new(AtomicU64::new(0)));
+        let mut w = Writer::new(tmp.path(), Arc::new(AtomicU64::new(0))).with_free_bytes_probe(|_| Some(100_000_000_000));
         let call = json!({"type": "function_call", "id": "fc_1", "call_id": "c1", "name": "ls", "arguments": "{\"a\": 1}", "status": "completed"});
         let think = json!({"type": "reasoning", "id": "rs_1", "summary": []});
         let first = output("r1", json!([think, call]));
@@ -1342,7 +1356,7 @@ mod tests {
     fn responses_previous_id_continues_the_session_within_one_key_and_model() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("traces");
-        let mut w = Writer::new(tmp.path(), Arc::new(AtomicU64::new(0)));
+        let mut w = Writer::new(tmp.path(), Arc::new(AtomicU64::new(0))).with_free_bytes_probe(|_| Some(100_000_000_000));
         let msg = |t: &str| json!({"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": t}]});
         w.handle(capture(&dir, "/responses", json!({"model": "m", "input": "hi"}), output("r1", json!([msg("hello")]))));
         let req = json!({"model": "m", "previous_response_id": "r1", "input": "more"});
@@ -1395,7 +1409,7 @@ mod tests {
     fn same_messages_to_another_model_start_their_own_session() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("traces");
-        let mut w = Writer::new(tmp.path(), Arc::new(AtomicU64::new(0)));
+        let mut w = Writer::new(tmp.path(), Arc::new(AtomicU64::new(0))).with_free_bytes_probe(|_| Some(100_000_000_000));
         for model in ["org/model", "other"] {
             let mut c = capture(&dir, "/chat/completions", json!({"model": model, "messages": [{"role": "user", "content": "hi"}]}), reply("x"));
             c.model = model.into();

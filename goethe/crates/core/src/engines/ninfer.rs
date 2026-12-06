@@ -61,7 +61,7 @@ pub fn ninfer_in(dir: &Path) -> Option<PathBuf> {
 }
 
 fn sha256_file(path: &Path) -> Result<String, String> {
-    crate::update::sha256_file(path).map_err(|e| format!("{}: {e}", path.display()))
+    crate::sha::sha256_file(path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 fn check_ninfer_with(path: &Path, mut hash: impl FnMut(&Path) -> Result<String, String>) -> Result<(), String> {

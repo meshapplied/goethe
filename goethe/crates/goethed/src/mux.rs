@@ -197,6 +197,7 @@ async fn dispatch(m: MuxRef, req: Request<Incoming>, rid: &str) -> Response<MuxB
             method_not_allowed(&Method::GET)
         }
         p if p.starts_with("/health/admin") && !get => method_not_allowed(&Method::GET),
+        "/metrics" if !from_loopback(req.headers()) => not_found(),
         "/metrics" => match tokio::task::spawn_blocking(metrics::render_prometheus).await {
             Ok(text) => {
                 let mut resp = Response::new(full(text));
@@ -620,6 +621,14 @@ fn modality(path: &str) -> &'static str {
         "/audio/transcriptions" => "audio",
         "/messages/count_tokens" => "count_tokens",
         _ => "chat",
+    }
+}
+
+fn from_loopback(headers: &HeaderMap) -> bool {
+    // A direct local connection has no X-Real-IP (nginx always sets one); a connection nginx forwarded is loopback only when X-Real-IP is the loopback address.
+    match headers.get("x-real-ip").and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse::<IpAddr>().ok()) {
+        Some(ip) => ip.to_canonical().is_loopback(),
+        None => true,
     }
 }
 
@@ -2064,7 +2073,16 @@ mod tests {
         assert!(matches!(api_route("/v1/model_group/info"), Some((_, Api::ModelInfo { group: true }))));
         assert!(api_route("/v1").is_none() && api_route("/v1x/models").is_none() && api_route("/metrics").is_none());
         assert!(is_anthropic("/messages") && is_anthropic("/v1/messages/count_tokens") && !is_anthropic("/v1/responses"));
+    }
 
+    #[test]
+    fn metrics_is_loopback_only() {
+        let mut h = HeaderMap::new();
+        assert!(from_loopback(&h), "a direct connection with no X-Real-IP is local");
+        h.insert("x-real-ip", HeaderValue::from_static("127.0.0.1"));
+        assert!(from_loopback(&h));
+        h.insert("x-real-ip", HeaderValue::from_static("203.0.113.7"));
+        assert!(!from_loopback(&h), "a request nginx forwarded from outside this machine is refused");
     }
 
     #[tokio::test]

@@ -4,7 +4,6 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::OnceLock;
 
 pub const MAX_CHARS: usize = 500;
-const SECRET_PREFIXES: [&str; 8] = ["goethe_sk_", "goethe_ck_", "mesh_", "msh_", "hf_", "sk-", "ghp_", "gik_"];
 
 pub struct Who {
     pub host: String,
@@ -70,7 +69,7 @@ fn replace_word(text: &str, name: &str, with: &str) -> String {
 fn redact(word: &str) -> String {
     let core = word.trim_matches(|c: char| matches!(c, '(' | ')' | '[' | ']' | '{' | '}' | '"' | '\'' | ',' | ';' | '<' | '>' | '`') || c == ':' || c == '.');
     let tail = core.rsplit('=').next().unwrap_or(core);
-    if SECRET_PREFIXES.iter().any(|p| core.starts_with(p) || tail.starts_with(p)) || token_shaped(tail) {
+    if crate::secret::PREFIXES.iter().any(|p| core.starts_with(p) || tail.starts_with(p)) || crate::secret::token_shaped(tail, 20, true) {
         "<secret>".into()
     } else if let Some((scheme, _)) = word.split_once("://") {
         let scheme: String = scheme.chars().rev().take_while(|c| c.is_ascii_alphanumeric() || *c == '+').collect::<Vec<_>>().into_iter().rev().collect();
@@ -105,19 +104,6 @@ fn is_ip(w: &str) -> bool {
     // An address, with a port, in brackets, or with a prefix length.
     let w = w.split('/').next().unwrap_or(w);
     w.parse::<IpAddr>().is_ok() || w.parse::<SocketAddr>().is_ok() || w.trim_matches(['[', ']']).parse::<IpAddr>().is_ok()
-}
-
-fn token_shaped(w: &str) -> bool {
-    // Hex of 20 or more characters, or base64 of 20 or more with a digit and an unbroken run of 16 (a model id such as Qwen3-Coder-30B-A3B-Instruct has only short runs).
-    if w.len() < 20 {
-        return false;
-    }
-    if w.chars().all(|c| c.is_ascii_hexdigit()) {
-        return true;
-    }
-    let b64 = w.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '=' | '_' | '-'));
-    let run = w.split(['+', '/', '=', '_', '-']).map(str::len).max().unwrap_or(0);
-    b64 && w.chars().any(|c| c.is_ascii_digit()) && run >= 16
 }
 
 #[cfg(test)]

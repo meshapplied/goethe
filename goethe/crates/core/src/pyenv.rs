@@ -1,6 +1,7 @@
 // The py-env in layers: base everywhere, goethe-engine or SGLang only once a model needs them, from the signed CDN.
 
-use crate::update::{fetch_signed_sums, fetch_verified, lookup_sum, normalize_arch, pkg_base_url, sha256_file};
+use crate::sha::sha256_file;
+use crate::update::{fetch_signed_sums, fetch_verified, lookup_sum, normalize_arch, pkg_base_url};
 use std::fs;
 use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};

@@ -887,7 +887,7 @@ pub fn finish_as(
     }
     let mut ok = verify().map_err(undo)?.1;
     if let Some(d) = drafter(e).filter(|d| dir.join("drafter").join(&d.files[0].0).is_file()) {
-        match d.files.iter().all(|(n, _, h)| crate::update::sha256_file(&dir.join("drafter").join(n)).ok().as_deref() == Some(h.as_str())) {
+        match d.files.iter().all(|(n, _, h)| crate::sha::sha256_file(&dir.join("drafter").join(n)).ok().as_deref() == Some(h.as_str())) {
             true => {
                 let mut v: Value = serde_json::from_str(&ok).map_err(|err| undo(format!("pack verify: {err}")))?;
                 v["drafter"] = d.files.iter().map(|(n, ..)| format!("drafter/{n}")).collect();
@@ -920,9 +920,7 @@ mod tests {
 
     const BLOB: &[u8] = b"kernel blob bytes";
 
-    fn sha(b: &[u8]) -> String {
-        crate::sha::digest_hex(b)
-    }
+    use crate::sha::digest_hex as sha;
 
     struct Pack {
         bytes: Vec<u8>,

@@ -211,20 +211,23 @@ fn finished(events: &[CommandEvent]) -> bool {
     events.iter().any(|e| matches!(e, CommandEvent::Done { .. }))
 }
 
-fn checked_signed(home: &Path, signed: &SignedCommand, now_ms: u64) -> Result<Verified, (Refusal, String)> {
+fn check_setup(home: &Path) -> Result<(crate::client::link::Credentials, goethe_proto::SealKey, goethe_proto::Remote), (Refusal, String)> {
     // Every stateless check against this node's link, remote.json and seal key; a node that is not linked has no workspace, so every command is for another node.
     let creds = crate::client::link::load_credentials(home).ok().flatten().ok_or((Refusal::WrongNode, "this node is not linked".to_string()))?;
     let seal = crate::client::seal_key::load_or_create(home).map_err(|e| (Refusal::Seal, e))?.0;
     let r = remote::status(home);
+    Ok((creds, seal, r))
+}
+
+fn checked_signed(home: &Path, signed: &SignedCommand, now_ms: u64) -> Result<Verified, (Refusal, String)> {
+    let (creds, seal, r) = check_setup(home)?;
     let x = Expect { org_id: &creds.workspace.id, node_id: &creds.node_id, rp_id: RP_ID, origin: CONSOLE_ORIGIN, now_ms, policy: r.policy, trust: &r.trust };
     finish_checked(verify_sealed(signed, &x, Some(&seal)).map_err(|r| (r, String::new()))?)
 }
 
 fn checked_session(home: &Path, session: &SessionCommand, now_ms: u64) -> Result<Verified, (Refusal, String)> {
     // The same checks as `checked_signed`, for a session-delegated read or data command.
-    let creds = crate::client::link::load_credentials(home).ok().flatten().ok_or((Refusal::WrongNode, "this node is not linked".to_string()))?;
-    let seal = crate::client::seal_key::load_or_create(home).map_err(|e| (Refusal::Seal, e))?.0;
-    let r = remote::status(home);
+    let (creds, seal, r) = check_setup(home)?;
     let x = Expect { org_id: &creds.workspace.id, node_id: &creds.node_id, rp_id: RP_ID, origin: CONSOLE_ORIGIN, now_ms, policy: r.policy, trust: &r.trust };
     finish_checked(verify_session(session, &x, Some(&seal)).map_err(|r| (r, String::new()))?)
 }
