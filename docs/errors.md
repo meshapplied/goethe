@@ -75,3 +75,5 @@ Generated from `crates/core/src/errcode.rs`; do not edit by hand. Regenerate wit
 | `REMOTE_SNAPSHOT` | Building the status snapshot for the console failed. | Run goethe status locally to see the underlying error. |
 | `UPDATE_FAILED` | goethe update failed. | Read the detail; retry, or run goethe update --check to see what changed. |
 | `SHARE_OPEN` | Opening public sharing failed. | Read the detail; check the port and allowed addresses. |
+| `DOCTOR_EXPOSURE` | The gateway's public exposure could not be read. | Run goethe api expose to see bind, port and allowlist. |
+| `DOCTOR_CUDA` | CUDA versions used by the driver, the Python engine env and llama.cpp could not be read or disagree. | Run goethe doctor --fix, or reinstall the mismatched engine. |

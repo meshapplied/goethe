@@ -104,6 +104,8 @@ codes! {
     RemoteSnapshot = "REMOTE_SNAPSHOT",
     UpdateFailed = "UPDATE_FAILED",
     ShareOpen = "SHARE_OPEN",
+    DoctorExposure = "DOCTOR_EXPOSURE",
+    DoctorCuda = "DOCTOR_CUDA",
 }
 
 impl Code {
@@ -179,6 +181,8 @@ impl Code {
             Code::GatewayUpstream => ("The gateway could not reach the engine it was proxying to.", "Check the engine is still running (goethe status) and its log."),
             Code::UpdateFailed => ("goethe update failed.", "Read the detail; retry, or run goethe update --check to see what changed."),
             Code::ShareOpen => ("Opening public sharing failed.", "Read the detail; check the port and allowed addresses."),
+            Code::DoctorExposure => ("The gateway's public exposure could not be read.", "Run goethe api expose to see bind, port and allowlist."),
+            Code::DoctorCuda => ("CUDA versions used by the driver, the Python engine env and llama.cpp could not be read or disagree.", "Run goethe doctor --fix, or reinstall the mismatched engine."),
         }
     }
 
@@ -317,6 +321,14 @@ fn rows(text: &str) -> impl Iterator<Item = Event> + '_ {
     })
 }
 
+pub fn last(home: &Path, n: usize) -> Vec<Event> {
+    // The newest n recorded errors, oldest first: the block goethe doctor --report pastes.
+    let text = fs::read_to_string(home.join(FILE)).unwrap_or_default();
+    let mut v: Vec<Event> = rows(&text).collect();
+    let cut = v.len().saturating_sub(n);
+    v.split_off(cut)
+}
+
 pub fn pending(home: &Path, after: &(i64, String)) -> Vec<Event> {
     // The oldest unsent rows, at most SEND_MAX per heartbeat, ordered by (time, code): a row's key, since a code is logged at most once a second, so a second with many rows (one doctor run) is never cut.
     let text = fs::read_to_string(home.join(FILE)).unwrap_or_default();
@@ -444,6 +456,17 @@ mod tests {
         }
         let text = fs::read_to_string(h.path().join(FILE)).unwrap();
         assert!(text.len() <= MAX_BYTES && rows(&text).all(|e| e.detail.chars().all(|c| c == '\u{e9}')));
+    }
+
+    #[test]
+    fn last_keeps_the_newest_n_oldest_first() {
+        let h = tempfile::tempdir().unwrap();
+        for i in 1..=25 {
+            append(h.path(), i, &format!("C{i}"), "1.0", "d").unwrap();
+        }
+        let got = last(h.path(), 20);
+        assert_eq!((got.len(), got.first().unwrap().t, got.last().unwrap().t), (20, 6, 25));
+        assert_eq!(last(h.path(), 100).len(), 25, "never more than what is logged");
     }
 
     #[test]
