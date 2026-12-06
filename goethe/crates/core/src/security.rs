@@ -160,12 +160,17 @@ pub struct ResolvedKey {
     pub expires_at: Option<String>,
     pub model_scope: Option<String>,
     pub is_admin: bool,
+    pub workspace_cluster: Option<String>,
 }
 
 pub fn key_expired(expires_at: &Option<String>) -> bool {
+    // A node key expires after its day (YYYY-MM-DD); a workspace key at its second (RFC 3339).
     let Some(raw) = expires_at.as_ref().filter(|s| !s.is_empty()) else {
         return false;
     };
+    if let Ok(t) = chrono::DateTime::parse_from_rfc3339(raw) {
+        return chrono::Utc::now() >= t;
+    }
     let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
     today.as_str() > raw.as_str()
 }

@@ -175,6 +175,9 @@ async fn main() {
     });
     let home = goethe_home();
     let _ = ensure_layout(&home);
+    goethe_core::errcode::set_component("daemon");
+    goethe_core::errcode::install_panic_hook();
+    goethe_core::errcode::daemon_started(&home);
     ports::ensure_service_ports(&home).unwrap_or_else(|e| {
         eprintln!("{e}");
         std::process::exit(1);
@@ -278,6 +281,7 @@ async fn main() {
     goethe_core::learn::flush();
     goethe_core::usage_log::flush(&home);
     shutdown::shutdown_daemon(&home, &sock, keep);
+    goethe_core::errcode::daemon_stopped(&home);
     std::process::exit(exit_code);
 }
 

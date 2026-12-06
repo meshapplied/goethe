@@ -2080,7 +2080,7 @@
         },
         {
           "path": "goethe remote status",
-          "about": "Each kind on or off, and the pinned passkeys.",
+          "about": "Each kind on or off, and the pinned keys.",
           "does": {
             "risk": "read",
             "needs": [],
@@ -2102,7 +2102,7 @@
           "commands": [
             {
               "path": "goethe remote trust list",
-              "about": "The pinned passkeys: key id, user, cap and fingerprint.",
+              "about": "The pinned keys: key id, kind, user, cap and fingerprint.",
               "does": {
                 "risk": "read",
                 "needs": [],
@@ -2138,7 +2138,7 @@
             },
             {
               "path": "goethe remote trust remove",
-              "about": "Stop trusting a pinned passkey.",
+              "about": "Stop trusting a pinned key.",
               "does": {
                 "risk": "change",
                 "needs": [],
