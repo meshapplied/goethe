@@ -4,7 +4,7 @@
 
 <p align="center">
   <img alt="NVIDIA CUDA 12.8 or newer" src="https://img.shields.io/badge/NVIDIA%20CUDA-%E2%89%A5%2012.8-76B900?logo=nvidia&logoColor=white">
-  <img alt="GPU architectures sm_80 to sm_121" src="https://img.shields.io/badge/arch-sm__80%20%E2%80%93%20sm__121-76B900">
+  <a href="docs/pack-coverage.md"><img alt="GPU architecture coverage" src="https://img.shields.io/badge/arch-coverage-76B900"></a>
   <img alt="Written in Rust" src="https://img.shields.io/badge/language-Rust-B7410E?logo=rust&logoColor=white">
   <a href="LICENSE"><img alt="Apache 2.0 license" src="https://img.shields.io/badge/license-Apache%202.0-blue"></a>
   <a href="https://github.com/meshapplied/goethe/actions/workflows/ci.yml"><img alt="CI status" src="https://github.com/meshapplied/goethe/actions/workflows/ci.yml/badge.svg?branch=main"></a>
