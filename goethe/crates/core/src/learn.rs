@@ -53,8 +53,6 @@ const AGENT_SECTIONS: &[&str] = &["goal", "decision", "mistake"];
 const VERBATIM: &[&str] = &["instruction", "correction"];
 const ORDER: &[&str] = &["instruction", "correction", "finding", "goal", "mistake", "decision"];
 const IN_PROMPT: &[&str] = &["instruction", "correction", "finding", "goal"];
-const SECRET_PREFIXES: &[&str] = &["sk-", "ghp_", "gho_", "github_pat_", "hf_", "xoxb-", "xoxp-", "AKIA", "AIza", "glpat-"];
-
 const USER_CURATOR: &str = "You maintain the part of a coding session's memory note that comes from the USER. Below are the
 entries so far and new messages from the user. Almost all of this text is project work: requests to change the
 software, specifications, entity, field or endpoint names, file names and test feedback. All of that is on disk, so
@@ -396,12 +394,7 @@ fn looks_secret(text: &str) -> bool {
         return true;
     }
     let token = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
-    text.split(|c: char| !token(c)).any(|word| {
-        let prefixed = word.len() >= 20 && SECRET_PREFIXES.iter().any(|p| word.starts_with(p));
-        let hex = word.chars().all(|c| c.is_ascii_hexdigit());
-        let mixed = word.chars().any(|c| c.is_ascii_digit()) && word.chars().any(|c| c.is_ascii_alphabetic());
-        prefixed || (word.len() >= 40 && !hex && mixed)
-    })
+    text.split(|c: char| !token(c)).any(|word| crate::secret::prefixed(word, 20) || crate::secret::token_shaped(word, 40, false))
 }
 
 #[derive(Debug, Default)]
