@@ -96,13 +96,13 @@ def _expect_cut(payloads: list[bytes], via: str) -> None:
 
 
 def _curl_stream(home: Path, token: str) -> subprocess.Popen[str]:
-    """Stream the slow request through the TLS gateway with curl over HTTP/2, the key kept in a 0600 header file."""
-    url = f"https://127.0.0.1:{test_public_port(home)}/v1/chat/completions"
+    """Stream the slow request through the loopback gateway with curl over cleartext HTTP/2, key in a 0600 file."""
+    url = f"http://127.0.0.1:{test_public_port(home)}/v1/chat/completions"
     hdr_file, body_file = home / "curl-headers.txt", home / "curl-body.json"
     hdr_file.write_text(f"Authorization: Bearer {token}\nContent-Type: application/json\n", encoding="utf-8")
     hdr_file.chmod(0o600)
     body_file.write_bytes(SLOW_BODY)
-    cmd = ["curl", "-sS", "-k", "-N", "--http2", "--max-time", "60", "-w", "\nhttp_version=%{http_version}\n"]
+    cmd = ["curl", "-sS", "-N", "--http2-prior-knowledge", "--max-time", "60", "-w", "\nhttp_version=%{http_version}\n"]
     cmd += ["-H", f"@{hdr_file}"]
     return subprocess.Popen(
         [*cmd, "--data-binary", f"@{body_file}", url],
@@ -200,7 +200,7 @@ def _scenarios(goethe: Path, home: Path, env: dict[str, str], model_a: Path, gpu
     assert_no_zombies(home)
 
     run_goethe([str(goethe), "api", "allow", "add", "127.0.0.1/32"], env=env)
-    health = f"https://127.0.0.1:{test_public_port(home)}/health"
+    health = f"http://127.0.0.1:{test_public_port(home)}/health"
     if not wait_until(lambda: http_get(health, timeout=3)[0] == 200, timeout=20):
         raise RuntimeError(f"gateway did not answer /health: {http_get(health, timeout=3)[0]}")
     run_goethe(load, env=env, timeout=120)

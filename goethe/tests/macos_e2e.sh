@@ -106,8 +106,8 @@ if ! "${G}" ps --json | grep -q RUNNING; then
 fi
 "${G}" api allow add 127.0.0.1/32 >/dev/null
 key="$("${G}" api keys create mac-e2e --raw)"
-api="$("${G}" api --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["api"])' 2>/dev/null || echo "https://127.0.0.1:${GOETHE_PUBLIC_PORT:-8443}/v1")"
-reply="$(curl -sS --cacert "${GOETHE_HOME}/nginx/certs/server.crt" "${api}/chat/completions" -H "Authorization: Bearer ${key}" \
+api="$("${G}" api --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["api"])' 2>/dev/null || echo "http://127.0.0.1:${GOETHE_PUBLIC_PORT:-8443}/v1")"
+reply="$(curl -sS "${api}/chat/completions" -H "Authorization: Bearer ${key}" \
   -H "Content-Type: application/json" -d "{\"model\": \"${MODEL}\", \"messages\": [{\"role\": \"user\", \"content\": \"Say hi\"}], \"max_tokens\": 16}" || true)"
 echo "${reply}" | head -c 400; echo
 check "the gateway answers a chat request" grep -q '"choices"' <<<"${reply}"

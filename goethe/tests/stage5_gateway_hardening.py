@@ -54,7 +54,7 @@ def request(
     path: str,
     headers: dict[str, str] | None = None,
     body: bytes | None = None,
-    tls: bool = True,
+    tls: bool = False,
     source: str = "127.0.0.1",
 ) -> tuple[int, dict[str, str], bytes]:
     """One HTTP(S) request from a chosen loopback source address; returns status, headers, body."""
@@ -194,7 +194,7 @@ def check_metering(home: Path, public: int, token: str) -> None:
     dur_before = metric_value(before, f'goethe_request_duration_seconds_sum{{model="{MODEL}"}}')
     body = json.dumps({"model": MODEL, "messages": [{"role": "user", "content": "s"}], "stream": True, "max_tokens": 6})
     chunks = read_sse(
-        f"https://127.0.0.1:{public}/v1/chat/completions",
+        f"http://127.0.0.1:{public}/v1/chat/completions",
         body.encode(),
         headers={"Authorization": f"Bearer {token}"},
     )
