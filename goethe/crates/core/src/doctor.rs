@@ -147,6 +147,7 @@ const CHECKS: &[(&str, CheckFn)] = &[
     ("compiler", |_| check_compiler()),
     ("ffmpeg", |_| check_ffmpeg()),
     ("ask_model", check_ask_model),
+    ("gateway", check_gateway),
     ("exposure", check_exposure),
     ("cuda", check_cuda_versions),
 ];
@@ -167,6 +168,7 @@ const MAC_CHECKS: &[(&str, CheckFn)] = &[
     ("huggingface", check_hf),
     ("registry", check_registry),
     ("ask_model", check_ask_model),
+    ("gateway", check_gateway),
     ("exposure", check_exposure),
 ];
 
@@ -832,6 +834,16 @@ pub fn exposure_row(mode: &str, until: Option<i64>, now: i64, allowlist: usize, 
     Check { name: "exposure".into(), status: "OK".into(), hint: format!("bind {mode}; public sharing {sharing}; allowlist {allowlist} entries; port {port}") }
 }
 
+fn check_gateway(home: &Path) -> Check {
+    // Liveness of the public port: the exposure row reports configuration only, this one says whether anything answers.
+    let port = read_port(home, "nginx/public_port").unwrap_or(8443);
+    if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+        check("gateway", "OK", format!("127.0.0.1:{port}"))
+    } else {
+        check("gateway", "WARN", "gateway not listening")
+    }
+}
+
 fn check_exposure(home: &Path) -> Check {
     let mode = crate::nginx::public_bind(home);
     let until = crate::public_share::active(home).map(|s| s.until);
@@ -1081,6 +1093,7 @@ mod tests {
         assert_eq!(platform_note(Link::Linked { workspace: "w".into(), revoked: false, heartbeat: "OK".into(), ok: true }).0, "OK");
         assert_eq!(platform_note(Link::Linked { workspace: "w".into(), revoked: true, heartbeat: String::new(), ok: false }).0, "WARN");
         assert!(CHECKS.iter().any(|(n, _)| *n == "driver") && CHECKS.iter().any(|(n, _)| *n == "console"));
+        assert!(CHECKS.iter().chain(MAC_CHECKS).filter(|(n, _)| *n == "gateway").count() == 2, "doctor must probe the gateway on Linux and macOS");
     }
 
     #[test]
