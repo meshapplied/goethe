@@ -56,7 +56,7 @@ server {
     }
 
     location = /metrics {
-        return 404;
+        proxy_pass http://goethe_mux;
     }
 
     location / {

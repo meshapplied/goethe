@@ -30,7 +30,7 @@ ready() {
 }
 in_c() { docker exec "${NAME}" "$@"; }
 quiet() { "$@" >/dev/null; }
-code_for() { in_c curl -sk -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $1" "https://127.0.0.1:8443/v1/models"; }
+code_for() { in_c curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $1" "http://127.0.0.1:8443/v1/models"; }
 log_has() {
   for _ in $(seq 10); do
     if docker logs "$1" 2>&1 | grep -qF "$2"; then return 0; fi

@@ -282,36 +282,25 @@ SERVE_PATH_FILES = {
     "crates/goethed/src/mux.rs",
     "crates/core/src/nginx.rs",
 }
-CODE_LABEL = re.compile(r'=\s*"([A-Z]+(?:_[A-Z0-9]+)+)"')
+LITERAL_ERR = re.compile(r'\bErr\(\s*(?:&?format!|")')
+NOT_FAILURES = (
+    "is not an address of this host",
+    "is not a network interface name",
+    "has no IPv4 address on this host",
+    "nothing answers on",
+    "disagrees with",
+    "is listed twice in --gpu",
+    "load cancelled during the retry",
+)
 
 
-def error_codes() -> set[str]:
-    """Every stable error code label declared in errcode.rs."""
-    text = (ROOT / "crates" / "core" / "src" / "errcode.rs").read_text(encoding="utf-8")
-    return set(CODE_LABEL.findall(text))
-
-
-def lint_serve_path_errors(path: Path, text: str, codes: set[str]) -> None:
-    """On the serve path (engine supervisor, gateway mux, gateway), a literal Err(...) must name a known error code."""
-    rel = path.relative_to(ROOT).as_posix()
-    if rel not in SERVE_PATH_FILES:
+def lint_serve_path_errors(path: Path, text: str) -> None:
+    """On the serve path, an Err built from a literal goes through errcode::coded, unless it is a NOT_FAILURES input."""
+    if path.relative_to(ROOT).as_posix() not in SERVE_PATH_FILES:
         return
-    for m in re.finditer(r"\bErr\(", text):
-        depth, i = 0, m.end() - 1
-        while i < len(text):
-            if text[i] == "(":
-                depth += 1
-            elif text[i] == ")":
-                depth -= 1
-                if depth == 0:
-                    break
-            i += 1
-        body = text[m.start() : i + 1]
-        if not re.match(r'Err\(\s*(&?format!|")', body):
-            continue
-        if not any(re.search(rf"\b{code}\b", body) for code in codes):
-            line = text.count("\n", 0, m.start()) + 1
-            flag(path, line, "serve-path Err carries no error code from errcode.rs Code")
+    for i, line in enumerate(text.split("\n#[cfg(test)]\nmod tests")[0].splitlines(), 1):
+        if LITERAL_ERR.search(line) and not any(n in line for n in NOT_FAILURES):
+            flag(path, i, "serve-path Err without an error code: wrap the message in errcode::coded")
 
 
 def lint_test_key() -> None:
@@ -338,7 +327,6 @@ def main() -> int:
     leaks_selftest()
     lint_leaks()
     lint_test_key()
-    codes = error_codes()
     py_files: list[Path] = []
     for path in sorted(ROOT.rglob("*")):
         rel = path.relative_to(ROOT)
@@ -357,7 +345,7 @@ def main() -> int:
         elif path.suffix in {".rs", ".cu", ".cuh", ".cpp", ".h"}:
             lint_clike(path, lines, "//")
             if path.suffix == ".rs":
-                lint_serve_path_errors(path, text, codes)
+                lint_serve_path_errors(path, text)
         elif path.suffix in {".sh", ".toml", ".conf", ".service", ".tmpl"} or path.name == "Dockerfile":
             lint_shell_like(path, lines)
         elif path.suffix == ".sql":

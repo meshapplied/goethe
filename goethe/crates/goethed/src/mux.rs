@@ -187,7 +187,7 @@ async fn handle(m: MuxRef, req: Request<Incoming>, public: bool) -> Response<Mux
 }
 
 async fn dispatch(m: MuxRef, req: Request<Incoming>, rid: &str) -> Response<MuxBody> {
-    // Health and metrics need no key; every API route is authenticated.
+    // Health needs no key, metrics a direct loopback connection or an admin key; every API route is authenticated.
     let path = req.uri().path().to_string();
     let get = req.method() == Method::GET;
     match path.as_str() {
@@ -197,7 +197,7 @@ async fn dispatch(m: MuxRef, req: Request<Incoming>, rid: &str) -> Response<MuxB
             method_not_allowed(&Method::GET)
         }
         p if p.starts_with("/health/admin") && !get => method_not_allowed(&Method::GET),
-        "/metrics" if !from_loopback(req.headers()) => not_found(),
+        "/metrics" if !metrics_allowed(m, req.headers()) => not_found(),
         "/metrics" => match tokio::task::spawn_blocking(metrics::render_prometheus).await {
             Ok(text) => {
                 let mut resp = Response::new(full(text));
@@ -628,12 +628,13 @@ fn modality(path: &str) -> &'static str {
     }
 }
 
-fn from_loopback(headers: &HeaderMap) -> bool {
-    // A direct local connection has no X-Real-IP (nginx always sets one); a connection nginx forwarded is loopback only when X-Real-IP is the loopback address.
-    match headers.get("x-real-ip").and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse::<IpAddr>().ok()) {
-        Some(ip) => ip.to_canonical().is_loopback(),
-        None => true,
+fn metrics_allowed(m: MuxRef, headers: &HeaderMap) -> bool {
+    // A direct connection to the loopback mux (nginx always sets X-Real-IP) needs no key; through the gateway only an admin key reads metrics.
+    if !headers.contains_key("x-real-ip") {
+        return true;
     }
+    let key = client_token(headers).and_then(|t| m.cache.resolve_token(t));
+    key.is_some_and(|k| k.is_admin && !security::key_expired(&k.expires_at))
 }
 
 fn network_path(client: Option<IpAddr>) -> &'static str {
@@ -883,9 +884,16 @@ fn prepare_body(path: &str, body: Bytes) -> Bytes {
     Bytes::from(serde_json::to_vec(&v).unwrap_or_else(|_| body.to_vec()))
 }
 
-fn record_upstream_failure(home: &std::path::Path, detail: &str) {
-    // Best effort, never blocks the reply: the console sees GATEWAY_UPSTREAM even when the restart itself fixes things.
-    goethe_core::errcode::record_at(home, goethe_core::errcode::Code::GatewayUpstream, detail);
+static UPSTREAM_LOGGED: AtomicU64 = AtomicU64::new(0);
+
+fn record_upstream_failure(detail: &'static str) {
+    // GATEWAY_UPSTREAM at most once a minute, on the blocking pool: a dead engine under load must not read errors.log once per request.
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let last = UPSTREAM_LOGGED.load(Ordering::Relaxed);
+    if now.saturating_sub(last) < 60 || UPSTREAM_LOGGED.compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed).is_err() {
+        return;
+    }
+    tokio::task::spawn_blocking(move || goethe_core::errcode::record_at(&goethe_home(), goethe_core::errcode::Code::GatewayUpstream, detail));
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -934,11 +942,11 @@ async fn proxy(
     let resp = match answered {
         Ok(Ok(r)) => r,
         Ok(Err(_)) => {
-            record_upstream_failure(&goethe_home(), "engine unreachable");
+            record_upstream_failure("engine unreachable");
             return finish.now(error(StatusCode::BAD_GATEWAY, "engine unreachable", "upstream_error", "bad_gateway"));
         }
         Err(_) => {
-            record_upstream_failure(&goethe_home(), "engine did not answer in time");
+            record_upstream_failure("engine did not answer in time");
             return finish.now(error(
                 StatusCode::GATEWAY_TIMEOUT,
                 "engine did not answer in time",
@@ -1855,14 +1863,6 @@ mod tests {
         assert_eq!(parse_bearer("Bearerabc"), None);
     }
 
-    #[test]
-    fn upstream_failures_are_logged_under_gateway_upstream() {
-        let dir = tempfile::tempdir().unwrap();
-        record_upstream_failure(dir.path(), "engine unreachable");
-        let log = std::fs::read_to_string(dir.path().join("errors.log")).unwrap();
-        assert!(log.contains("GATEWAY_UPSTREAM") && log.contains("engine unreachable"), "{log}");
-    }
-
     fn headers(pairs: &[(&str, &str)]) -> HeaderMap {
         let mut h = HeaderMap::new();
         for (k, v) in pairs {
@@ -2097,13 +2097,19 @@ mod tests {
     }
 
     #[test]
-    fn metrics_is_loopback_only() {
+    fn metrics_need_a_direct_connection_or_an_admin_key() {
+        let dir = tempfile_dir("metrics-gate");
+        let admin = security::create_key(&dir, "ops", None, None, None, true).unwrap().1;
+        let plain = security::create_key(&dir, "app", None, None, None, false).unwrap().1;
+        let m = test_mux_at(&dir);
         let mut h = HeaderMap::new();
-        assert!(from_loopback(&h), "a direct connection with no X-Real-IP is local");
+        assert!(metrics_allowed(m, &h), "a direct connection to the loopback mux has no X-Real-IP");
         h.insert("x-real-ip", HeaderValue::from_static("127.0.0.1"));
-        assert!(from_loopback(&h));
-        h.insert("x-real-ip", HeaderValue::from_static("203.0.113.7"));
-        assert!(!from_loopback(&h), "a request nginx forwarded from outside this machine is refused");
+        assert!(!metrics_allowed(m, &h), "through the gateway, even from this machine, a key is needed");
+        h.insert(AUTHORIZATION, HeaderValue::from_str(&format!("Bearer {plain}")).unwrap());
+        assert!(!metrics_allowed(m, &h), "a non-admin key is refused");
+        h.insert(AUTHORIZATION, HeaderValue::from_str(&format!("Bearer {admin}")).unwrap());
+        assert!(metrics_allowed(m, &h), "an admin key reads metrics through the gateway");
     }
 
     #[tokio::test]

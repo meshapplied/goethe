@@ -16,7 +16,7 @@ def main() -> None:
         for cmd in (["api"],):
             rr = run([goethe, *cmd], env=env)
             out = rr.stdout
-            if rr.returncode != 0 or "API endpoint: https://" not in out or "goethed is not running" not in out:
+            if rr.returncode != 0 or "API endpoint: http://" not in out or "goethed is not running" not in out:
                 raise RuntimeError(f"{' '.join(cmd)} without goethed: {rr.returncode} {rr.stdout} {rr.stderr}")
         try:
             up = run([goethe, "up"], env=env, timeout=90)

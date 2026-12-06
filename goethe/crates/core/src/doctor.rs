@@ -65,12 +65,9 @@ pub fn run(json: bool, probe_public: bool) -> Result<(), String> {
     Ok(())
 }
 
-fn report_text(goethe_version: &str, engine_version: &str, pack_versions: &[(String, String)], gpu: &str, errors: &[(i64, String, String)]) -> String {
-    // goethe doctor --report: a block to paste with error codes, versions and GPU, scrubbed line by line so secrets, tokens, IPs, hostnames and home paths never appear.
-    let mut lines = vec![format!("goethe {goethe_version}"), format!("engine {engine_version}")];
-    for (id, v) in pack_versions {
-        lines.push(format!("pack {id} {v}"));
-    }
+fn report_text(goethe_version: &str, engine_version: &str, models: usize, gpu: &str, errors: &[(i64, String, String)]) -> String {
+    // goethe doctor --report: a block to paste with error codes, versions and GPU, scrubbed line by line so secrets, tokens, IPs, hostnames and home paths never appear; model ids are counted, not named.
+    let mut lines = vec![format!("goethe {goethe_version}"), format!("goethe-engine {engine_version}"), format!("models installed {models}")];
     lines.push(format!("gpu {gpu}"));
     lines.push(format!("errors (last {}):", errors.len()));
     for (t, code, detail) in errors {
@@ -80,21 +77,16 @@ fn report_text(goethe_version: &str, engine_version: &str, pack_versions: &[(Str
 }
 
 pub fn report(home: &Path) -> String {
-    // Thin I/O shell around report_text: this build's version, the installed engine and installed model ids, a GPU summary, and the last 20 errors.
+    // Thin I/O shell around report_text: this build's version, the installed goethe-engine, how many models, a GPU summary, and the last 20 errors.
     let engine = crate::packs::pack_engine_version(home);
-    let packs: Vec<(String, String)> = crate::db::open(home)
-        .map(|con| crate::models::disk_gb_by_model(&con))
-        .unwrap_or_default()
-        .into_keys()
-        .map(|id| (id, engine.clone()))
-        .collect();
+    let models = crate::db::open(home).map(|con| crate::models::disk_gb_by_model(&con).len()).unwrap_or(0);
     let gpu = match crate::hw::profile(home) {
         Ok(hw) if !hw.gpus.is_empty() => hw.gpus.iter().map(|g| format!("{} ({} MB)", g.name, g.vram_total_mb)).collect::<Vec<_>>().join(", "),
         Ok(_) => "none detected".to_string(),
         Err(e) => format!("unavailable: {e}"),
     };
     let errors = crate::errcode::last(home, 20).into_iter().map(|e| (e.t, e.code, e.detail)).collect::<Vec<_>>();
-    report_text(env!("CARGO_PKG_VERSION"), &engine, &packs, &gpu, &errors)
+    report_text(env!("CARGO_PKG_VERSION"), &engine, models, &gpu, &errors)
 }
 
 pub fn model(home: &Path, model_id: &str) -> Vec<Check> {
@@ -333,26 +325,32 @@ fn check_llama_cpp(home: &Path) -> Check {
 }
 
 fn collect_checks(home: &Path) -> Vec<Check> {
-    // Run every check in parallel; each result carries the check's fixed name even on timeout. One completion row per loaded model is appended after.
+    // Run every check, and one 1-token completion per loaded model, in parallel; each result carries the check's fixed name even on timeout.
     let list = if cfg!(target_os = "macos") { MAC_CHECKS } else { CHECKS };
-    let pending: Vec<_> = list
+    let mut pending: Vec<_> = list
         .iter()
         .map(|(name, f)| {
             let h = home.to_path_buf();
             let f = *f;
-            (*name, spawn_check(move || f(&h)))
+            (name.to_string(), spawn_check(move || f(&h)))
         })
         .collect();
-    let mut checks: Vec<Check> = pending
+    let models = crate::supervisor::running_models(home);
+    if models.is_empty() {
+        pending.push(("completions".to_string(), spawn_check(|| check("completions", "INFO", "no models loaded"))));
+    }
+    for (id, port, key) in models {
+        let name = format!("completion:{id}");
+        pending.push((name, spawn_check(move || completion_check(&id, &probe_completion(port, &key, &id)))));
+    }
+    pending
         .into_iter()
         .map(|(name, rx)| {
-            let mut c = recv_check(rx, name);
-            c.name = name.to_string();
+            let mut c = recv_check(rx, &name);
+            c.name = name;
             c
         })
-        .collect();
-    checks.extend(check_model_completions(home));
-    checks
+        .collect()
 }
 
 fn driver_note(driver: &str) -> (&'static str, String) {
@@ -912,21 +910,16 @@ fn probe_completion(port: u16, key: &str, model_id: &str) -> Result<(), String> 
     req.send_string(&body.to_string()).map(|_| ()).map_err(|e| e.to_string())
 }
 
-fn check_model_completions(home: &Path) -> Vec<Check> {
-    let models = crate::supervisor::running_models(home);
-    if models.is_empty() {
-        return vec![Check { name: "completions".into(), status: "INFO".into(), hint: "no models loaded".into() }];
-    }
-    models.into_iter().map(|(id, port, key)| completion_check(&id, &probe_completion(port, &key, &id))).collect()
-}
-
-fn exposure_row(mode: &str, until: Option<i64>, now: i64, allowlist: usize, port: u16) -> Check {
-    // mode (bind), when public sharing ends, the allowlist size and the public port: one line, fail-closed to FAIL on a read error upstream.
+fn exposure_row(mode: &str, until: Option<i64>, now: i64, allowlist: Result<usize, String>, port: u16) -> Check {
+    // mode (bind), when public sharing ends, the allowlist size and the public port in one line; an unreadable allowlist is a FAIL, never "0 entries".
     let sharing = match until {
         Some(u) if u > now => format!("open for {}s more", u - now),
         _ => "closed".into(),
     };
-    Check { name: "exposure".into(), status: "OK".into(), hint: format!("bind {mode}; public sharing {sharing}; allowlist {allowlist} entries; port {port}") }
+    match allowlist {
+        Ok(n) => check("exposure", "OK", format!("bind {mode}; public sharing {sharing}; allowlist {n} entries; port {port}")),
+        Err(e) => check("exposure", "FAIL", format!("bind {mode}; public sharing {sharing}; allowlist unreadable: {e}; port {port}")),
+    }
 }
 
 fn check_gateway(home: &Path) -> Check {
@@ -942,7 +935,7 @@ fn check_gateway(home: &Path) -> Check {
 fn check_exposure(home: &Path) -> Check {
     let mode = crate::nginx::public_bind(home);
     let until = crate::public_share::active(home).map(|s| s.until);
-    let allowlist = crate::security::allowlist_list().map(|v| v.len()).unwrap_or(0);
+    let allowlist = crate::security::allowlist_list().map(|v| v.len());
     exposure_row(&mode, until, crate::sys::unix_secs(), allowlist, crate::nginx::public_port_u16(home))
 }
 
@@ -956,8 +949,18 @@ fn cuda_versions_row(driver: Option<&str>, python_env: Option<&str>, llama_cpp: 
 }
 
 fn check_cuda_versions(home: &Path) -> Check {
-    let driver = crate::hw::profile(home).ok().map(|h| h.driver);
-    cuda_versions_row(driver.as_deref(), None, None)
+    // The driver's CUDA version from NVML, the CUDA torch was built for in the engine env, and llama.cpp's CUDA 12 runtime when it is installed.
+    let driver = crate::hw::profile(home).ok().and_then(|h| h.host).and_then(|h| h.cuda_driver);
+    let torch = crate::pyenv::site_packages(home).and_then(|s| fs::read_to_string(s.join("torch/version.py")).ok()).and_then(|t| torch_cuda(&t));
+    let llama = crate::engines::llama_cpp::server_bin(home).ok().map(|_| format!("12 ({})", crate::engines::llama_cpp::TAG));
+    cuda_versions_row(driver.as_deref(), torch.as_deref(), llama.as_deref())
+}
+
+fn torch_cuda(version_py: &str) -> Option<String> {
+    // torch/version.py's `cuda = '13.0'` (or `cuda: Optional[str] = '13.0'`); None for a CPU build.
+    let line = version_py.lines().find(|l| l.starts_with("cuda") && l.contains('='))?;
+    let v = line.split('=').nth(1)?.trim().trim_matches(|c| c == '\'' || c == '"');
+    (!v.is_empty() && v != "None").then(|| v.to_string())
 }
 
 fn check_network(home: &Path) -> Check {
@@ -1109,8 +1112,8 @@ mod tests {
             (1700000000i64, "MODEL_LOAD".to_string(), "engine exited on 10.1.2.3 reading /home/user/models/x with hf_abcdefghijklmnopqrstuvwxyz".to_string()),
             (1700000100i64, "DOCTOR_DISK".to_string(), "disk full".to_string()),
         ];
-        let text = report_text("0.3.9", "0.5.0", &[("org/model".to_string(), "0.5.0".to_string())], "NVIDIA H100 (81920 MB)", &errors);
-        assert!(text.contains("goethe 0.3.9") && text.contains("engine 0.5.0") && text.contains("pack org/model 0.5.0") && text.contains("gpu NVIDIA H100"));
+        let text = report_text("0.3.9", "0.5.0", 2, "NVIDIA H100 (81920 MB)", &errors);
+        assert!(text.contains("goethe 0.3.9") && text.contains("goethe-engine 0.5.0") && text.contains("models installed 2") && text.contains("gpu NVIDIA H100"));
         assert!(text.contains("MODEL_LOAD") && text.contains("DOCTOR_DISK"), "{text}");
         assert!(!text.contains("10.1.2.3") && !text.contains("/home/user/models") && !text.contains("hf_abcdefghijklmnopqrstuvwxyz"), "{text}");
         assert!(text.contains("<ip>") && text.contains("<path>") && text.contains("<secret>"), "{text}");
@@ -1126,12 +1129,13 @@ mod tests {
 
     #[test]
     fn exposure_row_says_open_or_closed() {
-        let open = exposure_row("0.0.0.0", Some(2000), 1000, 3, 8443);
+        let open = exposure_row("0.0.0.0", Some(2000), 1000, Ok(3), 8443);
         assert!(open.hint.contains("bind 0.0.0.0") && open.hint.contains("open for 1000s more") && open.hint.contains("allowlist 3 entries") && open.hint.contains("port 8443"), "{}", open.hint);
-        let closed_past = exposure_row("127.0.0.1", Some(500), 1000, 0, 8443);
+        let closed_past = exposure_row("127.0.0.1", Some(500), 1000, Ok(0), 8443);
         assert!(closed_past.hint.contains("public sharing closed"), "{}", closed_past.hint);
-        let never = exposure_row("127.0.0.1", None, 1000, 0, 8443);
+        let never = exposure_row("127.0.0.1", None, 1000, Ok(0), 8443);
         assert!(never.hint.contains("public sharing closed"), "{}", never.hint);
+        assert_eq!(exposure_row("127.0.0.1", None, 1000, Err("db locked".into()), 8443).status, "FAIL", "an unreadable allowlist is not an empty one");
     }
 
     #[test]
@@ -1140,6 +1144,8 @@ mod tests {
         assert_eq!(full.hint, "driver 580.1; python env 12.6; llama.cpp 12.4");
         let none = cuda_versions_row(None, None, None);
         assert_eq!(none.hint, "driver unknown; python env n/a; llama.cpp n/a");
+        assert_eq!(torch_cuda("__version__ = '2.9.0+cu130'\ncuda: Optional[str] = '13.0'\n").as_deref(), Some("13.0"));
+        assert_eq!(torch_cuda("cuda = None\n"), None, "a CPU build has no CUDA");
     }
 
     #[test]

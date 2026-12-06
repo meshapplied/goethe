@@ -16,7 +16,7 @@ check() { local name="$1"; shift; if "$@"; then pass "${name}"; else fail "${nam
 has() { grep -q -- "$1" "$2"; }
 sum_of() { curl -fsSL "${CDN}/$1/SHA256SUMS" | awk -v p="bin/linux-x86_64/$2" '$2 == p {print $1}'; }
 sha() { sha256sum "$1" | awk '{print $1}'; }
-health() { local c; c="$(curl -sk -o /dev/null -w '%{http_code}' https://127.0.0.1:8443/health)"; [[ -n "${c}" && "${c}" != 000 ]]; }
+health() { local c; c="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8443/health)"; [[ -n "${c}" && "${c}" != 000 ]]; }
 
 install_as_user() {
   # $1 package, the rest extra env; output in /tmp/out.log, rc returned.

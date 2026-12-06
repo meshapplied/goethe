@@ -696,13 +696,13 @@ fn pinned_gpus(raw: Option<&str>, card: &toml::Value, tp: Option<u64>) -> Result
     };
     if let Some(t) = tp {
         if !list.is_empty() && t as usize != list.len() {
-            return Err(format!("--tp {t} disagrees with {} GPUs on --gpu [CMD_FAILED]", list.len()));
+            return Err(format!("--tp {t} disagrees with {} GPUs on --gpu", list.len()));
         }
     }
     let mut sorted = list;
     sorted.sort_unstable();
     if let Some(w) = sorted.windows(2).find(|w| w[0] == w[1]) {
-        return Err(format!("gpu{} is listed twice in --gpu [CMD_FAILED]", w[0]));
+        return Err(format!("gpu{} is listed twice in --gpu", w[0]));
     }
     Ok(sorted)
 }
@@ -760,7 +760,7 @@ pub(super) fn next_port(con: &Connection, lo: u16, hi: u16) -> Result<u16, Strin
             return Ok(port);
         }
     }
-    Err(format!("no free engine port in {lo}-{hi}; set GOETHE_ENGINE_PORTS=<lo>-<hi> [MODEL_LOAD]"))
+    Err(crate::errcode::coded(crate::errcode::Code::ModelLoad, format!("no free engine port in {lo}-{hi}; set GOETHE_ENGINE_PORTS=<lo>-<hi>")))
 }
 
 fn get(port: u16, path: &str, key: &str, timeout_secs: u64) -> Option<ureq::Response> {
@@ -831,12 +831,14 @@ fn report_exit(home: &Path, i: &Inst) {
     // ENGINE_EXIT or ENGINE_OOM for an engine that ended while RUNNING: how it ended and the end of its log, scrubbed.
     let how = i.identity.as_ref().and_then(|id| proc_ident::take_exit(id.pid)).unwrap_or_else(|| "exit status unknown".into());
     let log = crate::logs::tail_text(home, &i.instance_id, 20).unwrap_or_default();
-    crate::errcode::record_at(home, exit_code(&how), &exit_detail(&i.model_id, &how, &log));
+    crate::errcode::record_at(home, exit_code(&how, &log), &exit_detail(&i.model_id, &how, &log));
 }
 
-fn exit_code(how: &str) -> crate::errcode::Code {
-    // SIGKILL (9) with no other explanation is the kernel OOM killer's usual signature.
-    if how == "signal 9" { crate::errcode::Code::EngineOom } else { crate::errcode::Code::EngineExit }
+fn exit_code(how: &str, log: &str) -> crate::errcode::Code {
+    // Out of memory: SIGKILL (the kernel OOM killer's signature), or a CUDA out-of-memory error at the end of the engine's log.
+    let lower = log.to_ascii_lowercase();
+    let cuda_oom = lower.contains("out of memory") || lower.contains("outofmemoryerror");
+    if how == "signal 9" || cuda_oom { crate::errcode::Code::EngineOom } else { crate::errcode::Code::EngineExit }
 }
 
 fn exit_detail(model: &str, how: &str, log: &str) -> String {
@@ -1155,9 +1157,10 @@ mod tests {
 
     #[test]
     fn exit_code_flags_sigkill_as_oom() {
-        assert_eq!(exit_code("signal 9"), crate::errcode::Code::EngineOom);
-        assert_eq!(exit_code("signal 11"), crate::errcode::Code::EngineExit);
-        assert_eq!(exit_code("exit status 1"), crate::errcode::Code::EngineExit);
+        assert_eq!(exit_code("signal 9", ""), crate::errcode::Code::EngineOom);
+        assert_eq!(exit_code("signal 11", ""), crate::errcode::Code::EngineExit);
+        assert_eq!(exit_code("exit status 1", "ValueError: bad config"), crate::errcode::Code::EngineExit);
+        assert_eq!(exit_code("exit status 1", "torch.OutOfMemoryError: CUDA out of memory. Tried to allocate"), crate::errcode::Code::EngineOom);
     }
 
     #[test]

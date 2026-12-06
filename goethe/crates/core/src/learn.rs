@@ -394,7 +394,7 @@ fn looks_secret(text: &str) -> bool {
         return true;
     }
     let token = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
-    text.split(|c: char| !token(c)).any(|word| crate::secret::prefixed(word, 20) || crate::secret::token_shaped(word, 40, false))
+    text.split(|c: char| !token(c)).any(|word| crate::secret::prefixed(word, 20) || crate::secret::long_mixed(word, 40))
 }
 
 #[derive(Debug, Default)]

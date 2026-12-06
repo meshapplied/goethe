@@ -48,7 +48,7 @@ class Keep:
         self.hdr: dict[str, str] = {}
         self.body = json.dumps({"model": MODEL, "messages": [{"role": "user", "content": "hi"}], "max_tokens": 1})
         self.mux = f"http://127.0.0.1:{test_mux_port(home)}/v1/chat/completions"
-        self.public = f"https://127.0.0.1:{test_public_port(home)}/v1/chat/completions"
+        self.public = f"http://127.0.0.1:{test_public_port(home)}/v1/chat/completions"
 
     def rows(self) -> list[tuple]:
         return sqlite_query(self.home / "state.db", ROWS)
