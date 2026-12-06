@@ -748,8 +748,7 @@ fn usage(msg: impl std::fmt::Display) -> ! {
 }
 
 fn pick_model(query: &str, hits: Vec<String>, what: &str, allow_fuzzy: bool) -> Result<Option<String>, String> {
-    // One match is used; several are offered in a menu on a terminal and listed otherwise; none is None.
-    // A fuzzy (non-exact) single match is refused when allow_fuzzy is false (no terminal, or --json), so scripts never silently run a different model than named.
+    // One match is used (a fuzzy one refused unless allow_fuzzy); several are offered in a menu on a terminal and listed otherwise; none is None.
     match hits.len() {
         0 => Ok(None),
         1 => {
