@@ -319,6 +319,42 @@ pub(crate) fn plain_http_refusal(url: &str) -> Option<String> {
         .then(|| format!("{url}: plain http is refused for packages, the registry and the package token; use https, file:// or a loopback address (GOETHE_ALLOW_HTTP=1 allows a test host)"))
 }
 
+const CHECK_FILE: &str = ".goethe_update_check";
+const CHECK_INTERVAL_S: u64 = 86400;
+
+pub fn status_line(home: &Path) -> Option<String> {
+    // "update available: goethe X" for goethe status, checked over the network at most once a day; the menu reads the same cache without ever checking itself.
+    refresh_check(home);
+    cached_line(home)
+}
+
+pub fn cached_line(home: &Path) -> Option<String> {
+    // The last daily check's result, never touching the network; stale or missing reads as nothing to show.
+    let path = home.join(CHECK_FILE);
+    let now = crate::sys::unix_secs() as u64;
+    cached_check(&path, now).flatten().map(update_line)
+}
+
+fn refresh_check(home: &Path) {
+    let path = home.join(CHECK_FILE);
+    let now = crate::sys::unix_secs() as u64;
+    if cached_check(&path, now).is_none() {
+        let found = newer_published();
+        let _ = fs::write(&path, format!("{now}\t{}", found.as_deref().unwrap_or("")));
+    }
+}
+
+fn update_line(version: String) -> String {
+    format!("update available: goethe {version} (goethe update)")
+}
+
+fn cached_check(path: &Path, now: u64) -> Option<Option<String>> {
+    let text = fs::read_to_string(path).ok()?;
+    let (ts, version) = text.split_once('\t')?;
+    let fresh = now.saturating_sub(ts.parse().ok()?) < CHECK_INTERVAL_S;
+    fresh.then(|| (!version.is_empty()).then(|| version.to_string()))
+}
+
 pub fn newer_published() -> Option<String> {
     // The published version when it is newer than this goethe; None when equal, older, over plain http or unreachable within 2 s.
     let url = format!("{}/VERSION", pkg_base_url());
@@ -587,6 +623,29 @@ mod tests {
         assert_eq!(check_summary(&[("goethe", up)]), "everything is up to date");
         assert_eq!(check_summary(&[("goethe", due(true)), ("nginx", due(true)), ("SGLang", due(false))]), "2 updates available (goethe, nginx): run goethe update");
         assert_eq!(buildinfo_value("a=1\nnginx_version=1.30.7\n", "nginx_version"), Some("1.30.7"));
+    }
+
+    #[test]
+    fn the_daily_check_is_read_from_cache_within_a_day() {
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join(CHECK_FILE);
+        fs::write(&path, "1000\t0.4.0").unwrap();
+        assert_eq!(cached_check(&path, 1000 + CHECK_INTERVAL_S - 1), Some(Some("0.4.0".to_string())), "still fresh");
+        assert_eq!(cached_check(&path, 1000 + CHECK_INTERVAL_S), None, "a day old, check again");
+        fs::write(&path, "1000\t").unwrap();
+        assert_eq!(cached_check(&path, 1000), Some(None), "fresh and up to date");
+        assert_eq!(cached_check(&t.path().join("missing"), 1000), None, "never checked");
+    }
+
+    #[test]
+    fn the_menu_reads_a_fresh_cached_line_without_touching_the_network() {
+        let t = tempfile::tempdir().unwrap();
+        assert_eq!(cached_line(t.path()), None, "no check yet, no network call");
+        let now = crate::sys::unix_secs() as u64;
+        fs::write(t.path().join(CHECK_FILE), format!("{now}\t0.5.0")).unwrap();
+        assert_eq!(cached_line(t.path()), Some("update available: goethe 0.5.0 (goethe update)".to_string()));
+        fs::write(t.path().join(CHECK_FILE), format!("{}\t0.5.0", now - CHECK_INTERVAL_S)).unwrap();
+        assert_eq!(cached_line(t.path()), None, "a day old is shown as nothing, not stale data");
     }
 
     #[test]

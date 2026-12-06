@@ -572,6 +572,7 @@ struct Menu {
     note: Option<String>,
     ask_run: Option<Box<dyn Fn() -> (String, bool)>>,
     ask_line: Option<String>,
+    update_line: Option<String>,
 }
 
 const INSTALL_FIRST: &str = "(install a model first)";
@@ -629,6 +630,10 @@ impl Page for Menu {
         let mut out = brand();
         for h in &self.heading {
             out.push(format!("  {}", paint(h, Color::Bold)));
+            out.push(String::new());
+        }
+        if let Some(line) = &self.update_line {
+            out.push(format!("  {}", gray(line)));
             out.push(String::new());
         }
         let side = self.side.as_ref();
@@ -847,6 +852,7 @@ fn main_menu() -> Menu {
         job: None,
         gpus: None,
         note: None,
+        update_line: crate::update::cached_line(&crate::paths::goethe_home()),
         ask_run: None,
         ask_line: None,
     }
@@ -870,6 +876,7 @@ fn access_menu() -> Menu {
         job: None,
         gpus: None,
         note: None,
+        update_line: None,
         ask_run: None,
         ask_line: None,
     }

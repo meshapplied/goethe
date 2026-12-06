@@ -2086,6 +2086,9 @@ fn do_status() -> Result<(), String> {
     if let Some(line) = goethe_core::public_share::status_line(&home) {
         println!("\n{line}");
     }
+    if let Some(line) = goethe_core::update::status_line(&home) {
+        println!("\n{}", goethe_core::term::paint(&line, goethe_core::term::Color::Gray));
+    }
     print_platform_lines(&home, true);
     Ok(())
 }
