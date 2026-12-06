@@ -15,12 +15,14 @@ pub fn verify(what: &str, body: &[u8], sig: &[u8]) -> Result<(), String> {
     if keys.is_empty() {
         return Err(format!("{what}: no trusted release key is compiled in"));
     }
+    let mut last = Err(format!("{what}: {MISMATCH}"));
     for pem in &keys {
-        if verify_with_key(pem, what, body, sig).is_ok() {
-            return Ok(());
+        last = verify_with_key(pem, what, body, sig);
+        if last.is_ok() {
+            break;
         }
     }
-    Err(format!("{what}: {MISMATCH}"))
+    last
 }
 
 fn split_pems(blob: &str) -> Vec<String> {

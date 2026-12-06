@@ -3,17 +3,15 @@
 pub const GPU_UUID: &str = "apple-gpu";
 pub const COMPUTE: &str = "metal";
 
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-struct Accel {
+pub struct Accel {
     pub model: String,
     pub cores: u32,
     pub busy_pct: Option<u32>,
     pub in_use_mb: u64,
 }
 
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn parse_ioreg(text: &str) -> Accel {
+pub fn parse_ioreg(text: &str) -> Accel {
     // `ioreg -r -d 1 -w 0 -c IOAccelerator`: the GPU's model, core count and PerformanceStatistics (busy % and memory in use).
     let num = |key: &str| -> Option<u64> {
         let at = text.find(&format!("\"{key}\""))? + key.len() + 2;
@@ -33,8 +31,7 @@ fn parse_ioreg(text: &str) -> Accel {
     }
 }
 
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn gpu_limit_mb(total_mb: u64, wired_limit_mb: u64) -> u64 {
+pub fn gpu_limit_mb(total_mb: u64, wired_limit_mb: u64) -> u64 {
     // The unified memory the GPU may use: iogpu.wired_limit_mb when set, else macOS's default (2/3 up to 36 GB, 3/4 above).
     if wired_limit_mb > 0 {
         return wired_limit_mb.min(total_mb);
@@ -47,8 +44,7 @@ pub fn free_mb(limit_mb: u64, in_use_mb: u64, available_ram_mb: u64) -> u64 {
     limit_mb.saturating_sub(in_use_mb).min(available_ram_mb)
 }
 
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn form_factor_of(battery_ioreg: &str) -> &'static str {
+pub fn form_factor_of(battery_ioreg: &str) -> &'static str {
     // `ioreg -r -c AppleSmartBattery` lists a battery on a MacBook and nothing on a Mac mini, iMac, Studio or Pro.
     if battery_ioreg.contains("AppleSmartBattery") { "laptop" } else { "desktop" }
 }
