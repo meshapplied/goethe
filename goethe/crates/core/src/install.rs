@@ -1091,6 +1091,14 @@ fn load_failure(log: &str) -> String {
     format!("kernel pack failed to open (unknown error: {})", lines.last().map_or("no log".to_string(), |l| short(l)))
 }
 
+fn load_error(e: &str, line: Option<&str>, log_path: &Path) -> String {
+    // The engine's refusal, cut to 160 chars by load_failure, plus where to read the rest.
+    match line {
+        Some(line) => format!("{e}\n{line}; full engine log: {}", log_path.display()),
+        None => e.to_string(),
+    }
+}
+
 pub(crate) fn load_refusal(log: &str) -> Option<String> {
     // The engine's "device D runs no variant of this pack: SKUS (...): WHY. Fallback: ..." line as "kernel pack for SKUS does not run on D (WHY)".
     let line = log.lines().find(|l| l.contains("runs no variant of this pack"))?;
@@ -1639,10 +1647,9 @@ pub fn run_load(params: Value, no_wait: bool, json_out: bool) -> Result<(), Stri
                 let _ = crate::rpc::call("unload", json!({"model_id": model_id, "all": false, "force": true}));
                 return run_load(params, no_wait, json_out);
             }
-            let why = match failed.then(|| pack_failure_line(&home, &model_id, &log)).flatten() {
-                Some(line) => format!("{e}\n{line}"),
-                None => e,
-            };
+            let log_path = home.join("logs").join(format!("{iid}.log"));
+            let line = failed.then(|| pack_failure_line(&home, &model_id, &log)).flatten();
+            let why = load_error(&e, line.as_deref(), &log_path);
             return Err(crate::errcode::coded(crate::errcode::Code::ModelLoad, why));
         }
     }
@@ -1825,6 +1832,14 @@ mod tests {
         }
         write_card_table(&dir, &toml::from_str("model_id = \"org/m-GGUF\"\nruntime = \"goethe-engine\"").unwrap()).unwrap();
         (home, dir)
+    }
+
+    #[test]
+    fn load_error_points_to_the_full_engine_log_past_the_160_char_cut() {
+        let path = Path::new("/home/user/.goethe/logs/inst-1.log");
+        assert_eq!(load_error("the engine failed to start", None, path), "the engine failed to start");
+        let got = load_error("the engine failed to start", Some("kernel pack failed to open (unknown error: x)"), path);
+        assert!(got.contains("kernel pack failed to open") && got.ends_with("full engine log: /home/user/.goethe/logs/inst-1.log"), "{got}");
     }
 
     #[test]
