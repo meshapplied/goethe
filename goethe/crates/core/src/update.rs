@@ -295,9 +295,11 @@ fn engine_compare(recorded: Option<String>, file_sha: Option<&str>, published: &
     Delta { installed, published: published.to_string(), differs }
 }
 
+pub const DEFAULT_PKG_URL: &str = "https://pkg.goethe.sh";
+
 pub fn pkg_base_url() -> String {
     crate::paths::setting("GOETHE_PKG_URL")
-        .unwrap_or_else(|| "https://pkg.goethe.sh".to_string())
+        .unwrap_or_else(|| DEFAULT_PKG_URL.to_string())
         .trim_end_matches('/')
         .to_string()
 }

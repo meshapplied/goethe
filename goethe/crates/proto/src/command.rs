@@ -62,6 +62,8 @@ impl SignedCommand {
 pub struct TrustEntry {
     pub key_id: String,
     pub public_key: String,
+    #[serde(default, skip_serializing_if = "crate::KeyKind::is_passkey")]
+    pub kind: crate::KeyKind,
     pub user_id: String,
     pub cap: Kind,
     pub added_by: String,
@@ -272,7 +274,7 @@ pub fn verify_sealed(signed: &SignedCommand, x: &Expect, seal_key: Option<&crate
         return Err(Refusal::Sig);
     }
     let signer = x.trust.iter().find(|t| t.key_id == cmd.key_id).ok_or(Refusal::KeyUnknown)?;
-    if !webauthn::verify(&signed.assertion, &signer.public_key, &sha256(&manifest), x.rp_id, x.origin) || signer.user_id != cmd.issued_by {
+    if !webauthn::verify(&signed.assertion, signer.kind, &signer.public_key, &sha256(&manifest), x.rp_id, x.origin) || signer.user_id != cmd.issued_by {
         return Err(Refusal::Sig);
     }
     let window = cmd.expires_ms.saturating_sub(cmd.issued_ms);
@@ -336,6 +338,15 @@ mod tests {
         assert_eq!(signed[1].cmd_id().as_deref(), Some("c-n2"));
         assert_eq!(ok.action, Action::ModelLoad(crate::ModelLoad { model_id: "qwen3-8b".into(), gpus: None, ctx: None, max_conc: None, tp: None, numerics: None, mem_fraction: None }));
         assert_eq!(check(&signed[1], &trust, ALL, NOW), Err(Refusal::WrongNode));
+    }
+
+    #[test]
+    fn a_browser_key_signs_v1_commands() {
+        let bk = Passkey::browser("k1");
+        let signed = bk.sign(&[cmd("n1", "model.load", load())]).remove(0);
+        assert!(check(&signed, &[bk.trust("user1", Kind::Change)], ALL, NOW).is_ok());
+        let as_passkey = TrustEntry { kind: crate::KeyKind::Passkey, ..bk.trust("user1", Kind::Change) };
+        assert_eq!(check(&signed, &[as_passkey], ALL, NOW).map(|_| ()), Err(Refusal::Sig));
     }
 
     #[test]

@@ -128,16 +128,21 @@ pub fn unpin(home: &Path, key_id: &str, by: &str, t_ms: u64) -> Result<TrustEntr
 pub fn add_pairing(home: &Path, text: &str, now_ms: u64) -> Result<TrustEntry, String> {
     // goethe remote trust add: the console's pairing string, signed by the passkey it names over its key, user and cap.
     let p = Pairing::decode(text).ok_or("that is not a pairing string; copy it again from the console")?;
+    pin_pairing(home, p, LOCAL, now_ms)
+}
+
+pub fn pin_pairing(home: &Path, p: Pairing, by: &str, now_ms: u64) -> Result<TrustEntry, String> {
+    // A pairing pinned only when the credential it names (passkey or browser key, by its kind) signed it over its key, user and cap; also the auth key creator's pairing an enroll carries.
     if !p.signed(&p.pair_challenge(), RP_ID, CONSOLE_ORIGIN) {
         return Err("the pairing string's signature does not verify; nothing was pinned".into());
     }
-    let entry = TrustEntry { key_id: p.key_id, public_key: p.public_key, user_id: p.user_id.clone(), cap: p.cap, added_by: p.user_id, added_ms: now_ms };
-    pin(home, entry.clone(), LOCAL)?;
+    let entry = TrustEntry { key_id: p.key_id, public_key: p.public_key, kind: p.kind, user_id: p.user_id.clone(), cap: p.cap, added_by: p.user_id, added_ms: now_ms };
+    pin(home, entry.clone(), by)?;
     Ok(entry)
 }
 
 pub fn key_line(t: &TrustEntry) -> String {
-    format!("{}  user {}  cap {}  fingerprint {}", t.key_id, t.user_id, t.cap.name(), key_fingerprint(&t.public_key))
+    format!("{}  {}  user {}  cap {}  fingerprint {}", t.key_id, t.kind.name(), t.user_id, t.cap.name(), key_fingerprint(&t.public_key))
 }
 
 pub fn status_text(home: &Path) -> Result<String, String> {
@@ -154,9 +159,9 @@ pub fn status_text(home: &Path) -> Result<String, String> {
 
 pub fn trust_text(trust: &[TrustEntry]) -> String {
     if trust.is_empty() {
-        return "No pinned passkeys; goethe remote trust add PAIRING pins one.\n".into();
+        return "No pinned keys; goethe remote trust add PAIRING pins one.\n".into();
     }
-    let mut out = String::from("Pinned passkeys:\n");
+    let mut out = String::from("Pinned keys (passkeys and browser keys):\n");
     for t in trust {
         out.push_str(&format!("  {}\n", key_line(t)));
     }
@@ -171,7 +176,22 @@ mod tests {
 
     fn pairing(pk: &Passkey, user: &str, cap: Kind) -> Pairing {
         let c = goethe_proto::pair_challenge(&pk.key_id, &pk.public_key_b64(), user, cap);
-        Pairing { key_id: pk.key_id.clone(), public_key: pk.public_key_b64(), user_id: user.into(), cap, assertion: pk.assert(&c, RP_ID, CONSOLE_ORIGIN, true) }
+        Pairing { key_id: pk.key_id.clone(), public_key: pk.public_key_b64(), kind: pk.kind, user_id: user.into(), cap, assertion: pk.assert(&c, RP_ID, CONSOLE_ORIGIN, true) }
+    }
+
+    #[test]
+    fn a_browser_key_pairs_like_a_passkey_and_status_names_its_kind() {
+        let h = tempfile::tempdir().unwrap();
+        let bk = Passkey::browser("b1");
+        let t = add_pairing(h.path(), &pairing(&bk, "user1", Kind::Change).encode(), 5).unwrap();
+        assert_eq!(t.kind, goethe_proto::KeyKind::Browser);
+        let text = status_text(h.path()).unwrap();
+        assert!(text.contains("b1  browser  user user1"), "{text}");
+        let mut lying = pairing(&Passkey::browser("b2"), "user1", Kind::Change);
+        lying.kind = goethe_proto::KeyKind::Passkey;
+        assert!(add_pairing(h.path(), &lying.encode(), 6).is_err(), "a browser signature passed off as a passkey");
+        let stored = std::fs::read_to_string(path(h.path())).unwrap();
+        assert!(stored.contains("\"kind\": \"browser\""), "remote.json keeps the kind: {stored}");
     }
 
     #[test]

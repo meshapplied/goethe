@@ -476,7 +476,7 @@ enum RemoteCommands {
         #[arg(value_name = "KIND", value_parser = remote_kinds(), help = "The kind of change: read, change, network, keys, data, update, destructive or trust.")]
         kind: String,
     },
-    #[command(add = CmdMeta::read(), about = "Each kind on or off, and the pinned passkeys.")]
+    #[command(add = CmdMeta::read(), about = "Each kind on or off, and the pinned keys.")]
     Status,
     #[command(add = CmdMeta::read(), about = "The passkeys this node trusts: list, add one from a pairing string, or remove one.")]
     Trust(TrustArgs),
@@ -496,14 +496,14 @@ struct TrustArgs {
 
 #[derive(Subcommand)]
 enum TrustCommands {
-    #[command(add = CmdMeta::read(), about = "The pinned passkeys: key id, user, cap and fingerprint.")]
+    #[command(add = CmdMeta::read(), about = "The pinned keys: key id, kind, user, cap and fingerprint.")]
     List,
     #[command(add = CmdMeta::network().says(&["pin", "pair"]), about = "Pin a passkey from the pairing string the console shows; its signature is checked first.")]
     Add {
         #[arg(add = ArgMeta::of(spec::Value::Text), value_name = "PAIRING", help = "The pairing string from the console.")]
         pairing: String,
     },
-    #[command(add = CmdMeta::change().says(&["unpin", "delete", "revoke"]), about = "Stop trusting a pinned passkey.")]
+    #[command(add = CmdMeta::change().says(&["unpin", "delete", "revoke"]), about = "Stop trusting a pinned key.")]
     Remove {
         #[arg(add = ArgMeta::of(spec::Value::TrustKey), value_name = "KEY_ID", help = "The key id, as goethe remote trust list shows it.")]
         key_id: String,
@@ -975,6 +975,8 @@ fn extras_given(args: &[String]) -> bool {
 }
 
 fn main() {
+    goethe_core::errcode::set_component("cli");
+    goethe_core::errcode::install_panic_hook();
     clap_complete::CompleteEnv::with_factory(|| spec::with_completers(Cli::command())).bin("goethe").complete();
     let args: Vec<String> = std::env::args().collect();
     if args.len() == 2 && (args[1] == "--version" || args[1] == "-V") {
@@ -997,16 +999,21 @@ fn main() {
         return;
     }
     if args.len() >= 2 && matches!(args[1].as_str(), "ask" | "?") {
+        goethe_core::features::command(&goethe_core::paths::goethe_home(), "ask");
         let code = ask::run(&args, Cli::command(), ask_cli_validate);
         if code != 0 {
             std::process::exit(code);
         }
         return;
     }
-    let cli = Cli::command().try_get_matches_from(&args).and_then(|m| <Cli as clap::FromArgMatches>::from_arg_matches(&m)).unwrap_or_else(|e| e.exit());
+    let matches = Cli::command().try_get_matches_from(&args).unwrap_or_else(|e| e.exit());
+    let cli = <Cli as clap::FromArgMatches>::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
     if cli.version {
         print_version();
         return;
+    }
+    if let Some(name) = matches.subcommand_name() {
+        goethe_core::features::command(&goethe_core::paths::goethe_home(), name);
     }
     goethe_core::step::set_verbose(cli.verbose);
     goethe_core::step::begin(&goethe_core::paths::goethe_home(), args.iter().skip(1).find(|a| !a.starts_with('-')).map_or("goethe", String::as_str));
@@ -1309,7 +1316,7 @@ fn do_remote(cmd: Option<RemoteCommands>) -> Result<(), String> {
     let kind = |k: &str| remote::Kind::parse(k).unwrap_or_else(|| usage(format!("{k} is not a kind of change")));
     let now = goethe_core::sys::unix_ms();
     match cmd {
-        Some(RemoteCommands::Allow { kind: k }) => remote::set_allowed(&home, kind(&k), true).map(|()| println!("This node now accepts {k} commands signed by a pinned passkey whose cap allows them.")),
+        Some(RemoteCommands::Allow { kind: k }) => remote::set_allowed(&home, kind(&k), true).map(|()| println!("This node now accepts {k} commands signed by a pinned key whose cap allows them.")),
         Some(RemoteCommands::Deny { kind: k }) => remote::set_allowed(&home, kind(&k), false).map(|()| println!("This node refuses {k} commands from the console.")),
         Some(RemoteCommands::Trust(TrustArgs { cmd: Some(TrustCommands::Add { pairing }) })) => remote::add_pairing(&home, &pairing, now).map(|t| println!("Pinned {}", remote::key_line(&t))),
         Some(RemoteCommands::Trust(TrustArgs { cmd: Some(TrustCommands::Remove { key_id }) })) => remote::unpin(&home, &key_id, remote::LOCAL, now).map(|t| println!("Removed {}", remote::key_line(&t))),
@@ -2290,6 +2297,17 @@ fn fail(msg: String) -> ! {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_top_level_command_has_a_feature_counter() {
+        // SPEC 6 3.1: cli.<command> for each top-level command and ask, and no counter for a command that is gone.
+        let mut names: Vec<String> = Cli::command().get_subcommands().map(|c| c.get_name().to_string()).filter(|n| n != "help").collect();
+        names.push("ask".into());
+        names.sort();
+        let mut listed: Vec<String> = goethe_proto::FEATURES.iter().filter_map(|f| f.strip_prefix("cli.")).map(str::to_string).collect();
+        listed.sort();
+        assert_eq!(names, listed);
+    }
 
     #[test]
     fn remove_with_yes_needs_an_exact_id_or_alias() {
