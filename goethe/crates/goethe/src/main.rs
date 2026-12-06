@@ -747,12 +747,16 @@ fn usage(msg: impl std::fmt::Display) -> ! {
     std::process::exit(2);
 }
 
-fn pick_model(query: &str, hits: Vec<String>, what: &str) -> Result<Option<String>, String> {
+fn pick_model(query: &str, hits: Vec<String>, what: &str, allow_fuzzy: bool) -> Result<Option<String>, String> {
     // One match is used; several are offered in a menu on a terminal and listed otherwise; none is None.
+    // A fuzzy (non-exact) single match is refused when allow_fuzzy is false (no terminal, or --json), so scripts never silently run a different model than named.
     match hits.len() {
         0 => Ok(None),
         1 => {
             if hits[0] != query {
+                if !allow_fuzzy {
+                    return Err(format!("{query} matches {what} {} only by a fuzzy match; refused without a terminal or with --json: name it exactly", hits[0]));
+                }
                 eprintln!("using {what} {}", hits[0]);
             }
             Ok(hits.into_iter().next())
@@ -768,7 +772,7 @@ fn pick_model(query: &str, hits: Vec<String>, what: &str) -> Result<Option<Strin
     }
 }
 
-fn installed_id(id: &str, strict: bool) -> String {
+fn installed_id(id: &str, strict: bool, json: bool) -> String {
     // The installed model the user meant: exact id, any case, folder name or exact alias, else every model whose id has all the words; strict callers stop when nothing matches.
     let home = goethe_home();
     let exact = (validate_model_id(id).is_ok()).then(|| models::resolve_installed_id(&home, id));
@@ -788,7 +792,8 @@ fn installed_id(id: &str, strict: bool) -> String {
         return target.clone();
     }
     let near = aliases.iter().find(|(a, _)| a.eq_ignore_ascii_case(id)).map(|(a, _)| format!("no installed model or alias is {id}; aliases match case exactly: did you mean {a}?")).or(near);
-    match pick_model(id, models::word_matches(id, &models::installed_ids(&home)), "installed model") {
+    let allow_fuzzy = !json && std::io::IsTerminal::is_terminal(&std::io::stdin()) && std::io::IsTerminal::is_terminal(&std::io::stderr());
+    match pick_model(id, models::word_matches(id, &models::installed_ids(&home)), "installed model", allow_fuzzy) {
         Ok(Some(found)) => found,
         Ok(None) if strict => {
             eprintln!("{}", near.unwrap_or_else(|| format!("no installed model matches {id} (goethe models lists them)")));
@@ -834,7 +839,8 @@ fn install_target(query: &str) -> String {
     if let Ok(reg) = goethe_core::registry::fetch(&goethe_core::registry::registry_url()) {
         ids.extend(reg.models.into_iter().map(|m| m.id));
     }
-    match pick_model(query, models::word_matches(query, &ids), "catalog model") {
+    let allow_fuzzy = std::io::IsTerminal::is_terminal(&std::io::stdin()) && std::io::IsTerminal::is_terminal(&std::io::stderr());
+    match pick_model(query, models::word_matches(query, &ids), "catalog model", allow_fuzzy) {
         Ok(Some(id)) => id,
         Ok(None) => usage(format!("no catalog model matches {query}; give a Hugging Face id such as org/name (goethe models lists the catalog)")),
         Err(e) => usage(e),
@@ -1096,7 +1102,7 @@ fn main() {
                 if !aliases.iter().any(|(a, _)| *a == id) {
                     checked_id(&id);
                 }
-                let id = if yes { exact_installed(&id, &models::installed_ids(&goethe_home()), &aliases)? } else { installed_id(&id, false) };
+                let id = if yes { exact_installed(&id, &models::installed_ids(&goethe_home()), &aliases)? } else { installed_id(&id, false, false) };
                 models::run_remove(&id, yes, force, traces)
             })
         }
@@ -1118,7 +1124,7 @@ fn main() {
             json,
             extra,
         } => {
-            let model_id = installed_id(&model.join(" "), true);
+            let model_id = installed_id(&model.join(" "), true, json);
             let tp = if gpu.is_empty() { tp } else { Some(gpu.len() as u64) };
             let saved = save.then(|| {
                 if let Some(msg) = goethe_core::sglang_infer::reserved_flag_error(&extra) {
@@ -1160,7 +1166,7 @@ fn main() {
         }
         Commands::Unload { model, all, force } => match (model.is_empty(), all) {
             (true, _) => do_unload(None, force),
-            _ => each(model, |id| do_unload(Some(&installed_id(&id, false)), force)),
+            _ => each(model, |id| do_unload(Some(&installed_id(&id, false, false)), force)),
         },
         Commands::Run { args, keep, plain, thinking } => goethe_core::run::run(&args, goethe_core::run::Opts { keep, plain, thinking }),
         Commands::Models {
@@ -1179,7 +1185,7 @@ fn main() {
                 "goethed" | "daemon" => goethe_core::logs::run_logs(goethe_core::logs::LogTarget::Daemon, follow, lines),
                 "gateway" => goethe_core::logs::run_logs(goethe_core::logs::LogTarget::Gateway, follow, lines),
                 t => {
-                    let t = if t.starts_with("inst-") { t.to_string() } else { installed_id(t, false) };
+                    let t = if t.starts_with("inst-") { t.to_string() } else { installed_id(t, false, false) };
                     goethe_core::logs::run_logs(goethe_core::logs::LogTarget::Model(&t), follow, lines)
                 }
             }
@@ -1363,7 +1369,7 @@ fn do_alias(a: AliasArgs) -> Result<(), String> {
     // goethe models alias set ALIAS MODEL | remove ALIAS…: nothing lists them.
     match a.cmd {
         Some(AliasCommands::Set { alias, model }) => {
-            let model = installed_id(&model, true);
+            let model = installed_id(&model, true, false);
             alias::set(&alias, &model).map(|()| println!("Alias {alias} now points to {model}"))
         }
         Some(AliasCommands::Remove { aliases }) => each(aliases, |x| alias::remove(&x).map(|()| println!("Removed alias {x}"))),
@@ -2295,6 +2301,20 @@ fn fail(msg: String) -> ! {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_fuzzy_single_match_is_refused_without_allow_fuzzy() {
+        let hits = vec!["org/model-27b".to_string()];
+        assert_eq!(pick_model("27b", hits.clone(), "installed model", true).unwrap(), Some("org/model-27b".to_string()));
+        let err = pick_model("27b", hits, "installed model", false).unwrap_err();
+        assert!(err.contains("fuzzy") && err.contains("org/model-27b"), "{err}");
+    }
+
+    #[test]
+    fn an_exact_single_match_is_never_refused() {
+        let hits = vec!["org/model-27b".to_string()];
+        assert_eq!(pick_model("org/model-27b", hits, "installed model", false).unwrap(), Some("org/model-27b".to_string()));
+    }
 
     #[test]
     fn every_top_level_command_has_a_feature_counter() {
