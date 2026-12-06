@@ -21,17 +21,22 @@ fn known(name: &str) -> Option<&'static str> {
     goethe_proto::FEATURES.iter().copied().find(|f| *f == name)
 }
 
+const SDK_PREFIXES: &[(&str, &str)] = &[
+    ("openai/python", "openai-python"),
+    ("openai/js", "openai-node"),
+    ("anthropic/python", "anthropic-python"),
+    ("anthropic/js", "anthropic-node"),
+    ("curl/", "curl"),
+];
+
+pub const SDK_FAMILIES: &[&str] = &["openai-python", "openai-node", "anthropic-python", "anthropic-node", "curl", "other"];
+
+pub const API_NAMES: &[&str] = &["chat", "completions", "messages", "embeddings", "responses", "models", "other"];
+
 pub fn sdk_family(user_agent: &str) -> &'static str {
     // The SDK a request came from, by the User-Agent prefix each vendor SDK sends; anything else, or none, is other.
     let ua = user_agent.trim().to_ascii_lowercase();
-    let family = [
-        ("openai/python", "openai-python"),
-        ("openai/js", "openai-node"),
-        ("anthropic/python", "anthropic-python"),
-        ("anthropic/js", "anthropic-node"),
-        ("curl/", "curl"),
-    ];
-    family.iter().find(|(prefix, _)| ua.starts_with(prefix)).map_or("other", |(_, f)| f)
+    SDK_PREFIXES.iter().find(|(prefix, _)| ua.starts_with(prefix)).map_or("other", |(_, f)| f)
 }
 
 pub fn api_name(tail: &str) -> &'static str {
