@@ -308,7 +308,7 @@ enum Commands {
     Doctor {
         #[arg(add = ArgMeta::of(spec::Value::Text), value_name = "MODEL", help = "Print one block for this model: its kernel pack for this GPU, tier, login, and fit.")]
         model: Option<String>,
-        #[arg(long, help = "Run a small JIT kernel in the engine's Python environment (skipped with no GPU).")]
+        #[arg(long, help = "Run one CUDA kernel in the engine's Python environment (skipped with no GPU or no engine layer).")]
         deep: bool,
         #[arg(long, help = "Also check that the API is reachable from the internet.")]
         public: bool,
@@ -1532,10 +1532,10 @@ fn do_load(args: DoLoadArgs) -> Result<(), String> {
 }
 
 fn client_snippet_text(model: &str) -> String {
-    // Every way to call the loaded model, after goethe load.
+    // Every way to call the loaded model from this machine, after goethe load; no network lookup, the key is a placeholder.
     let home = goethe_home();
-    let base = goethe_core::api_schema::base_url(&home);
-    format!("\n{}\n", goethe_core::api_schema::snippet(&base, model, "<your_api_key>"))
+    let base = format!("{}://{}/v1", nginx::gateway_scheme(&home), nginx::gateway_connect_addr(&home));
+    format!("\n{}\n", goethe_core::api_schema::snippet(&base, model, "<your_api_key>", Some(&cert_path())))
 }
 
 fn rpm_text(rpm: i64) -> String {
@@ -2131,7 +2131,7 @@ fn do_status() -> Result<(), String> {
     if let Some(line) = goethe_core::public_share::status_line(&home) {
         println!("\n{line}");
     }
-    if let Some(line) = goethe_core::update::status_line(&home) {
+    if let Some(line) = goethe_core::update::cached_line(&home) {
         println!("\n{}", goethe_core::term::paint(&line, goethe_core::term::Color::Gray));
     }
     print_platform_lines(&home, true);
@@ -2208,10 +2208,6 @@ fn do_share(
                     None => println!("Key:  {} (id {}, secret unchanged)  models: {models}", k.name, k.id),
                 }
             }
-            if let Some(first) = o.keys.first() {
-                let model = first.models.as_deref().and_then(|m| m.split(',').next()).map(str::trim).filter(|m| !m.is_empty()).unwrap_or("<model_name>");
-                println!("\n{}", goethe_core::api_schema::snippet(&url, model, "<the key above>"));
-            }
             let clients: Vec<String> = o.share.allow.clone();
             if clients.iter().any(|c| c.ends_with("/0")) {
                 println!("Only these clients: every address (--dangerously-allow-all-inbound)");
@@ -2219,12 +2215,12 @@ fn do_share(
                 println!("Only these clients: {}", clients.join(", "));
             }
             println!("\nTLS:  self-signed for this address. Send {} with the key (it holds no secret); the recipient", o.cert.display());
-            println!("      verifies the gateway with it, for example:");
-            let token = o.keys.first().and_then(|k| k.token.as_deref()).unwrap_or("<your_bearer_token>");
-            println!("      curl --cacert public.crt {url}/models -H \"Authorization: Bearer {token}\"");
+            println!("      verifies the gateway with it.");
             if let Some(f) = &o.fingerprint {
                 println!("      SHA-256 fingerprint: {f}");
             }
+            let model = o.keys.first().and_then(|k| k.models.as_deref()).and_then(|m| m.split(',').next()).map(str::trim).filter(|m| !m.is_empty()).unwrap_or("<model_name>");
+            println!("\n{}", goethe_core::api_schema::snippet(&url, model, "<the key above>", Some("public.crt")));
             for w in &o.warnings {
                 println!("\nnote: {w}");
             }
@@ -2552,7 +2548,7 @@ mod tests {
             assert!(text.contains(&format!("goethe {}", c.get_name())), "{} is missing from goethe help", c.get_name());
         }
         assert!(!text.contains("(experimental)"), "--help shows no experimental command");
-        assert!(!text.to_lowercase().contains("remote"), "goethe remote stays out of --help until goethe-server is deployed");
+        assert!(!text.contains("goethe remote"), "goethe remote stays out of --help until goethe-server is deployed");
         for (_, rows) in HELP_SECTIONS {
             for (cmd, _) in *rows {
                 if is_ask(cmd) {

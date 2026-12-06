@@ -322,20 +322,15 @@ pub(crate) fn plain_http_refusal(url: &str) -> Option<String> {
 const CHECK_FILE: &str = ".goethe_update_check";
 const CHECK_INTERVAL_S: u64 = 86400;
 
-pub fn status_line(home: &Path) -> Option<String> {
-    // "update available: goethe X" for goethe status, checked over the network at most once a day; the menu reads the same cache without ever checking itself.
-    refresh_check(home);
-    cached_line(home)
-}
-
 pub fn cached_line(home: &Path) -> Option<String> {
-    // The last daily check's result, never touching the network; stale or missing reads as nothing to show.
+    // "update available: goethe X" for goethe status and the menu from goethed's last daily check, never touching the network; stale or missing reads as nothing to show.
     let path = home.join(CHECK_FILE);
     let now = crate::sys::unix_secs() as u64;
     cached_check(&path, now).flatten().map(update_line)
 }
 
-fn refresh_check(home: &Path) {
+pub fn refresh_check(home: &Path) {
+    // goethed, hourly: fetch the published VERSION when the cached answer is a day old or missing.
     let path = home.join(CHECK_FILE);
     let now = crate::sys::unix_secs() as u64;
     if cached_check(&path, now).is_none() {

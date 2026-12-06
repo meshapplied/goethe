@@ -26,10 +26,14 @@ pub fn base_url(home: &std::path::Path) -> String {
     format!("{}://{}/v1", crate::nginx::gateway_scheme(home), SocketAddr::new(ip, crate::nginx::public_port_u16(home)))
 }
 
-pub fn example(schema: &str, base: &str, model: &str, key: &str) -> Vec<String> {
-    // The lines for one schema: its base URL, a curl request (-k skips the self-signed certificate, only needed over TLS) and the SDK call.
+pub fn example(schema: &str, base: &str, model: &str, key: &str, cacert: Option<&str>) -> Vec<String> {
+    // The lines for one schema: its base URL, a curl request (over TLS it trusts cacert, else -k skips the self-signed certificate) and the SDK call.
     let root = base.trim_end_matches("/v1");
-    let k = if base.starts_with("https://") { "-k " } else { "" };
+    let k = match (base.starts_with("https://"), cacert) {
+        (false, _) => String::new(),
+        (true, Some(cert)) => format!("--cacert {cert} "),
+        (true, None) => "-k ".to_string(),
+    };
     let hello = r#"[{"role": "user", "content": "Hello!"}]"#;
     let lines: Vec<String> = match schema {
         "anthropic" => vec![
@@ -72,9 +76,9 @@ pub fn example(schema: &str, base: &str, model: &str, key: &str) -> Vec<String> 
     lines
 }
 
-pub fn snippet(base: &str, model: &str, key: &str) -> String {
-    // One block for every way a client reaches the gateway: a schema's curl and SDK call, then Open WebUI's connection settings.
-    let mut blocks: Vec<String> = NAMES.iter().map(|s| example(s, base, model, key).join("\n")).collect();
+pub fn snippet(base: &str, model: &str, key: &str, cacert: Option<&str>) -> String {
+    // One block for every way a client reaches the gateway, printed after goethe load and goethe api share: a schema's curl and SDK call, then Open WebUI's connection settings.
+    let mut blocks: Vec<String> = NAMES.iter().map(|s| example(s, base, model, key, cacert).join("\n")).collect();
     blocks.push(openwebui(base, key).join("\n"));
     blocks.join("\n\n")
 }
@@ -106,7 +110,7 @@ mod tests {
     #[test]
     fn each_schema_uses_the_route_and_key_header_the_gateway_reads() {
         let base = "https://127.0.0.1:8443/v1";
-        let text = |s: &str| example(s, base, "MODEL", "API_KEY").join("\n");
+        let text = |s: &str| example(s, base, "MODEL", "API_KEY", None).join("\n");
         let openai = text("openai");
         assert!(openai.contains("curl -k https://127.0.0.1:8443/v1/chat/completions") && openai.contains("Authorization: Bearer API_KEY"));
         let anthropic = text("anthropic");
@@ -114,22 +118,25 @@ mod tests {
         assert!(anthropic.contains("base_url=\"https://127.0.0.1:8443\""), "the Anthropic SDK adds /v1 itself");
         let litellm = text("litellm");
         assert!(litellm.contains("curl -k https://127.0.0.1:8443/chat/completions") && litellm.contains("x-litellm-api-key: API_KEY"));
-        assert!(NAMES.iter().all(|n| example(n, base, "m", "k").iter().any(|l| l.contains("\"m\""))));
+        assert!(NAMES.iter().all(|n| example(n, base, "m", "k", None).iter().any(|l| l.contains("\"m\""))));
     }
 
     #[test]
     fn one_snippet_covers_every_client_including_open_webui() {
-        let text = snippet("https://127.0.0.1:8443/v1", "MODEL", "API_KEY");
-        for want in ["curl -k https://127.0.0.1:8443/v1/chat/completions", "/v1/messages", "x-litellm-api-key", "Open WebUI", "URL   https://127.0.0.1:8443/v1"] {
+        let text = snippet("https://203.0.113.5:8443/v1", "MODEL", "API_KEY", Some("public.crt"));
+        for want in ["curl --cacert public.crt https://203.0.113.5:8443/v1/chat/completions", "/v1/messages", "x-litellm-api-key", "Open WebUI", "URL   https://203.0.113.5:8443/v1"] {
             assert!(text.contains(want), "{want} missing from {text}");
         }
+        assert!(!text.contains("curl -k"), "a recipient with the certificate never skips verification: {text}");
+        let local = snippet("http://127.0.0.1:8443/v1", "MODEL", "API_KEY", Some("unused.crt"));
+        assert!(local.contains("curl http://127.0.0.1:8443/v1/chat/completions") && !local.contains("--cacert"), "{local}");
     }
 
     #[test]
     fn example_skips_the_insecure_flag_on_plain_http() {
         let base = "http://127.0.0.1:8443/v1";
         for schema in NAMES {
-            let text = example(schema, base, "MODEL", "API_KEY").join("\n");
+            let text = example(schema, base, "MODEL", "API_KEY", None).join("\n");
             assert!(text.contains("curl http://"), "{schema}: {text}");
             assert!(!text.contains("curl -k "), "{schema} is loopback plain HTTP, no -k needed: {text}");
         }

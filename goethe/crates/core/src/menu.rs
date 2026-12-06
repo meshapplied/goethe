@@ -660,7 +660,7 @@ impl Page for Menu {
             });
         }
         if let Some(s) = side {
-            let example = if focused && s.kind == Side::Schemas { crate::api_schema::example(crate::api_schema::NAMES[s.at], &s.base, crate::api_schema::MODEL, crate::api_schema::KEY) } else { Vec::new() };
+            let example = if focused && s.kind == Side::Schemas { crate::api_schema::example(crate::api_schema::NAMES[s.at], &s.base, crate::api_schema::MODEL, crate::api_schema::KEY, None) } else { Vec::new() };
             let rows = match &self.gpus {
                 Some(g) => g.lines(),
                 None => side_rows(s, self.job.as_ref()),
@@ -810,7 +810,7 @@ impl Page for SchemaPage {
             .map(|(i, n)| if i == self.at { format!("{} {}", sgr(&hl(), "\u{27a4}"), sgr(&hl(), n)) } else { format!("  {n}") })
             .collect();
         columns(&mut out, start, 0, &names, &[]);
-        example_below(&mut out, 4, &crate::api_schema::example(crate::api_schema::NAMES[self.at], &self.base, crate::api_schema::MODEL, crate::api_schema::KEY));
+        example_below(&mut out, 4, &crate::api_schema::example(crate::api_schema::NAMES[self.at], &self.base, crate::api_schema::MODEL, crate::api_schema::KEY, None));
         screen(out, width, height, gray("\u{2191}\u{2193} move   \u{2190} back"))
     }
 
