@@ -1479,9 +1479,19 @@ fn do_load(args: DoLoadArgs) -> Result<(), String> {
         "extra_sglang_args": extra,
         "async_finish": true,
     });
-    install::run_load(params, args.no_wait, args.json)
+    install::run_load(params, args.no_wait, args.json)?;
+    if !args.json {
+        print!("{}", client_snippet_text(&args.model_id));
+    }
+    Ok(())
 }
 
+fn client_snippet_text(model: &str) -> String {
+    // Every way to call the loaded model, after goethe load.
+    let home = goethe_home();
+    let base = goethe_core::api_schema::base_url(&home);
+    format!("\n{}\n", goethe_core::api_schema::snippet(&base, model, "<your_api_key>"))
+}
 
 fn rpm_text(rpm: i64) -> String {
     if rpm <= 0 {
@@ -2148,6 +2158,10 @@ fn do_share(
                     Some(token) => println!("Key:  {} {token}  models: {models}", k.name),
                     None => println!("Key:  {} (id {}, secret unchanged)  models: {models}", k.name, k.id),
                 }
+            }
+            if let Some(first) = o.keys.first() {
+                let model = first.models.as_deref().and_then(|m| m.split(',').next()).map(str::trim).filter(|m| !m.is_empty()).unwrap_or("<model_name>");
+                println!("\n{}", goethe_core::api_schema::snippet(&url, model, "<the key above>"));
             }
             let clients: Vec<String> = o.share.allow.clone();
             if clients.iter().any(|c| c.ends_with("/0")) {
