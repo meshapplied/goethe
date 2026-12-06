@@ -926,8 +926,6 @@ const HELP_SECTIONS: &[(&str, &[(&str, &str)])] = &[
         ("goethe logout", "unlink it and remove its local credentials"),
         ("goethe remote allow change", "accept signed console commands of a kind (deny refuses them)"),
         ("goethe completion install", "tab completion for your shell"),
-        ("goethe ask REQUEST", "(experimental) turn a request in natural language into Goethe commands (also Ask on the main menu)"),
-        ("goethe ?", "same as goethe ask"),
     ]),
 ];
 
@@ -2449,7 +2447,7 @@ mod tests {
         for c in Cli::command().get_subcommands().filter(|c| !c.is_hide_set()) {
             assert!(text.contains(&format!("goethe {}", c.get_name())), "{} is missing from goethe help", c.get_name());
         }
-        assert!(text.contains("goethe ask REQUEST  ") && text.contains("(experimental)"), "Ask is listed, marked experimental");
+        assert!(!text.contains("(experimental)"), "--help shows no experimental command");
         for (_, rows) in HELP_SECTIONS {
             for (cmd, _) in *rows {
                 if is_ask(cmd) {

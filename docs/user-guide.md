@@ -34,7 +34,7 @@ Goethe turns a machine into your own API, compatible with OpenAI, Anthropic and 
 
 ```bash
 curl -fsSL https://goethe.sh/install | bash
-goethe login
+goethe login   # optional, but unlocks optimised kernel packs for this GPU
 goethe
 ```
 
