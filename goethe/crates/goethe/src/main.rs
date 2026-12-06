@@ -318,6 +318,8 @@ enum Commands {
         yes: bool,
         #[arg(long, help = "Emit JSON.")]
         json: bool,
+        #[arg(add = ArgMeta::of(spec::Value::Text), long, value_name = "CODE", help = "Print what an error code means and the next step, e.g. MODEL_FIT.")]
+        explain: Option<String>,
     },
     #[command(args_conflicts_with_subcommands = true, add = CmdMeta::download().confirms(), display_order = 17, about = "Install a signed update of Goethe, its engines or kernel packs; rollback puts the previous kernel packs back.")]
     Update {
@@ -1239,6 +1241,13 @@ fn main() {
             Some(GpuCommands::Deny { gpus }) => each(gpus, do_gpu_deny),
             None => do_gpu_list(json),
         },
+        Commands::Doctor { explain: Some(code), .. } => match goethe_core::errcode::explain(&code) {
+            Some(text) => {
+                println!("{text}");
+                Ok(())
+            }
+            None => Err(format!("{code} is not a known error code")),
+        },
         Commands::Doctor { snapshot: true, .. } => {
             let snap = goethe_core::snapshot::Collector::new(goethe_core::snapshot::now_rfc3339()).build(&goethe_home(), "interval", None);
             goethe_core::snapshot::encode(&snap).map(|data| println!("{}", String::from_utf8_lossy(&data)))
@@ -1263,8 +1272,8 @@ fn main() {
                     allow_downgrade,
                 });
                 match (update, goethe_core::pack_update::run_all(check)) {
-                    (Err(a), Err(b)) => Err(format!("{a}; {b}")),
-                    (Err(e), Ok(())) | (Ok(()), Err(e)) => Err(e),
+                    (Err(a), Err(b)) => Err(goethe_core::errcode::coded(goethe_core::errcode::Code::UpdateFailed, format!("{a}; {b}"))),
+                    (Err(e), Ok(())) | (Ok(()), Err(e)) => Err(goethe_core::errcode::coded(goethe_core::errcode::Code::UpdateFailed, e)),
                     (Ok(()), Ok(())) => Ok(()),
                 }
             }
@@ -2418,6 +2427,7 @@ mod tests {
         assert!(parse(&["update", "--engine"]).is_err() && parse(&["update", "ternary"]).is_err());
         assert!(matches!(parse(&["completion", "install", "--shell", "zsh"]).unwrap().command, Commands::Completion { shell: Some(_), cmd: Some(CompletionCommands::Install) }));
         assert!(matches!(parse(&["doctor", "--hardware"]).unwrap().command, Commands::Doctor { hardware: true, .. }));
+        assert!(matches!(parse(&["doctor", "--explain", "MODEL_FIT"]).unwrap().command, Commands::Doctor { explain: Some(c), .. } if c == "MODEL_FIT"));
         assert!(parse(&["login", "--lifetime", "30d"]).is_ok());
     }
 

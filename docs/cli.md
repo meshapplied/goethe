@@ -440,6 +440,7 @@ Checks the machine and the setup: GPU and driver, compiler, FFmpeg, Python envir
 | `--hardware` | Print the hardware profile instead of the checks |
 | `--fix` | Fix what doctor finds on this machine (NVIDIA driver, CUDA forward compatibility, a C++ compiler), asking before each change |
 | `--yes` | With `--fix`, make every change without asking |
+| `--explain CODE` | Print what an error code means and the next step, e.g. `MODEL_FIT`; the full table is `docs/errors.md` |
 
 ## Settings
 
