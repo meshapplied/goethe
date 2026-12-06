@@ -173,6 +173,12 @@ pub(super) enum Startup {
     PortTaken(String),
 }
 
+pub fn running_models(home: &Path) -> Vec<(String, u16, String)> {
+    // model_id, loopback port and engine key of every RUNNING instance, for goethe doctor's per-model completion check.
+    let Ok(con) = db::open(home) else { return Vec::new() };
+    insts(&con, "status = 'RUNNING'", &[]).unwrap_or_default().into_iter().map(|i| (i.model_id, i.port, i.engine_key)).collect()
+}
+
 pub(super) fn insts(con: &Connection, filter: &str, args: &[&dyn ToSql]) -> rusqlite::Result<Vec<Inst>> {
     // Instance rows matching a WHERE clause, with identity, GPUs and engine key parsed; any bad row is an error.
     let sql = format!(
@@ -690,13 +696,13 @@ fn pinned_gpus(raw: Option<&str>, card: &toml::Value, tp: Option<u64>) -> Result
     };
     if let Some(t) = tp {
         if !list.is_empty() && t as usize != list.len() {
-            return Err(format!("--tp {t} disagrees with {} GPUs on --gpu", list.len()));
+            return Err(format!("--tp {t} disagrees with {} GPUs on --gpu [CMD_FAILED]", list.len()));
         }
     }
     let mut sorted = list;
     sorted.sort_unstable();
     if let Some(w) = sorted.windows(2).find(|w| w[0] == w[1]) {
-        return Err(format!("gpu{} is listed twice in --gpu", w[0]));
+        return Err(format!("gpu{} is listed twice in --gpu [CMD_FAILED]", w[0]));
     }
     Ok(sorted)
 }
@@ -754,7 +760,7 @@ pub(super) fn next_port(con: &Connection, lo: u16, hi: u16) -> Result<u16, Strin
             return Ok(port);
         }
     }
-    Err(format!("no free engine port in {lo}-{hi}; set GOETHE_ENGINE_PORTS=<lo>-<hi>"))
+    Err(format!("no free engine port in {lo}-{hi}; set GOETHE_ENGINE_PORTS=<lo>-<hi> [MODEL_LOAD]"))
 }
 
 fn get(port: u16, path: &str, key: &str, timeout_secs: u64) -> Option<ureq::Response> {

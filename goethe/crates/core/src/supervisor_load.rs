@@ -50,11 +50,11 @@ pub(super) fn spawn_engine(spec: &EngineSpec, log_path: &Path) -> Result<(Identi
     let Some(identity) = proc_ident::capture(spec.instance_id, child.id() as i32) else {
         let _ = child.kill();
         let _ = child.wait();
-        return Err("cannot read the engine identity from /proc; engine stopped".to_string());
+        return Err("cannot read the engine identity from /proc; engine stopped [MODEL_LOAD]".to_string());
     };
     if let Err(e) = run_registry::register(spec.home, &identity) {
         proc_ident::terminate(std::slice::from_ref(&identity));
-        return Err(format!("run registry: {e}; engine stopped"));
+        return Err(format!("run registry: {e}; engine stopped [MODEL_LOAD]"));
     }
     drop(child);
     Ok((identity, offset))
@@ -395,14 +395,14 @@ pub(super) fn respawn(s: &mut Starting, need: Need, move_port: bool) -> Result<(
     let stopped = proc_ident::terminate(std::slice::from_ref(&s.identity));
     foreign::wait_released(&s.gpus, &stopped.pids, GPU_RELEASE_WAIT);
     if !stopped.survivors.is_empty() {
-        return Err("the previous engine survived SIGKILL; not respawning over it".to_string());
+        return Err("the previous engine survived SIGKILL; not respawning over it [MODEL_LOAD]".to_string());
     }
     let (tight, fit_free, free) = tightest_free(&s.gpus, s.params.mem_fraction)?;
     if let Some(why) = shortfall(&need, tight, fit_free) {
         return Err(why);
     }
     if load_slot::is_cancelled(&s.cancel) {
-        return Err("load cancelled during the retry".to_string());
+        return Err("load cancelled during the retry [MODEL_LOAD]".to_string());
     }
     let con = db::open(&s.home).map_err(|e| e.to_string())?;
     if move_port {
@@ -416,7 +416,7 @@ pub(super) fn respawn(s: &mut Starting, need: Need, move_port: bool) -> Result<(
             )
             .map_err(|e| e.to_string())?;
         if moved != 1 {
-            return Err("instance left STARTING during the retry".to_string());
+            return Err("instance left STARTING during the retry [MODEL_LOAD]".to_string());
         }
         s.port = port;
     }
@@ -462,7 +462,7 @@ pub(super) fn respawn(s: &mut Starting, need: Need, move_port: bool) -> Result<(
         .unwrap_or(0);
     if changed != 1 {
         stop_one(&s.home, &identity);
-        return Err("instance left STARTING during the retry; new engine stopped".to_string());
+        return Err("instance left STARTING during the retry; new engine stopped [MODEL_LOAD]".to_string());
     }
     s.identity = identity;
     s.log_offset = offset;

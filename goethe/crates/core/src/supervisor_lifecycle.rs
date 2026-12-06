@@ -67,7 +67,7 @@ pub fn graceful_shutdown(home: &Path) -> Result<(), String> {
         Err(e) => {
             load_slot::request_cancel_all();
             proc_ident::terminate(&run_registry::tracked());
-            return Err(format!("state.db unavailable at shutdown ({e}); stopped tracked engines only"));
+            return Err(format!("state.db unavailable at shutdown ({e}); stopped tracked engines only [CMD_FAILED]"));
         }
     };
     let list = {
