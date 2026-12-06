@@ -113,7 +113,7 @@ fn lock_gateway(home: &Path, wait: bool) -> Result<Option<GatewayLock>, String> 
         match err.raw_os_error() {
             Some(libc::EINTR) => continue,
             Some(libc::EWOULDBLOCK) if !wait => return Ok(None),
-            _ => return Err(format!("gateway lock: {err}")),
+            _ => return Err(format!("gateway lock: {err} [DOCTOR_NGINX]")),
         }
     }
 }
@@ -217,7 +217,7 @@ pub fn set_public_bind(home: &Path, addr: &str) -> Result<String, String> {
         .parse()
         .map_err(|_| format!("invalid address {addr:?}: use 0.0.0.0, 127.0.0.1 or an IP address of this host"))?;
     if !ip.is_unspecified() && !is_local_address(ip) {
-        return Err(format!("{ip} is not an address of this host"));
+        return Err(format!("{ip} is not an address of this host [CMD_FAILED]"));
     }
     change_bind(home, &BindSetting::Address(ip.to_string()))
 }
@@ -226,10 +226,10 @@ pub fn set_public_bind_interface(home: &Path, name: &str) -> Result<String, Stri
     // Listen on an interface's address and follow it when it changes; the interface must have an IPv4 address now.
     let name = name.trim();
     if !crate::netif::valid_name(name) {
-        return Err(format!("{name:?} is not a network interface name"));
+        return Err(format!("{name:?} is not a network interface name [CMD_FAILED]"));
     }
     if interface_ipv4(name).is_none() {
-        return Err(format!("{name} has no IPv4 address on this host; connect that network first (ip -4 addr show {name})"));
+        return Err(format!("{name} has no IPv4 address on this host; connect that network first (ip -4 addr show {name}) [CMD_FAILED]"));
     }
     change_bind(home, &BindSetting::Interface(name.to_string()))
 }
@@ -281,7 +281,7 @@ fn change_bind(home: &Path, next: &BindSetting) -> Result<String, String> {
     if let Err(e) = checked {
         store_bind(home, &previous_setting)?;
         let _ = write_configs(home, &bin);
-        return Err(format!("{e}; the gateway bind stays {previous}"));
+        return Err(format!("{e}; the gateway bind stays {previous} [DOCTOR_NGINX]"));
     }
     if !binds_clash(&previous, ip) {
         let before = crate::sys::children(master);
@@ -301,7 +301,7 @@ fn change_bind(home: &Path, next: &BindSetting) -> Result<String, String> {
         thread::sleep(Duration::from_millis(250));
     }
     Err(format!(
-        "the gateway did not come back on {ip} within 25 s; goethed restarts it (check goethe api expose and goethe logs gateway)"
+        "the gateway did not come back on {ip} within 25 s; goethed restarts it (check goethe api expose and goethe logs gateway) [DOCTOR_NGINX]"
     ))
 }
 
@@ -324,7 +324,7 @@ pub fn follow_interface(home: &Path) {
     let applied = apply_locked(home);
     let ip: Option<IpAddr> = want.parse().ok();
     let up = ip.is_some_and(|ip| TcpStream::connect_timeout(&SocketAddr::new(ip, public_port_u16(home)), Duration::from_millis(500)).is_ok());
-    if let Err(e) = applied.and_then(|()| if up { Ok(()) } else { Err(format!("nothing answers on {want}")) }) {
+    if let Err(e) = applied.and_then(|()| if up { Ok(()) } else { Err(format!("nothing answers on {want} [DOCTOR_NGINX]")) }) {
         let _ = fs::remove_file(&listen_file);
         log_gateway_error(home, &format!("could not move the gateway to {want}: {e}; retrying"));
     }
@@ -429,6 +429,16 @@ fn render_gateway(home: &Path, bin: &Path) -> Result<String, String> {
     render_gateway_on(home, bin, bind)
 }
 
+pub(crate) fn scheme_for_bind(bind: IpAddr) -> &'static str {
+    // Plain HTTP on loopback only; every other address, including 0.0.0.0 and ::, stays TLS. Fail closed: unrecognized binds are never loopback.
+    if bind.is_loopback() { "http" } else { "https" }
+}
+
+pub fn gateway_scheme(home: &Path) -> &'static str {
+    // The scheme clients use for this gateway's configured bind; an unreadable setting fails closed to https.
+    public_bind(home).parse::<IpAddr>().map_or("https", scheme_for_bind)
+}
+
 fn render_gateway_on(home: &Path, bin: &Path, bind: IpAddr) -> Result<String, String> {
     // Fill the template from the daemon's persisted ports only, never from this process's environment.
     let dir = nginx_prefix(home);
@@ -438,10 +448,21 @@ fn render_gateway_on(home: &Path, bin: &Path, bind: IpAddr) -> Result<String, St
         IpAddr::V4(a) => format!("{a}:{port}"),
         IpAddr::V6(a) => format!("[{a}]:{port}"),
     };
+    let tls = scheme_for_bind(bind) == "https";
+    let ssl = if tls { " ssl" } else { "" };
     let modern_http2 = nginx_version(bin).is_some_and(|v| v >= (1, 25, 1));
     let http2 = if modern_http2 { "" } else { " http2" };
     let loopback = if bind != IpAddr::V4(std::net::Ipv4Addr::LOCALHOST) && !bind.is_unspecified() {
-        format!("    listen 127.0.0.1:{port} ssl{http2};")
+        format!("    listen 127.0.0.1:{port}{http2};")
+    } else {
+        String::new()
+    };
+    let ssl_block = if tls {
+        format!(
+            "    ssl_certificate {};\n    ssl_certificate_key {};\n    ssl_protocols TLSv1.2 TLSv1.3;\n    ssl_session_cache shared:goethe_tls:10m;\n    ssl_session_timeout 1h;\n",
+            quote(&dir.join("certs/server.crt")),
+            quote(&dir.join("certs/server.key")),
+        )
     } else {
         String::new()
     };
@@ -449,11 +470,11 @@ fn render_gateway_on(home: &Path, bin: &Path, bind: IpAddr) -> Result<String, St
     let public = crate::public_share::nginx_block(home, modern_http2, max_body_mb(home));
     Ok(TMPL
         .replace("{{LISTEN}}", &listen)
+        .replace("{{SSL}}", ssl)
         .replace("{{HTTP2_LISTEN}}", http2)
         .replace("{{LOOPBACK}}", &loopback)
         .replace("{{HTTP2_ON}}", if modern_http2 { "    http2 on;" } else { "" })
-        .replace("{{CERT}}", &quote(&dir.join("certs/server.crt")))
-        .replace("{{KEY}}", &quote(&dir.join("certs/server.key")))
+        .replace("{{SSL_BLOCK}}", &ssl_block)
         .replace("{{ALLOWLIST}}", &quote(&dir.join("allowlist.conf")))
         .replace("{{MAX_BODY_MB}}", &max_body_mb(home).to_string())
         .replace("{{RATE_PER_IP}}", &gateway_limit(home, "rate_per_ip", DEFAULT_RATE_PER_IP).to_string())
@@ -559,7 +580,7 @@ pub(crate) fn self_signed(key: &Path, crt: &Path, ec: bool, days: u32, cn: &str,
     };
     let _ = fs::remove_file(&cfg);
     if !made {
-        return Err("openssl could not create a self-signed certificate".to_string());
+        return Err("openssl could not create a self-signed certificate [DOCTOR_TLS]".to_string());
     }
     fs::set_permissions(key, fs::Permissions::from_mode(0o600)).map_err(|e| e.to_string())
 }
@@ -622,7 +643,7 @@ pub fn format_gateway_line(home: &Path) -> Option<String> {
         return None;
     }
     let waiting = bind_waiting(home).map(|n| format!(" (waiting for {n}; local clients only)")).unwrap_or_default();
-    Some(format!("gateway: https://{}{waiting}", gateway_connect_addr(home)))
+    Some(format!("gateway: {}://{}{waiting}", gateway_scheme(home), gateway_connect_addr(home)))
 }
 
 fn gateway_listening(home: &Path) -> bool {
@@ -662,7 +683,7 @@ fn nginx_test(home: &Path, bin: &Path, prefix: &Path, conf: &Path) -> Result<(),
     }
     let detail = String::from_utf8_lossy(&out.stderr);
     log_gateway(home, &format!("nginx -t failed:\n{detail}"));
-    Err(format!("nginx -t failed: {detail}"))
+    Err(format!("nginx -t failed: {detail} [DOCTOR_NGINX]"))
 }
 
 pub fn test_config(home: &Path) -> Result<(), String> {
@@ -685,7 +706,7 @@ fn wait_public_port(home: &Path, timeout: Duration) -> Result<(), String> {
         }
         thread::sleep(Duration::from_millis(50));
     }
-    Err(format!("gateway did not listen on {addr} within {}s", timeout.as_secs()))
+    Err(format!("gateway did not listen on {addr} within {}s [DOCTOR_NGINX]", timeout.as_secs()))
 }
 
 struct MasterRecord {
@@ -936,14 +957,14 @@ pub fn apply_locked(home: &Path) -> Result<(), String> {
     // Re-render configs and hot-reload our verified master; the caller holds the gateway lock.
     let Some(pid) = verified_master(home) else {
         let why = gateway_down_reason().unwrap_or_else(|| "nginx is not running".to_string());
-        return Err(format!("gateway is down: {why}"));
+        return Err(format!("gateway is down: {why} [DOCTOR_NGINX]"));
     };
     let bin = proc_exe(pid).filter(|p| p.is_file()).unwrap_or_else(|| nginx_bin(home));
     write_configs(home, &bin)?;
     nginx_test(home, &bin, &nginx_prefix(home), &nginx_prefix(home).join("nginx.conf"))?;
     let before = crate::sys::children(pid);
     if unsafe { libc::kill(pid, libc::SIGHUP) } != 0 {
-        return Err(format!("gateway is down: reload signal failed: {}", io::Error::last_os_error()));
+        return Err(format!("gateway is down: reload signal failed: {} [DOCTOR_NGINX]", io::Error::last_os_error()));
     }
     wait_reloaded(pid, &before);
     Ok(())
@@ -1007,7 +1028,7 @@ pub fn ensure_gateway_running(home: &Path) -> Result<(), String> {
     let down = || gateway_down_reason().unwrap_or_else(|| "nginx is not running".to_string());
     let mut next = NEXT_TRY.lock().unwrap_or_else(|e| e.into_inner());
     if next.is_some_and(|(at, _)| Instant::now() < at) {
-        return Err(format!("gateway is down: {}", down()));
+        return Err(format!("gateway is down: {} [DOCTOR_NGINX]", down()));
     }
     let Some(_lock) = lock_gateway(home, false)? else {
         return Ok(());
@@ -1073,7 +1094,7 @@ mod tests {
         fs::write(home.join("nginx/public_port"), "18444\n").unwrap();
         let conf = render_gateway(home, bin).unwrap();
         assert!(conf.contains("server 127.0.0.1:30123;"));
-        assert!(conf.contains("listen 127.0.0.1:18444 ssl"));
+        assert!(conf.contains("listen 127.0.0.1:18444") && !conf.contains("ssl"), "loopback is plain HTTP: {conf}");
         assert!(conf.contains(&format!("include \"{}\";", home.join("nginx/allowlist.conf").display())));
         assert!(conf.contains("client_max_body_size 10m;"));
         assert!(conf.contains("deny all;") && conf.contains("goethe api allow add <address>"), "a denied address is told how to allow it");
@@ -1174,11 +1195,11 @@ mod tests {
         assert!(msg.contains(&format!("listens on 127.0.0.2 port {port}")), "{msg}");
         assert_eq!(verified_master(home), Some(master), "a hot reload keeps the master");
         let conf = fs::read_to_string(home.join("nginx/goethe_gateway.conf")).unwrap();
-        assert!(conf.contains(&format!("listen 127.0.0.2:{port}")), "{conf}");
+        assert!(conf.contains(&format!("listen 127.0.0.2:{port}")) && !conf.contains("ssl"), "127.0.0.2 is loopback-range, plain HTTP: {conf}");
         assert!(TcpStream::connect(("127.0.0.2", port)).is_ok());
         assert!(TcpStream::connect(("127.0.0.1", port)).is_ok());
         assert!(conf.contains(&format!("listen 127.0.0.1:{port}")), "{conf}");
-        assert_eq!(format_gateway_line(home), Some(format!("gateway: https://127.0.0.2:{port}")));
+        assert_eq!(format_gateway_line(home), Some(format!("gateway: http://127.0.0.2:{port}")));
         stop(home);
         assert_eq!(verified_master(home), None);
     }
@@ -1205,6 +1226,30 @@ mod tests {
         assert_eq!(bind_waiting(home), None);
         store_bind(home, &BindSetting::Interface("lo".into())).unwrap();
         assert_eq!(public_bind(home), "127.0.0.1", "loopback addresses are never a network to follow");
+    }
+
+    #[test]
+    fn scheme_for_bind_is_http_on_loopback_and_https_otherwise() {
+        let loopback = ["127.0.0.1", "127.0.0.2", "127.255.255.255", "::1"];
+        for addr in loopback {
+            assert_eq!(scheme_for_bind(addr.parse().unwrap()), "http", "{addr} is loopback");
+        }
+        let non_loopback = ["0.0.0.0", "::", "100.64.1.7", "192.168.1.5", "8.8.8.8", "2001:db8::1"];
+        for addr in non_loopback {
+            assert_eq!(scheme_for_bind(addr.parse().unwrap()), "https", "{addr} is not loopback and must stay TLS");
+        }
+    }
+
+    #[test]
+    fn gateway_scheme_follows_the_stored_bind_and_fails_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        fs::create_dir_all(home.join("nginx")).unwrap();
+        assert_eq!(gateway_scheme(home), "http", "default bind is loopback");
+        store_public_bind(home, "0.0.0.0").unwrap();
+        assert_eq!(gateway_scheme(home), "https");
+        store_public_bind(home, "127.0.0.1").unwrap();
+        assert_eq!(gateway_scheme(home), "http");
     }
 
     #[test]

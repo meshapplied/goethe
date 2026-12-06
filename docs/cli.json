@@ -1820,6 +1820,24 @@
           "required": false,
           "multiple": false,
           "help": "Emit JSON."
+        },
+        {
+          "id": "explain",
+          "kind": "flag",
+          "long": "explain",
+          "value_name": "CODE",
+          "value": "text",
+          "required": false,
+          "multiple": false,
+          "help": "Print what an error code means and the next step, e.g. MODEL_FIT."
+        },
+        {
+          "id": "report",
+          "kind": "flag",
+          "long": "report",
+          "required": false,
+          "multiple": false,
+          "help": "Print a redacted block to paste when asking for help: error codes, versions, GPU, the last 20 errors."
         }
       ]
     },

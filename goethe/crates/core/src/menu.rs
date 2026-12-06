@@ -1728,7 +1728,7 @@ impl SharePage {
                     false,
                 );
             }
-            Err(e) => self.say(e, true),
+            Err(e) => self.say(crate::errcode::coded(crate::errcode::Code::ShareOpen, e), true),
         }
     }
 

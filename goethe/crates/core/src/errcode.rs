@@ -95,9 +95,97 @@ codes! {
     CrashPanic = "CRASH_PANIC",
     CrashRestart = "CRASH_RESTART",
     EngineExit = "ENGINE_EXIT",
+    EngineOom = "ENGINE_OOM",
+    GatewayUpstream = "GATEWAY_UPSTREAM",
+    RemoteDbOpen = "REMOTE_DB_OPEN",
+    RemoteStorage = "REMOTE_STORAGE",
+    RemoteInterrupted = "REMOTE_INTERRUPTED",
+    RemoteActionFailed = "REMOTE_ACTION_FAILED",
+    RemoteSnapshot = "REMOTE_SNAPSHOT",
+    UpdateFailed = "UPDATE_FAILED",
+    ShareOpen = "SHARE_OPEN",
+    DoctorExposure = "DOCTOR_EXPOSURE",
+    DoctorCuda = "DOCTOR_CUDA",
 }
 
 impl Code {
+    pub fn meaning(self) -> (&'static str, &'static str) {
+        // (what happened, what to do next): the pair docs/errors.md and `doctor --explain` render for every code.
+        match self {
+            Code::InstallArgs => ("The install script got arguments it does not understand.", "Re-run install.sh with no extra flags, or check cdn/install.sh usage."),
+            Code::InstallOs => ("This OS is not supported.", "Install goethe on Linux, macOS or WSL."),
+            Code::InstallArch => ("This CPU architecture is not supported.", "Install goethe on an x86_64 or arm64 machine."),
+            Code::InstallGlibc => ("The system glibc is too old.", "Upgrade the OS, or use the container image instead."),
+            Code::InstallTools => ("A required tool (curl, tar, etc.) is missing.", "Install the missing tool and re-run install.sh."),
+            Code::InstallUrl => ("The install package URL is invalid.", "Check GOETHE_PKG_URL, or drop it to use the default."),
+            Code::InstallNoKey => ("No release key is compiled into this build.", "Use an official release binary."),
+            Code::InstallDownload => ("The install package failed to download.", "Check network access to the package CDN and retry."),
+            Code::InstallSignature => ("The downloaded package's signature did not verify.", "Do not run it; re-download from the official CDN and retry."),
+            Code::InstallNoBuild => ("No prebuilt binary exists for this platform.", "Build from source, or request a build for this platform."),
+            Code::InstallBinary => ("The installed binary failed to run.", "Re-run install.sh; file a bug if it persists."),
+            Code::ModelDownload => ("A model file failed to download.", "Check network access to Hugging Face and retry; run goethe login if the repo is gated."),
+            Code::ModelFiles => ("The model's files are missing or malformed.", "Check the model id and that its repo has config.json and weights."),
+            Code::ModelFit => ("The model does not fit this hardware.", "Pick a smaller model, quantization, or add GPUs; see goethe models recommend."),
+            Code::ModelPack => ("No runnable pack matched this model and engine.", "Pick a model with a pack for this engine, or run goethe login for gated packs."),
+            Code::ModelLoad => ("The engine failed to load the model.", "Check the engine log named in the error and retry; it may need more memory."),
+            Code::EnvDeps => ("A required Python or system dependency is missing.", "Run goethe doctor --fix."),
+            Code::EnvFix => ("goethe doctor --fix failed to repair the environment.", "Read the detail and fix it by hand, then re-run goethe doctor."),
+            Code::CmdFailed => ("A command failed for a reason not yet given its own code.", "Read the detail in the error message."),
+            Code::DoctorHardware | Code::DoctorNvidiaDriver | Code::DoctorDriver => ("No supported GPU or driver was found.", "Install a supported NVIDIA driver, or run CPU-only workloads."),
+            Code::DoctorConsole => ("This node is not linked to the console.", "Run goethe login."),
+            Code::DoctorGlibc => ("The system glibc is too old for an engine.", "Upgrade the OS or use the container image."),
+            Code::DoctorNginx => ("nginx is missing or misconfigured.", "Run goethe doctor --fix."),
+            Code::DoctorGoetheHome => ("The goethe home directory is missing or unwritable.", "Check permissions on ~/.goethe (or GOETHE_HOME)."),
+            Code::DoctorDisk => ("Disk space is too low.", "Free space in the goethe home, or point GOETHE_HOME elsewhere."),
+            Code::DoctorRam => ("System RAM is too low for any model.", "Add RAM, or run on a bigger machine."),
+            Code::DoctorStateDb => ("The local state database failed to open.", "Back up and remove state.db in the goethe home, then restart goethed."),
+            Code::DoctorEnvironment => ("The Python environment is broken.", "Run goethe doctor --fix."),
+            Code::DoctorCloud => ("A cloud-only limit was hit (ports, quota).", "Check the cloud provider's firewall and quota."),
+            Code::DoctorPyEnv => ("The pinned Python environment layer is missing.", "Run goethe doctor --fix to reinstall it."),
+            Code::DoctorPorts => ("A required port is already in use.", "Free the port or stop the conflicting process."),
+            Code::DoctorGoethed => ("goethed is not running.", "Run goethe up."),
+            Code::DoctorGateway => ("The gateway is not answering.", "Check goethed logs and restart with goethe up."),
+            Code::DoctorNetwork => ("Outbound network access failed.", "Check DNS and firewall rules for pkg.goethe.sh and huggingface.co."),
+            Code::DoctorTls => ("The TLS certificate is missing or invalid.", "Run goethe doctor --fix to regenerate it."),
+            Code::DoctorHuggingface => ("Hugging Face is unreachable or the token is invalid.", "Run goethe login, or check HF_TOKEN."),
+            Code::DoctorRegistry => ("The model registry could not be read.", "Check network access to pkg.goethe.sh and retry."),
+            Code::DoctorCompiler => ("No C/C++ compiler was found.", "Install build-essential (or equivalent) for this OS."),
+            Code::DoctorFfmpeg => ("ffmpeg is missing.", "Install ffmpeg for audio or video models."),
+            Code::DoctorAskModel => ("The ask model failed its check.", "Run goethe doctor --fix, or reinstall with goethe install."),
+            Code::DoctorLlamaCpp => ("The llama.cpp engine is missing or broken.", "Run goethe doctor --fix to reinstall it."),
+            Code::RemoteActionUnknown => ("The console sent an action this node does not know.", "Update goethe to the latest version."),
+            Code::RemoteArgs => ("The console sent arguments this node rejected.", "Check the command's arguments in the console."),
+            Code::RemoteWrongNode => ("The signed command targets a different node.", "Resend it to the right node."),
+            Code::RemoteSig => ("The command's signature did not verify.", "Re-issue it from the console; do not retry a tampered copy."),
+            Code::RemoteKeyUnknown => ("The signing key is not trusted by this node.", "Re-link the console with goethe login."),
+            Code::RemoteKeyCap => ("The signing key lacks the capability for this action.", "Use a key with the right capability."),
+            Code::RemotePolicy => ("This node's policy refused the action.", "Check the node's allowlist or admin settings."),
+            Code::RemoteExpired => ("The signed command expired before it ran.", "Re-issue it from the console."),
+            Code::RemoteReplay => ("The same command body was already seen.", "No action needed; it was not run twice."),
+            Code::RemoteBusy => ("Another copy of this command is already running.", "Wait for it to finish, then retry."),
+            Code::RemoteSeal => ("The reply could not be sealed for the console.", "Re-issue the command."),
+            Code::RemoteResultDropped => ("The result was too large to return in full.", "Use goethe status locally for the full detail."),
+            Code::RemoteDbOpen => ("The local state database could not be opened for a console command.", "Check disk space and permissions on the goethe home, then retry."),
+            Code::RemoteStorage => ("The command's outcome could not be saved locally.", "Check disk space in the goethe home."),
+            Code::RemoteInterrupted => ("goethed stopped or restarted before this command finished.", "Re-issue it from the console."),
+            Code::RemoteActionFailed => ("The requested action itself failed.", "Read the detail in the error message."),
+            Code::RemoteSnapshot => ("Building the status snapshot for the console failed.", "Run goethe status locally to see the underlying error."),
+            Code::AskRan => ("goethe ask ran a suggested command.", "No action needed; informational."),
+            Code::AskChanged => ("goethe ask's suggestion was edited before running.", "No action needed; informational."),
+            Code::AskDropped => ("goethe ask's suggestion was declined.", "No action needed; informational."),
+            Code::PrivateKeyUntrusted => ("A private key presented by the console link is not trusted.", "Re-link with goethe login; do not trust an unexpected link."),
+            Code::CrashPanic => ("The process panicked.", "Check the detail and file a bug with the frames shown."),
+            Code::CrashRestart => ("goethed did not stop cleanly last run.", "Check system logs for what killed it (OOM killer, power loss)."),
+            Code::EngineExit => ("An engine process exited while serving.", "Check the engine log path in the detail."),
+            Code::EngineOom => ("An engine process was killed for running out of memory.", "Lower --ctx or --max-conc, or free GPU/host memory."),
+            Code::GatewayUpstream => ("The gateway could not reach the engine it was proxying to.", "Check the engine is still running (goethe status) and its log."),
+            Code::UpdateFailed => ("goethe update failed.", "Read the detail; retry, or run goethe update --check to see what changed."),
+            Code::ShareOpen => ("Opening public sharing failed.", "Read the detail; check the port and allowed addresses."),
+            Code::DoctorExposure => ("The gateway's public exposure could not be read.", "Run goethe api expose to see bind, port and allowlist."),
+            Code::DoctorCuda => ("CUDA versions used by the driver, the Python engine env and llama.cpp could not be read or disagree.", "Run goethe doctor --fix, or reinstall the mismatched engine."),
+        }
+    }
+
     pub fn for_check(name: &str) -> Option<Code> {
         // A doctor row's code is its fixed name in capitals.
         let want: String = name.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_uppercase() } else { '_' }).collect();
@@ -233,6 +321,14 @@ fn rows(text: &str) -> impl Iterator<Item = Event> + '_ {
     })
 }
 
+pub fn last(home: &Path, n: usize) -> Vec<Event> {
+    // The newest n recorded errors, oldest first: the block goethe doctor --report pastes.
+    let text = fs::read_to_string(home.join(FILE)).unwrap_or_default();
+    let mut v: Vec<Event> = rows(&text).collect();
+    let cut = v.len().saturating_sub(n);
+    v.split_off(cut)
+}
+
 pub fn pending(home: &Path, after: &(i64, String)) -> Vec<Event> {
     // The oldest unsent rows, at most SEND_MAX per heartbeat, ordered by (time, code): a row's key, since a code is logged at most once a second, so a second with many rows (one doctor run) is never cut.
     let text = fs::read_to_string(home.join(FILE)).unwrap_or_default();
@@ -254,6 +350,24 @@ pub fn mark_sent(home: &Path, last: &Event) {
     if let Ok(con) = crate::db::open(home) {
         let _ = crate::db::set_setting(&con, SENT_KEY, &format!("{} {}", last.t, last.code));
     }
+}
+
+pub fn docs_table() -> String {
+    // docs/errors.md's body: one row per code, generated from Code::meaning so the table can never drift from the enum.
+    let mut out = String::from("# Error codes\n\nGenerated from `crates/core/src/errcode.rs`; do not edit by hand. Regenerate with `cargo test -p goethe-core --lib errcode::tests::write_docs_errors_md -- --ignored` after changing a code, then commit the diff.\n\n| Code | Meaning | Next step |\n| --- | --- | --- |\n");
+    for c in Code::ALL {
+        let (meaning, next) = c.meaning();
+        out.push_str(&format!("| `{}` | {meaning} | {next} |\n", c.label()));
+    }
+    out
+}
+
+pub fn explain(code: &str) -> Option<String> {
+    // What `goethe doctor --explain CODE` prints: looked up by label, case-insensitive.
+    let upper = code.to_ascii_uppercase();
+    let c = Code::ALL.iter().copied().find(|c| c.label() == upper)?;
+    let (meaning, next) = c.meaning();
+    Some(format!("{}\n{meaning}\nNext step: {next}", c.label()))
 }
 
 #[cfg(test)]
@@ -285,6 +399,28 @@ mod tests {
         for w in sh.split_whitespace().filter(|w| w.starts_with("INSTALL_") && w.chars().all(|c| c.is_ascii_uppercase() || c == '_')) {
             assert!(Code::ALL.iter().any(|c| c.label() == w), "{w} is not a code");
         }
+    }
+
+    #[test]
+    #[ignore]
+    fn write_docs_errors_md() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../docs/errors.md");
+        fs::write(path, docs_table()).unwrap();
+    }
+
+    #[test]
+    fn docs_errors_md_is_current() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../docs/errors.md");
+        let on_disk = fs::read_to_string(path).unwrap_or_default();
+        assert_eq!(on_disk, docs_table(), "docs/errors.md is stale; regenerate it from Code::meaning (see the file's own header) and commit");
+    }
+
+    #[test]
+    fn explain_covers_every_code() {
+        for c in Code::ALL {
+            assert!(explain(c.label()).unwrap().contains(c.label()));
+        }
+        assert!(explain("not_a_code").is_none());
     }
 
     #[test]
@@ -320,6 +456,17 @@ mod tests {
         }
         let text = fs::read_to_string(h.path().join(FILE)).unwrap();
         assert!(text.len() <= MAX_BYTES && rows(&text).all(|e| e.detail.chars().all(|c| c == '\u{e9}')));
+    }
+
+    #[test]
+    fn last_keeps_the_newest_n_oldest_first() {
+        let h = tempfile::tempdir().unwrap();
+        for i in 1..=25 {
+            append(h.path(), i, &format!("C{i}"), "1.0", "d").unwrap();
+        }
+        let got = last(h.path(), 20);
+        assert_eq!((got.len(), got.first().unwrap().t, got.last().unwrap().t), (20, 6, 25));
+        assert_eq!(last(h.path(), 100).len(), 25, "never more than what is logged");
     }
 
     #[test]

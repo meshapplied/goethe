@@ -119,7 +119,7 @@ fn handle_with(home: &Path, cmd_id: String, v2: bool, checked: Result<Verified, 
             Some(_) if is_running(home, &cmd_id) => Err(Refusal::Busy),
             Some(s) => {
                 let message = (!v2).then(|| "goethed stopped before the command finished".to_string());
-                s.events.push(CommandEvent::Done { cmd_id: cmd_id.clone(), ok: false, result: None, code: Some(Code::CmdFailed.label().into()), message, sealed: None });
+                s.events.push(CommandEvent::Done { cmd_id: cmd_id.clone(), ok: false, result: None, code: Some(Code::RemoteInterrupted.label().into()), message, sealed: None });
                 let events = s.events.clone();
                 let _ = save_seen(home, &seen);
                 Ok(Err(events))
@@ -164,7 +164,7 @@ fn handle_with(home: &Path, cmd_id: String, v2: bool, checked: Result<Verified, 
     let kept = within(&done, KEEP_RESULT_BYTES).unwrap_or_else(|| code_only(&done));
     let events = vec![accepted, progress, kept];
     if let Err(e) = remember(home, Seen { cmd_id, body_sha256: v.body_sha256, expires_ms: v.command.expires_ms, seen_ms: now_ms, events }, now_ms) {
-        errcode::record_at(home, Code::CmdFailed, &e);
+        errcode::record_at(home, Code::RemoteStorage, &e);
     }
     emit(done);
 }
@@ -363,12 +363,12 @@ fn load_params(a: &goethe_proto::ModelLoad) -> Result<LoadParams, String> {
 }
 
 fn db(home: &Path) -> Result<rusqlite::Connection, Failure> {
-    crate::db::open(home).map_err(|e| fail(Code::CmdFailed, e.to_string()))
+    crate::db::open(home).map_err(|e| fail(Code::RemoteDbOpen, e.to_string()))
 }
 
 fn run(home: &Path, v: &Verified, engines: &Engines, now_ms: u64) -> Result<Option<Value>, Failure> {
     // One action, through the functions the CLI and goethed's local RPC call; the node never sees a raw key secret.
-    let failed = |e: String| fail(Code::CmdFailed, e);
+    let failed = |e: String| fail(Code::RemoteActionFailed, e);
     match &v.action {
         Action::ModelLoad(a) => {
             let params = load_params(a).map_err(|e| fail(Code::RemoteArgs, e))?;
@@ -416,9 +416,9 @@ fn run(home: &Path, v: &Verified, engines: &Engines, now_ms: u64) -> Result<Opti
         Action::TrustRemove(a) => remote::unpin(home, &a.key_id, &v.signer.key_id, now_ms).map_err(|e| fail(Code::RemoteArgs, e)).map(|_| None),
         Action::StatusRead(_) => {
             let snap = crate::snapshot::Collector::new(crate::snapshot::now_rfc3339()).build(home, "status", None);
-            let mut out = serde_json::to_value(&snap).map_err(|e| fail(Code::CmdFailed, e.to_string()))?;
+            let mut out = serde_json::to_value(&snap).map_err(|e| fail(Code::RemoteSnapshot, e.to_string()))?;
             if v.reply_pub.is_some() {
-                out["node_private"] = serde_json::to_value(&snap.node_private).map_err(|e| fail(Code::CmdFailed, e.to_string()))?;
+                out["node_private"] = serde_json::to_value(&snap.node_private).map_err(|e| fail(Code::RemoteSnapshot, e.to_string()))?;
             }
             Ok(Some(out))
         }
@@ -529,7 +529,7 @@ mod tests {
         let other = pk.sign(&[cmd("c1", "model.load", load("org/other"))]).remove(0);
         assert_eq!(refusal(&send(h.path(), &other, NOW)), Some(Refusal::Replay));
         let failed = send(h.path(), &pk.sign(&[cmd("c2", "model.load", load("missing"))]).remove(0), NOW);
-        assert_eq!(done(&failed), (false, None, Some("CMD_FAILED".into())));
+        assert_eq!(done(&failed), (false, None, Some("REMOTE_ACTION_FAILED".into())));
     }
 
     #[test]
@@ -828,14 +828,14 @@ mod tests {
         let reply = goethe_proto::SealKey::generate();
         let signed = pk.sign_v2(&[v2_command(Kind::Change, "model.load", load("missing"), &reply.public_b64())]).remove(0);
         let events = send(h.path(), &signed, NOW);
-        assert_eq!(done(&events), (false, None, Some("CMD_FAILED".into())));
+        assert_eq!(done(&events), (false, None, Some("REMOTE_ACTION_FAILED".into())));
         let log = std::fs::read_to_string(h.path().join("errors.log")).unwrap();
-        assert!(log.contains("CMD_FAILED\t") && log.contains("model.load") && !log.contains("not installed"), "{log}");
+        assert!(log.contains("REMOTE_ACTION_FAILED\t") && log.contains("model.load") && !log.contains("not installed"), "{log}");
         let mut seen = load_seen(h.path()).unwrap();
         seen[0].events.truncate(1);
         save_seen(h.path(), &seen).unwrap();
         match send(h.path(), &signed, NOW + 1).last() {
-            Some(CommandEvent::Done { code: Some(c), message: None, sealed: None, .. }) => assert_eq!(c, "CMD_FAILED"),
+            Some(CommandEvent::Done { code: Some(c), message: None, sealed: None, .. }) => assert_eq!(c, "REMOTE_INTERRUPTED"),
             other => panic!("expected a code-only done: {other:?}"),
         }
         let v1 = pk.sign(&[cmd("c9", "model.load", load("missing"))]).remove(0);

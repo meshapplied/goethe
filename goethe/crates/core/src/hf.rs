@@ -74,7 +74,7 @@ pub fn token_set() -> bool {
     token().is_some()
 }
 
-fn token() -> Option<String> {
+pub fn token() -> Option<String> {
     TOKEN.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 

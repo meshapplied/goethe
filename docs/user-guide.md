@@ -48,7 +48,7 @@ WSL limits to know:
 
 - The GPU comes from the **Windows** NVIDIA driver **580 or newer**. Never install a Linux NVIDIA driver inside WSL.
 - After a driver change on Windows, run `wsl --shutdown` (or terminate the distro), then reopen WSL.
-- In WSL: `goethe up` and `goethe api expose local`. From Windows use HTTPS: `curl.exe -k https://127.0.0.1:8443/`.
+- In WSL: `goethe up` and `goethe api expose local`. From Windows, loopback is plain HTTP: `curl.exe http://127.0.0.1:8443/`.
 - Some WSL GPUs lack full NVML topology. If doctor or GPU placement looks thin, that is a WSL limit, not a broken install.
 
 `goethe login` links the machine to the Goethe console, which also unlocks optimised kernels; it is optional. `goethe` on its own starts Goethe and, while nothing is installed, walks you through three steps: install a model, serve it through the API, and configure who can reach it. You can stop after any step and continue later with `goethe`. If you prefer plain commands:
@@ -124,15 +124,17 @@ The API is at `https://<address>:<port>/v1`. It speaks three schemas at once, so
 
 Send the key in whichever header your client uses: `Authorization: Bearer <key>` (OpenAI), `x-api-key` (Anthropic), `x-litellm-api-key` (LiteLLM), `api-key` (Azure style). `X-Goethe-Key` works with every client and wins when a request also carries a vendor credential; the other headers count only when the value starts with `goethe_sk_` (a node key) or `goethe_ck_` (a workspace key from the console). Keys in the URL (`?key=`) are refused because URLs end up in access logs.
 
-The API uses HTTPS with a certificate Goethe creates for itself. Clients either skip verification (`curl -k`, `verify=False`) or trust `<goethe folder>/nginx/certs/server.crt`.
+On loopback (127.0.0.1, the default) the API is plain HTTP: no certificate, no `-k` or `verify=False` needed. Any other address (`goethe api expose 0.0.0.0` or an interface address) is HTTPS with a certificate Goethe creates for itself; clients either skip verification (`curl -k`, `verify=False`) or trust `<goethe folder>/nginx/certs/server.crt`.
 
 ### curl
 
 ```bash
-curl -k https://<address>:8443/v1/chat/completions \
+curl http://127.0.0.1:8443/v1/chat/completions \
   -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
   -d '{"model":"zai-org/GLM-5.3-Flash","messages":[{"role":"user","content":"Hello!"}],"max_tokens":128}'
 ```
+
+From another address, add `-k` (or `--cacert <goethe folder>/nginx/certs/server.crt`) and use `https://`.
 
 ### OpenAI SDK
 
@@ -191,7 +193,7 @@ Or add Goethe to a LiteLLM proxy's `config.yaml` as an OpenAI-compatible backend
 
 ### Other tools
 
-Open WebUI, LangChain, LlamaIndex, coding assistants and any tool that takes a custom OpenAI or Anthropic endpoint work the same way: set the base URL to `https://<address>:<port>/v1` (Anthropic clients: without `/v1`), your Goethe key, and a model name from `goethe api`. If a tool can't skip certificate checks, add Goethe's certificate to the system's trusted certificates.
+Open WebUI, LangChain, LlamaIndex, coding assistants and any tool that takes a custom OpenAI or Anthropic endpoint work the same way: set the base URL to `http://127.0.0.1:<port>/v1` on the same machine (no certificate setup needed), or `https://<address>:<port>/v1` for any other address (Anthropic clients: without `/v1`), your Goethe key, and a model name from `goethe api`. For a remote HTTPS address, if a tool can't skip certificate checks, add Goethe's certificate to the system's trusted certificates.
 
 ### Limits
 
