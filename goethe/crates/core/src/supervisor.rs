@@ -314,10 +314,7 @@ fn plan_and_start(req: &LoadReq, con: &Connection) -> Result<Step, LoadErr> {
     }
     let snap = foreign::snapshot().map_err(err1)?;
     if let Some(g) = req.pinned.iter().find(|g| !snap.iter().any(|s| s.index == **g)) {
-        return Err(err1(format!(
-            "GPU {g} does not exist; this host has {} GPUs",
-            snap.len()
-        )));
+        return Err(err1(format!("GPU {g} does not exist or NVML cannot read it (see nvidia-smi); usable now: {}", snap.iter().map(|s| s.index.to_string()).collect::<Vec<_>>().join(", "))));
     }
     let managed = placement::managed_pids(con);
     let live = placement::live_instance_ids(con);

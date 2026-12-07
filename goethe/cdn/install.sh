@@ -207,6 +207,68 @@ verify_package() {
   "${TMP}/goethe" --version >/dev/null 2>&1 || die INSTALL_BINARY "the downloaded goethe does not run on this machine; nothing was installed"
 }
 
+semver_cmp() {
+  # Print -1, 0 or 1 for version $1 against $2, ordered as release_order.rs orders them; nothing when either is not a version.
+  local re='^v?([0-9]+)\.([0-9]+)\.([0-9]+)(-([0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*))?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
+  local i x y pa pb LC_ALL=C
+  local -a a b xa xb
+  [[ "$1" =~ ${re} ]] || return 0
+  a=("${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}")
+  pa="${BASH_REMATCH[5]}"
+  [[ "$2" =~ ${re} ]] || return 0
+  b=("${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}")
+  pb="${BASH_REMATCH[5]}"
+  for i in 0 1 2; do
+    if ((10#${a[i]} != 10#${b[i]})); then
+      if ((10#${a[i]} < 10#${b[i]})); then echo -1; else echo 1; fi
+      return 0
+    fi
+  done
+  if [[ -z "${pa}" || -z "${pb}" ]]; then
+    if [[ "${pa}" == "${pb}" ]]; then echo 0; elif [[ -z "${pa}" ]]; then echo 1; else echo -1; fi
+    return 0
+  fi
+  IFS=. read -r -a xa <<<"${pa}"
+  IFS=. read -r -a xb <<<"${pb}"
+  for ((i = 0; i < ${#xa[@]} && i < ${#xb[@]}; i++)); do
+    x="${xa[i]}" y="${xb[i]}"
+    if [[ "${x}" =~ ^[0-9]+$ && "${y}" =~ ^[0-9]+$ ]]; then
+      ((10#${x} == 10#${y})) && continue
+      if ((10#${x} < 10#${y})); then echo -1; else echo 1; fi
+    elif [[ "${x}" == "${y}" ]]; then
+      continue
+    elif [[ "${x}" =~ ^[0-9]+$ ]]; then
+      echo -1
+    elif [[ "${y}" =~ ^[0-9]+$ || "${x}" > "${y}" ]]; then
+      echo 1
+    else
+      echo -1
+    fi
+    return 0
+  done
+  if ((${#xa[@]} == ${#xb[@]})); then echo 0; elif ((${#xa[@]} < ${#xb[@]})); then echo -1; else echo 1; fi
+}
+
+refuse_downgrade() {
+  # An unpinned install never puts a release older than the installed goethe over it (a package host serving an old signed release); a version that cannot be ordered is refused too. --version or GOETHE_ALLOW_DOWNGRADE=1 installs it anyway.
+  local have offered want order
+  [[ -z "${VERSION}" && "${GOETHE_ALLOW_DOWNGRADE:-0}" != 1 && -x "${GOETHE_HOME}/bin/goethe" && -s "${GOETHE_HOME}/VERSION" ]] || return 0
+  have="$(tr -d '[:space:]' <"${GOETHE_HOME}/VERSION")"
+  [[ -n "${have}" ]] || return 0
+  want="$(awk '$2 == "VERSION" { print $1; exit }' "${TMP}/SHA256SUMS")"
+  [[ -n "${want}" ]] || die INSTALL_DOWNGRADE "this release names no version, so it cannot be checked against the installed goethe ${have}; nothing was installed (--version VERSION or GOETHE_ALLOW_DOWNGRADE=1 installs it anyway)"
+  get VERSION "${TMP}/VERSION" || die INSTALL_DOWNLOAD "could not download ${BASE}/VERSION"
+  [[ "$(sha256_of "${TMP}/VERSION")" == "${want}" ]] || get_fresh VERSION "${TMP}/VERSION" || die INSTALL_DOWNLOAD "could not download ${BASE}/VERSION"
+  [[ "$(sha256_of "${TMP}/VERSION")" == "${want}" ]] || die INSTALL_SIGNATURE "the release's VERSION does not match the signed package list; nothing was installed"
+  offered="$(tr -d '[:space:]' <"${TMP}/VERSION")"
+  order="$(semver_cmp "${offered}" "${have}")"
+  case "${order}" in
+    0 | 1) ;;
+    -1) die INSTALL_DOWNGRADE "the package host offers goethe ${offered}, older than the installed ${have}; nothing was installed (--version ${offered} or GOETHE_ALLOW_DOWNGRADE=1 installs it anyway)" ;;
+    *) die INSTALL_DOWNGRADE "cannot order the offered goethe ${offered} against the installed ${have}; nothing was installed (--version VERSION or GOETHE_ALLOW_DOWNGRADE=1 installs it anyway)" ;;
+  esac
+}
+
 older_release() {
   # A pinned release from before goethe setup: its own signed install.sh installs it, from its folder.
   local want
@@ -263,6 +325,7 @@ main() {
   TMP="$(mktemp -d "${TMPDIR:-/tmp}/goethe-install.XXXXXX")"
   trap 'rm -rf "${TMP}"' EXIT
   verify_package
+  refuse_downgrade
   if ! "${TMP}/goethe" setup --help >/dev/null 2>&1; then
     older_release
   fi
@@ -270,6 +333,9 @@ main() {
   local args=(setup --pkg-url "${CDN}" --from "${BASE}")
   [[ -n "${PLATFORM_URL}" ]] && args+=(--platform-url "${PLATFORM_URL}")
   [[ "${GOETHE_KEEP_PKG_URL:-0}" == 1 ]] && args+=(--keep-file-url)
+  if [[ -n "${VERSION}" || "${GOETHE_ALLOW_DOWNGRADE:-0}" == 1 ]] && grep -q -- --allow-downgrade <<<"$("${TMP}/goethe" setup --help 2>/dev/null)"; then
+    args+=(--allow-downgrade)
+  fi
   GOETHE_AUTHKEY="${AUTHKEY}" "${TMP}/goethe" "${args[@]}"
 }
 

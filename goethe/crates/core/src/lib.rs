@@ -33,6 +33,7 @@ pub mod run;
 pub mod recommend;
 pub mod registry;
 pub mod release_key;
+pub mod release_order;
 #[cfg(kani)]
 mod trust_proofs;
 pub mod rpc;

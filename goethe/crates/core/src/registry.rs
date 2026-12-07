@@ -558,9 +558,7 @@ pub fn run_build(src: &Path, out: &Path) -> Result<(), String> {
 
 fn write_registry_atomic(path: &Path, reg: &Registry) -> Result<(), String> {
     let text = serde_json::to_string_pretty(reg).map_err(|e| e.to_string())? + "\n";
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+    crate::paths::write_private(path, text.as_bytes()).map_err(|e| e.to_string())
 }
 
 fn infer_one_entry(

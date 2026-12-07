@@ -617,7 +617,10 @@ pub fn run_remove(model_id: &str, yes: bool, force: bool, delete_traces: Option<
     }
     tx.commit().map_err(|e| format!("state.db: {e}"))?;
     for (i, p) in plan.delete.iter().enumerate() {
-        remove_owned(&home, p)?;
+        remove_owned(&home, p).map_err(|e| {
+            let left: Vec<String> = plan.delete[i..].iter().map(|p| p.display().to_string()).collect();
+            format!("{model_id} is unregistered, but deleting its files failed: {e}. Delete what is left by hand: {}", left.join(", "))
+        })?;
         crate::step::say(&format!("deleted {}", p.display()));
         progress(i + 1 + usize::from(instances > 0), steps);
     }
@@ -702,11 +705,11 @@ pub fn uninstall_plan(home: &Path) -> Result<UninstallModels, String> {
     let rows: Vec<(String, String, i64)> = stmt
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
         .map_err(|e| e.to_string())?
-        .flatten()
-        .collect();
+        .collect::<Result<_, _>>()
+        .map_err(|e| e.to_string())?;
     let mut out = UninstallModels { delete: Vec::new(), keep: Vec::new(), sources: Vec::new(), ids: Vec::new(), gb: 0.0 };
     for (id, rel, managed) in rows {
-        let Ok(plan) = removal_plan(home, &con, &id, &rel, managed != 0) else { continue };
+        let plan = removal_plan(home, &con, &id, &rel, managed != 0).map_err(|e| format!("{id}: {e}"))?;
         out.ids.push(id);
         out.sources.extend(plan.source);
         let shared = plan.keep.iter().filter(|(_, why)| why.starts_with("still used by")).map(|(p, _)| p.clone());
