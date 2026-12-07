@@ -482,7 +482,7 @@ CLI help text stays the source of truth for flags and examples. A later pass can
 |---|---|
 | `--check` | Only show what would change: one line per component (goethe and goethed by version, nginx by version, SGLang by wheel, goethe-engine), then a summary such as `2 updates available (goethe, nginx): run goethe update` or `everything is up to date`. Changes nothing |
 | `--yes` | Don't ask |
-| `--allow-downgrade` | Install the published goethe and goethed even if older than this build (a build ahead of the release otherwise keeps its binaries); not with `engine` |
+| `--allow-downgrade` | Install a published release older than what is installed. Without it, `goethe update` keeps goethe and goethed when the published release is older than this build (also its nginx, ask model and SGLang), and keeps the bundled nginx when the published one is an older nginx version; it says what it kept. A version it cannot read counts as older. Not with `engine` |
 
 ### `goethe uninstall`
 

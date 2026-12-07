@@ -368,6 +368,8 @@ enum Commands {
         platform_url: Option<String>,
         #[arg(long = "no-link", help = "Do not link goethe and goethed onto PATH.")]
         no_link: bool,
+        #[arg(long = "allow-downgrade", help = "Install the release even if older than the installed goethe (install.sh passes it for a pinned --version).")]
+        allow_downgrade: bool,
     },
     #[command(hide = true, about = "Start of the container image: prepares /workspace, applies GOETHE_API_KEY, GOETHE_AUTHKEY and GOETHE_SETUP, and runs goethed.")]
     Container {
@@ -454,7 +456,7 @@ struct UpdateFlags {
     check: bool,
     #[arg(long, help = "Skip confirmation.")]
     yes: bool,
-    #[arg(long = "allow-downgrade", help = "Install the published goethe and goethed even if older than this build (a build ahead of the release otherwise keeps its binaries).")]
+    #[arg(long = "allow-downgrade", help = "Install a published release older than what is installed: goethe and goethed, nginx, the ask model and SGLang (otherwise each older one is kept and named).")]
     allow_downgrade: bool,
 }
 
@@ -1301,12 +1303,13 @@ fn main() {
         }
         Commands::Logout => goethe_core::client::login::logout(),
         Commands::Remote { cmd } => do_remote(cmd),
-        Commands::Setup { pkg_url, from, keep_file_url, platform_url, no_link } => goethe_core::setup::run(goethe_core::setup::Opts {
+        Commands::Setup { pkg_url, from, keep_file_url, platform_url, no_link, allow_downgrade } => goethe_core::setup::run(goethe_core::setup::Opts {
             pkg: pkg_url.or_else(|| std::env::var("GOETHE_PKG_URL").ok().filter(|v| !v.is_empty())).unwrap_or_else(|| goethe_core::setup::DEFAULT_PKG_URL.to_string()),
             from,
             keep_file_url,
             platform_url,
             no_link,
+            allow_downgrade,
         }),
         Commands::Completion { shell, cmd } => {
             let action = cmd.map(|c| match c {

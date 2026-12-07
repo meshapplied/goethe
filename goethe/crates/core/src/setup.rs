@@ -151,6 +151,7 @@ pub struct Opts {
     pub keep_file_url: bool,
     pub platform_url: Option<String>,
     pub no_link: bool,
+    pub allow_downgrade: bool,
 }
 
 fn say(text: &str) {
@@ -302,6 +303,10 @@ fn run_in(home: &Path, o: &Opts, from: &str, tmp: &Path, macos: bool) -> Result<
     }
     let sums = crate::update::fetch_signed_sums(from, tmp)?;
     let version = fs::read_to_string(crate::update::fetch_verified(from, &sums, "VERSION", tmp)?).map_err(|e| e.to_string())?.trim().to_string();
+    let installed = fs::read_to_string(home.join("VERSION")).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty() && home.join("bin/goethe").is_file());
+    if let Some(why) = installed.and_then(|v| crate::release_order::downgrade_refusal("goethe", &v, &version, o.allow_downgrade)) {
+        return Err(format!("{why}; nothing was installed. To install it anyway, pin it (install.sh --version {version}) or run the installer with GOETHE_ALLOW_DOWNGRADE=1"));
+    }
     let plat = crate::update::platform_dir(&crate::update::normalize_arch());
     let own = std::env::current_exe().ok();
     let mut staged = Vec::new();
