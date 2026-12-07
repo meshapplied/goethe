@@ -51,7 +51,7 @@ fn device_procs(dev: &Device) -> Vec<(i32, u64)> {
 
 #[cfg_attr(target_os = "macos", allow(unreachable_code))]
 pub fn snapshot() -> Result<Vec<GpuLive>, String> {
-    // One pass over every GPU: name, compute capability, live free VRAM (unified memory aware) and its processes.
+    // One pass over every GPU NVML can read (one in an error state is left out, not fatal): name, compute capability, live free VRAM (unified memory aware) and its processes.
     #[cfg(target_os = "macos")]
     {
         // macOS shows no per-process GPU use, so a Mac's one GPU lists no processes.
@@ -62,10 +62,7 @@ pub fn snapshot() -> Result<Vec<GpuLive>, String> {
     let count = nvml.device_count().map_err(|e| format!("device count: {e}"))?;
     let mut out = Vec::new();
     for index in 0..count {
-        let (total_mb, free_mb) = hw::gpu_mem_mb_live(index)?;
-        let dev = nvml
-            .device_by_index(index)
-            .map_err(|e| format!("device {index}: {e}"))?;
+        let (Ok((total_mb, free_mb)), Ok(dev)) = (hw::gpu_mem_mb_live(index), nvml.device_by_index(index)) else { continue };
         out.push(GpuLive {
             index,
             name: dev.name().unwrap_or_default(),
