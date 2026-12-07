@@ -780,16 +780,18 @@ pub(crate) fn build_farm(src: &Path, dir: &Path) -> Result<(), String> {
 }
 
 fn copy_dir_all(src: &Path, dst: &Path) -> Result<(), String> {
-    copy_tree(src, dst, 0)
+    copy_tree(src, dst, &mut Vec::new())
 }
 
 const MAX_COPY_DEPTH: usize = 32;
 
-fn copy_tree(src: &Path, dst: &Path, depth: usize) -> Result<(), String> {
-    // Copy a tree, following links in the source (a Hugging Face snapshot links to its blobs), skipping any card it carries; a linked folder that loops stops at MAX_COPY_DEPTH.
-    if depth > MAX_COPY_DEPTH {
-        return Err(format!("{}: folders nested over {MAX_COPY_DEPTH} deep (a symlink loop?); copy a folder without one", src.display()));
+fn copy_tree(src: &Path, dst: &Path, above: &mut Vec<PathBuf>) -> Result<(), String> {
+    // Copy a tree, following links in the source (a Hugging Face snapshot links to its blobs), skipping any card it carries; a linked folder that leads back to one being copied, or nesting past MAX_COPY_DEPTH, is refused.
+    let real = fs::canonicalize(src).map_err(|e| format!("{}: {e}", src.display()))?;
+    if above.contains(&real) || above.len() > MAX_COPY_DEPTH {
+        return Err(format!("{}: a symlink loop or folders nested over {MAX_COPY_DEPTH} deep; copy a folder without one", src.display()));
     }
+    above.push(real);
     fs::create_dir_all(dst).map_err(|e| e.to_string())?;
     for ent in fs::read_dir(src).map_err(|e| e.to_string())? {
         let ent = ent.map_err(|e| e.to_string())?;
@@ -798,11 +800,12 @@ fn copy_tree(src: &Path, dst: &Path, depth: usize) -> Result<(), String> {
         }
         let to = dst.join(ent.file_name());
         if ent.path().is_dir() {
-            copy_tree(&ent.path(), &to, depth + 1)?;
+            copy_tree(&ent.path(), &to, above)?;
         } else {
             fs::copy(ent.path(), &to).map_err(|e| format!("{}: {e}", ent.path().display()))?;
         }
     }
+    above.pop();
     Ok(())
 }
 
