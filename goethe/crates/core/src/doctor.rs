@@ -800,19 +800,24 @@ fn check_goethed() -> Check {
 pub fn completion_check(model_id: &str, result: &Result<(), String>) -> Check {
     // One max_tokens:1 completion per loaded model: proves the engine actually answers, not just that a port accepts TCP.
     match result {
-        Ok(()) => Check { name: format!("completion:{model_id}"), status: "OK".into(), hint: "answered a 1-token completion".into() },
+        Ok(()) => Check { name: format!("completion:{model_id}"), status: "OK".into(), hint: "the engine answered a 1-token request".into() },
         Err(e) => Check { name: format!("completion:{model_id}"), status: "FAIL".into(), hint: e.clone() },
     }
 }
 
 fn probe_completion(port: u16, key: &str, model_id: &str) -> Result<(), String> {
+    // The engine answers: any reply below 500 counts (an embedding or speech model refuses a chat request, which still proves it serves); no connection, a timeout or a 5xx fails.
     let agent = ureq::AgentBuilder::new().timeout(CHECK_TIMEOUT).build();
     let body = json!({"model": model_id, "messages": [{"role": "user", "content": "hi"}], "max_tokens": 1});
     let mut req = agent.post(&format!("http://127.0.0.1:{port}/v1/chat/completions"));
     if !key.is_empty() {
         req = req.set("Authorization", &format!("Bearer {key}"));
     }
-    req.send_string(&body.to_string()).map(|_| ()).map_err(|e| e.to_string())
+    match req.send_string(&body.to_string()) {
+        Ok(_) => Ok(()),
+        Err(ureq::Error::Status(code, _)) if code < 500 => Ok(()),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 pub fn exposure_row(mode: &str, until: Option<i64>, now: i64, allowlist: Result<usize, String>, port: u16) -> Check {
@@ -922,25 +927,33 @@ fn check_tls(home: &Path) -> Check {
 }
 
 pub fn hf_identity_note(whoami: Option<Result<String, String>>) -> String {
-    // Whether a token is set and, when it is, the account it belongs to (so gated repos it was granted follow from that account).
+    // Whether a token is set and, when Hugging Face could be asked, the account it belongs to (gated repos follow from that account's grants).
     match whoami {
         None => "no HF token set; gated repos need --hf-token at install".to_string(),
         Some(Ok(account)) => format!("token valid for {account}"),
-        Some(Err(e)) => format!("token set but invalid: {e}"),
+        Some(Err(e)) => format!("token not accepted: {e}"),
     }
 }
 
 fn check_hf(_home: &Path) -> Check {
-    // Anonymous reachability of the Hub, plus whether a token is set and who it belongs to; goethe never logs in.
-    let identity = hf::token().map(|t| hf::whoami(&t));
-    let note = hf_identity_note(identity.clone());
+    // One request within the row's budget: with a token, whoami (reachability and the account at once); without one, an anonymous listing. HF_HUB_OFFLINE=1 makes none.
+    let token = hf::token();
     if hf::offline_mode() {
+        let note = if token.is_some() { "HF token set" } else { "no HF token set" };
         return check("huggingface", "INFO", format!("HF_HUB_OFFLINE=1; {note}"));
     }
+    let budget = Duration::from_millis(2500);
+    if let Some(t) = token {
+        return match hf::whoami_within(&t, budget) {
+            Err(e) if e.starts_with("cannot reach") => check("huggingface", "WARN", format!("unreachable: {e}")),
+            Ok(account) => check("huggingface", "OK", format!("reachable; {}", hf_identity_note(Some(Ok(account))))),
+            Err(e) => check("huggingface", "WARN", format!("reachable; {}", hf_identity_note(Some(Err(e))))),
+        };
+    }
     let url = format!("{}/api/models?limit=1", hf::hf_endpoint());
-    match crate::net::agent().get(&url).timeout(Duration::from_secs(3)).call() {
-        Ok(_) | Err(ureq::Error::Status(..)) => check("huggingface", "OK", format!("reachable (anonymous; gated repos: {}); {note}", hf::GATED_WAYS)),
-        Err(e) => check("huggingface", "WARN", format!("unreachable: {e}; {note}")),
+    match crate::net::agent().get(&url).timeout(budget).call() {
+        Ok(_) | Err(ureq::Error::Status(..)) => check("huggingface", "OK", format!("reachable (anonymous; gated repos: {}); {}", hf::GATED_WAYS, hf_identity_note(None))),
+        Err(e) => check("huggingface", "WARN", format!("unreachable: {e}")),
     }
 }
 
@@ -1033,6 +1046,15 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_request_still_proves_the_engine_serves_but_a_5xx_does_not() {
+        let port = |m: &crate::client::api::mock::Mock| m.url.rsplit(':').next().unwrap().parse::<u16>().unwrap();
+        let refused = crate::client::api::mock::serve(vec![(400, "{}".into())]);
+        assert_eq!(probe_completion(port(&refused), "k", "embed-model"), Ok(()), "an embedding model refusing chat is alive");
+        let broken = crate::client::api::mock::serve(vec![(503, "{}".into())]);
+        assert!(probe_completion(port(&broken), "k", "m").is_err());
+    }
+
+    #[test]
     fn exposure_row_says_open_or_closed() {
         let open = exposure_row("0.0.0.0", Some(2000), 1000, Ok(3), 8443);
         assert!(open.hint.contains("bind 0.0.0.0") && open.hint.contains("open for 1000s more") && open.hint.contains("allowlist 3 entries") && open.hint.contains("port 8443"), "{}", open.hint);
@@ -1057,7 +1079,7 @@ mod tests {
     fn hf_identity_note_covers_no_token_valid_and_invalid() {
         assert!(hf_identity_note(None).contains("no HF token set"));
         assert_eq!(hf_identity_note(Some(Ok("alice".to_string()))), "token valid for alice");
-        assert!(hf_identity_note(Some(Err("401".to_string()))).contains("invalid: 401"));
+        assert!(hf_identity_note(Some(Err("401".to_string()))).contains("not accepted: 401"));
     }
 
     #[test]

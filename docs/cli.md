@@ -525,11 +525,11 @@ Links this node to a workspace. Prints a link and a code, then waits until the l
 
 | Option | Description |
 |---|---|
-| `--authkey <msh_ak_...>` | Link without a browser, with an auth key from the console; `--authkey -` reads it from stdin so it stays out of the process list |
+| `--authkey <msh_ak_...>` | Link without a browser, with an auth key from the console (single use, valid for at most an hour); `--authkey -` reads it from stdin so it stays out of shell history and the process list |
 | `--lifetime <when>` | How long the login lasts: `never`, or a time such as `12h`, `30d` or `4w`. On a linked node it only changes that |
 | `--platform-url <url>` | Another console URL (default: `GOETHE_PLATFORM_URL`, else `https://goethe.sh`). Must be HTTPS; plain HTTP only for `localhost` and `*.localhost` |
 
-The installer takes the same flags: `curl -fsSL .../install.sh | bash -s -- --authkey msh_ak_...` (or `GOETHE_AUTHKEY=...`).
+The installer takes the same flags: `curl -fsSL .../install.sh | bash -s -- --authkey msh_ak_...` (or `GOETHE_AUTHKEY=...`); the installer then hands the key to `goethe login` on stdin.
 
 A link pins one person's key, so the console's commands and workspace key are trusted from the start: with a browser login, the approver's; with an auth key, the key of the person who made it, from the pairing they signed when making it. Both are checked on the node before anything is pinned, and `goethe login` prints the fingerprint to compare with the console. An auth key made before pairings existed pins nobody; pin someone with `goethe remote trust add`.
 

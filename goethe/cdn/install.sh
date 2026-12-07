@@ -143,7 +143,15 @@ get_fresh() {
 }
 
 list_signed() {
-  openssl dgst -sha256 -verify "${TMP}/release_pub.pem" -signature "${TMP}/SHA256SUMS.sig" "${TMP}/SHA256SUMS" >/dev/null 2>&1
+  # SHA256SUMS signed by any one of the embedded release keys (a second key lets a backup signer take over).
+  local pem
+  rm -f "${TMP}"/release_pub.*.pem
+  awk -v d="${TMP}" '/-----BEGIN PUBLIC KEY-----/{n++} n{print > (d "/release_pub." n ".pem")}' "${TMP}/release_pub.pem"
+  for pem in "${TMP}"/release_pub.*.pem; do
+    [[ -f "${pem}" ]] || continue
+    openssl dgst -sha256 -verify "${pem}" -signature "${TMP}/SHA256SUMS.sig" "${TMP}/SHA256SUMS" >/dev/null 2>&1 && return 0
+  done
+  return 1
 }
 
 check_pkg_url() {

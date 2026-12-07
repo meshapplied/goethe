@@ -432,14 +432,26 @@ fn render_gateway(home: &Path, bin: &Path) -> Result<String, String> {
     render_gateway_on(home, bin, bind)
 }
 
-pub(crate) fn scheme_for_bind(bind: IpAddr) -> &'static str {
-    // Plain HTTP on loopback only; every other address, including 0.0.0.0 and ::, stays TLS. Fail closed: unrecognized binds are never loopback.
-    if bind.is_loopback() { "http" } else { "https" }
+pub(crate) fn scheme_for(addr: IpAddr) -> &'static str {
+    // The scheme of a URL naming this address: plain HTTP on loopback, TLS on every other address (0.0.0.0 and :: included).
+    if addr.to_canonical().is_loopback() { "http" } else { "https" }
 }
 
 pub fn gateway_scheme(home: &Path) -> &'static str {
-    // The scheme clients use for this gateway's configured bind; an unreadable setting fails closed to https.
-    public_bind(home).parse::<IpAddr>().map_or("https", scheme_for_bind)
+    // The scheme local clients use at gateway_connect_addr; an unreadable bind connects on 127.0.0.1, plain HTTP.
+    scheme_for(gateway_connect_addr(home).ip())
+}
+
+fn loopback_listens(bind: IpAddr, port: u16) -> String {
+    // Plain listeners for this machine beside a non-loopback bind, so loopback is HTTP whatever the bind; a wildcard bind keeps one socket and nginx picks the listener by local address.
+    let mut out = Vec::new();
+    if bind != IpAddr::V4(Ipv4Addr::LOCALHOST) {
+        out.push(format!("    listen 127.0.0.1:{port};"));
+    }
+    if bind == IpAddr::V6(Ipv6Addr::UNSPECIFIED) {
+        out.push(format!("    listen [::1]:{port};"));
+    }
+    out.join("\n")
 }
 
 fn render_gateway_on(home: &Path, bin: &Path, bind: IpAddr) -> Result<String, String> {
@@ -451,15 +463,11 @@ fn render_gateway_on(home: &Path, bin: &Path, bind: IpAddr) -> Result<String, St
         IpAddr::V4(a) => format!("{a}:{port}"),
         IpAddr::V6(a) => format!("[{a}]:{port}"),
     };
-    let tls = scheme_for_bind(bind) == "https";
+    let tls = scheme_for(bind) == "https";
     let ssl = if tls { " ssl" } else { "" };
     let modern_http2 = nginx_version(bin).is_some_and(|v| v >= (1, 25, 1));
     let http2 = if modern_http2 || !tls { "" } else { " http2" };
-    let loopback = if bind != IpAddr::V4(std::net::Ipv4Addr::LOCALHOST) && !bind.is_unspecified() {
-        format!("    listen 127.0.0.1:{port};")
-    } else {
-        String::new()
-    };
+    let loopback = loopback_listens(bind, port);
     let ssl_block = if tls {
         format!(
             "    ssl_certificate {};\n    ssl_certificate_key {};\n    ssl_protocols TLSv1.2 TLSv1.3;\n    ssl_session_cache shared:goethe_tls:10m;\n    ssl_session_timeout 1h;\n",
@@ -1102,6 +1110,7 @@ mod tests {
         store_public_bind(home, "0.0.0.0").unwrap();
         let open = render_gateway(home, bin).unwrap();
         assert!(open.contains("listen 0.0.0.0:18444 ssl http2;") && open.contains("ssl_certificate "), "every other address keeps TLS: {open}");
+        assert!(open.contains("    listen 127.0.0.1:18444;\n"), "loopback stays plain beside a wildcard bind: {open}");
         store_public_bind(home, "127.0.0.1").unwrap();
         assert!(conf.contains(&format!("include \"{}\";", home.join("nginx/allowlist.conf").display())));
         assert!(conf.contains("client_max_body_size 10m;"));
@@ -1237,27 +1246,36 @@ mod tests {
     }
 
     #[test]
-    fn scheme_for_bind_is_http_on_loopback_and_https_otherwise() {
+    fn scheme_for_is_http_on_loopback_and_https_otherwise() {
         let loopback = ["127.0.0.1", "127.0.0.2", "127.255.255.255", "::1"];
         for addr in loopback {
-            assert_eq!(scheme_for_bind(addr.parse().unwrap()), "http", "{addr} is loopback");
+            assert_eq!(scheme_for(addr.parse().unwrap()), "http", "{addr} is loopback");
         }
         let non_loopback = ["0.0.0.0", "::", "100.64.1.7", "192.168.1.5", "8.8.8.8", "2001:db8::1"];
         for addr in non_loopback {
-            assert_eq!(scheme_for_bind(addr.parse().unwrap()), "https", "{addr} is not loopback and must stay TLS");
+            assert_eq!(scheme_for(addr.parse().unwrap()), "https", "{addr} is not loopback and must stay TLS");
         }
     }
 
     #[test]
-    fn gateway_scheme_follows_the_stored_bind_and_fails_closed() {
+    fn gateway_scheme_follows_the_address_local_clients_connect_to() {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path();
         fs::create_dir_all(home.join("nginx")).unwrap();
         assert_eq!(gateway_scheme(home), "http", "default bind is loopback");
         store_public_bind(home, "0.0.0.0").unwrap();
+        assert_eq!(gateway_scheme(home), "http", "a wildcard bind is reached on 127.0.0.1, which is plain");
+        store_public_bind(home, "192.168.1.5").unwrap();
         assert_eq!(gateway_scheme(home), "https");
-        store_public_bind(home, "127.0.0.1").unwrap();
-        assert_eq!(gateway_scheme(home), "http");
+    }
+
+    #[test]
+    fn loopback_is_plain_beside_every_other_bind() {
+        assert_eq!(loopback_listens("127.0.0.1".parse().unwrap(), 8443), "");
+        assert_eq!(loopback_listens("127.0.0.2".parse().unwrap(), 8443), "    listen 127.0.0.1:8443;");
+        assert_eq!(loopback_listens("0.0.0.0".parse().unwrap(), 8443), "    listen 127.0.0.1:8443;");
+        assert_eq!(loopback_listens("192.168.1.5".parse().unwrap(), 8443), "    listen 127.0.0.1:8443;");
+        assert_eq!(loopback_listens("::".parse().unwrap(), 8443), "    listen 127.0.0.1:8443;\n    listen [::1]:8443;");
     }
 
     #[test]

@@ -23,7 +23,7 @@ pub fn base_url(home: &std::path::Path) -> String {
         .find(|a| a.ip.is_ipv4() && crate::snapshot::scope_of(a.ip, crate::netif::is_tunnel(&a.name)) == "vpn")
         .map(|a| a.ip);
     let ip = gateway_ip(&crate::nginx::public_bind(home), vpn, || crate::client::link::lookup_public_ip(home).ok());
-    format!("{}://{}/v1", crate::nginx::gateway_scheme(home), SocketAddr::new(ip, crate::nginx::public_port_u16(home)))
+    format!("{}://{}/v1", crate::nginx::scheme_for(ip), SocketAddr::new(ip, crate::nginx::public_port_u16(home)))
 }
 
 pub fn example(schema: &str, base: &str, model: &str, key: &str) -> Vec<String> {

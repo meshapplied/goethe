@@ -466,8 +466,8 @@ pub fn apply_access(opts: &ApiOpts) -> Result<String, String> {
 }
 
 fn api_url(bound: &str, host: &str, port: u16) -> String {
-    // Plain HTTP when the gateway listens on loopback, TLS on any other bind (the gateway's own rule).
-    let scheme = bound.parse::<std::net::IpAddr>().map_or("https", crate::nginx::scheme_for_bind);
+    // The scheme of the address the URL names (plain HTTP on loopback, else TLS); a placeholder host follows the bind.
+    let scheme = host.parse::<std::net::IpAddr>().or_else(|_| bound.parse()).map_or("https", crate::nginx::scheme_for);
     format!("{scheme}://{host}:{port}/v1")
 }
 

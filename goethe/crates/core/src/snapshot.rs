@@ -404,7 +404,7 @@ fn gateway_url(bind: &str, port: u16, addresses: &[Address]) -> String {
         Ok(ip) => ip,
         Err(_) => IpAddr::V4(Ipv4Addr::LOCALHOST),
     };
-    let scheme = bind.parse::<IpAddr>().map_or("https", crate::nginx::scheme_for_bind);
+    let scheme = crate::nginx::scheme_for(ip);
     format!("{scheme}://{}/v1", SocketAddr::new(ip, port))
 }
 
@@ -683,10 +683,10 @@ mod tests {
         let addrs = vec![a("127.0.0.1", "loopback"), a("203.0.113.5", "public"), a("192.168.1.5", "private"), a("100.64.1.9", "vpn")];
         assert_eq!(gateway_url("0.0.0.0", 8080, &addrs), "https://100.64.1.9:8080/v1");
         assert_eq!(gateway_url("10.0.0.2", 8080, &addrs), "https://10.0.0.2:8080/v1");
-        assert_eq!(gateway_url("0.0.0.0", 8080, &[]), "https://127.0.0.1:8080/v1");
+        assert_eq!(gateway_url("0.0.0.0", 8080, &[]), "http://127.0.0.1:8080/v1", "a wildcard bind still serves loopback in plain HTTP");
         assert_eq!(gateway_url("::1", 8443, &[]), "http://[::1]:8443/v1", "loopback is plain HTTP");
         assert_eq!(gateway_url("127.0.0.1", 8443, &addrs), "http://127.0.0.1:8443/v1");
-        assert_eq!(gateway_url("not an address", 8443, &[]), "https://127.0.0.1:8443/v1", "an unreadable bind stays TLS");
+        assert_eq!(gateway_url("not an address", 8443, &[]), "http://127.0.0.1:8443/v1", "the URL's scheme follows the address it names");
         assert_eq!(short_bus_id("00000000:01:00.0"), "0000:01:00.0");
         assert_eq!(public_ip(&addrs, Some("198.51.100.9")).as_deref(), Some("203.0.113.5"), "an interface address wins");
         let private = vec![a("192.168.1.5", "private")];

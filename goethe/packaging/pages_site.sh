@@ -7,11 +7,12 @@ TARBALL="$1"
 SITE="$2"
 KEEP="${3:-4}"
 REPO="${GITHUB_REPOSITORY:-meshapplied/goethe}"
-PUB="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/release_pub.pem"
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PUB="${HERE}/release_pub.pem"
 
 signed() {
-  # A tree is served only when its SHA256SUMS is signed by the release key and every file it lists matches.
-  openssl dgst -sha256 -verify "${PUB}" -signature "$1/SHA256SUMS.sig" "$1/SHA256SUMS" >/dev/null && (cd "$1" && sha256sum -c --quiet SHA256SUMS)
+  # A tree is served only when its SHA256SUMS is signed by a release key and every file it lists matches.
+  "${HERE}/verify_release_sig.sh" "${PUB}" "$1/SHA256SUMS.sig" "$1/SHA256SUMS" && (cd "$1" && sha256sum -c --quiet SHA256SUMS)
 }
 
 mkdir -p "${SITE}"
@@ -20,7 +21,7 @@ test -f "${SITE}/install.sh" && test -f "${SITE}/install.ps1" && test -f "${SITE
 signed "${SITE}" || { echo "${TARBALL} is not signed by the release key; nothing is served" >&2; exit 1; }
 mkdir -p "${SITE}/v1"
 for f in registry.json registry.json.sig; do curl -fsSL "https://pkg.goethe.sh/v1/${f}" -o "${SITE}/v1/${f}"; done
-openssl dgst -sha256 -verify "${PUB}" -signature "${SITE}/v1/registry.json.sig" "${SITE}/v1/registry.json" >/dev/null ||
+"${HERE}/verify_release_sig.sh" "${PUB}" "${SITE}/v1/registry.json.sig" "${SITE}/v1/registry.json" ||
   { echo "the registry served at pkg.goethe.sh is not signed by the release key; nothing is served" >&2; exit 1; }
 current="$(cat "${SITE}/VERSION")"
 mkdir -p "${SITE}/v/${current}"
