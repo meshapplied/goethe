@@ -531,10 +531,11 @@ fn systemd_quote(s: &str) -> String {
 }
 
 fn unit_text(home: &Path, wanted_by: &str) -> String {
-    // Unit with quoted paths, % doubled so systemd expands no specifier, and the installer's goethe.env (the whole EnvironmentFile value is the path, systemd takes no quotes there); goethed stops its own engines, so KillMode=process.
+    // Unit with quoted paths, % doubled so systemd expands no specifier, and the installer's goethe.env (the whole EnvironmentFile value is the path, systemd takes no quotes there); goethed stops its own engines, so KillMode=process. The root unit also gets no privilege gain, a private /tmp and read-only /usr and /etc (user units may lack the namespaces these need).
     let h = home.display().to_string().replace('%', "%%");
+    let hardening = if wanted_by == "multi-user.target" { "NoNewPrivileges=yes\nPrivateTmp=yes\nProtectSystem=full\n" } else { "" };
     format!(
-        "[Unit]\nDescription=Goethe control plane daemon\nAfter=network-online.target\nWants=network-online.target\n\n[Service]\nType=simple\nEnvironment={}\nEnvironmentFile=-{h}/goethe.env\nExecStart={}\nKillMode=process\nRestart=on-failure\nRestartSec=3\n\n[Install]\nWantedBy={wanted_by}\n",
+        "[Unit]\nDescription=Goethe control plane daemon\nAfter=network-online.target\nWants=network-online.target\n\n[Service]\nType=simple\nEnvironment={}\nEnvironmentFile=-{h}/goethe.env\nExecStart={}\nKillMode=process\nRestart=on-failure\nRestartSec=3\n{hardening}\n[Install]\nWantedBy={wanted_by}\n",
         systemd_quote(&format!("GOETHE_HOME={h}")),
         systemd_quote(&format!("{h}/bin/goethed")),
     )
@@ -727,6 +728,9 @@ mod tests {
         let pct = unit_text(Path::new("/srv/50%/.goethe"), "default.target");
         assert!(pct.contains("Environment=\"GOETHE_HOME=/srv/50%%/.goethe\"") && pct.contains("EnvironmentFile=-/srv/50%%/.goethe/goethe.env"));
         assert_eq!(unit_text_home(&pct).as_deref(), Some(Path::new("/srv/50%/.goethe")), "a doubled % reads back as the home");
+        let hardened = ["NoNewPrivileges=yes", "PrivateTmp=yes", "ProtectSystem=full"];
+        assert!(hardened.iter().all(|l| unit_text(home, "multi-user.target").contains(&format!("\n{l}\n"))), "the root unit is hardened");
+        assert!(!hardened.iter().any(|l| unit.contains(l)), "a user unit stays plain");
         let cron = cron_line(Path::new("/srv/50%/.goethe"));
         assert_eq!(
             cron,
