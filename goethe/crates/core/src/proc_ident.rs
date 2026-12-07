@@ -74,8 +74,9 @@ pub fn leader_matches(id: &Identity) -> bool {
 }
 
 pub fn instance_tag(pid: i32) -> Option<String> {
-    // Value of GOETHE_INSTANCE_ID in the process environment, when the process carries one.
-    crate::sys::environ_var(pid, INSTANCE_ENV)
+    // Value of GOETHE_INSTANCE_ID in the process environment, when the process carries one and runs as this user: under root another user's process could carry a copied tag.
+    let ours = crate::sys::uid(pid) == Some(unsafe { libc::geteuid() });
+    ours.then(|| crate::sys::environ_var(pid, INSTANCE_ENV)).flatten()
 }
 
 fn safe_target(pid: i32) -> bool {

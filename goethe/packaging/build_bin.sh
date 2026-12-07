@@ -27,7 +27,7 @@ docker run --rm --name "goethe-build-portable-${ARCH}" \
   -e GOETHE_ARCH="${ARCH}" -e GOETHE_TRIPLE="${TRIPLE}" -e GOETHE_CARGO_FEATURES="${GOETHE_CARGO_FEATURES:-}" \
   -e CARGO_HOME=/cache/cargo -e RUSTUP_HOME=/cache/rustup -e CARGO_TARGET_DIR=/src/target-portable \
   -v "${ROOT}:/src" -v "${CACHE}:/cache" -w /src \
-  ubuntu:20.04 bash -c '
+  ubuntu:20.04@sha256:8feb4d8ca5354def3d8fce243717141ce31e2c428701f6682bd2fafe15388214 bash -c '
     set -euo pipefail
     trap "chown -R $HOST_UID:$HOST_GID /src/target-portable /src/Cargo.lock /cache" EXIT
     export DEBIAN_FRONTEND=noninteractive
@@ -38,8 +38,17 @@ docker run --rm --name "goethe-build-portable-${ARCH}" \
       export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc
       export CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc
     fi
-    [ -x /cache/cargo/bin/rustup ] || curl -fsSL https://sh.rustup.rs \
-      | sh -s -- -y --profile minimal --default-toolchain none --no-modify-path >/dev/null
+    if [ ! -x /cache/cargo/bin/rustup ]; then
+      case "$(uname -m)" in
+        x86_64) host=x86_64-unknown-linux-gnu sum=b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55 ;;
+        aarch64) host=aarch64-unknown-linux-gnu sum=9f608c142e0e38a78957d0661ba1dfaf0b6fb37184cfaa4b9a0aa57af6184282 ;;
+        *) echo "no pinned rustup-init for $(uname -m)" >&2; exit 1 ;;
+      esac
+      curl -fsSL --proto =https -o /tmp/rustup-init "https://static.rust-lang.org/rustup/archive/1.29.3/${host}/rustup-init"
+      echo "${sum}  /tmp/rustup-init" | sha256sum -c --quiet
+      chmod +x /tmp/rustup-init
+      /tmp/rustup-init -y --profile minimal --default-toolchain none --no-modify-path >/dev/null
+    fi
     . /cache/cargo/env
     rustup toolchain install "$(sed -n "s/^channel = \"\(.*\)\"/\1/p" rust-toolchain.toml)" --profile minimal >/dev/null
     if [[ "$GOETHE_ARCH" == aarch64 ]]; then

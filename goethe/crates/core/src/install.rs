@@ -780,7 +780,18 @@ pub(crate) fn build_farm(src: &Path, dir: &Path) -> Result<(), String> {
 }
 
 fn copy_dir_all(src: &Path, dst: &Path) -> Result<(), String> {
-    // Copy a tree, following links in the source, and skipping any card it carries.
+    copy_tree(src, dst, &mut Vec::new())
+}
+
+const MAX_COPY_DEPTH: usize = 32;
+
+fn copy_tree(src: &Path, dst: &Path, above: &mut Vec<PathBuf>) -> Result<(), String> {
+    // Copy a tree, following links in the source (a Hugging Face snapshot links to its blobs), skipping any card it carries; a linked folder that leads back to one being copied, or nesting past MAX_COPY_DEPTH, is refused.
+    let real = fs::canonicalize(src).map_err(|e| format!("{}: {e}", src.display()))?;
+    if above.contains(&real) || above.len() > MAX_COPY_DEPTH {
+        return Err(format!("{}: a symlink loop or folders nested over {MAX_COPY_DEPTH} deep; copy a folder without one", src.display()));
+    }
+    above.push(real);
     fs::create_dir_all(dst).map_err(|e| e.to_string())?;
     for ent in fs::read_dir(src).map_err(|e| e.to_string())? {
         let ent = ent.map_err(|e| e.to_string())?;
@@ -789,11 +800,12 @@ fn copy_dir_all(src: &Path, dst: &Path) -> Result<(), String> {
         }
         let to = dst.join(ent.file_name());
         if ent.path().is_dir() {
-            copy_dir_all(&ent.path(), &to)?;
+            copy_tree(&ent.path(), &to, above)?;
         } else {
             fs::copy(ent.path(), &to).map_err(|e| format!("{}: {e}", ent.path().display()))?;
         }
     }
+    above.pop();
     Ok(())
 }
 
@@ -1761,6 +1773,19 @@ fn print_reply_text(reply: &crate::rpc::RpcReply) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_copied_folder_follows_file_links_but_stops_at_a_folder_loop() {
+        let t = tempfile::tempdir().unwrap();
+        let src = t.path().join("src");
+        fs::create_dir_all(src.join("blobs")).unwrap();
+        fs::write(src.join("blobs/w"), b"weights").unwrap();
+        std::os::unix::fs::symlink(src.join("blobs/w"), src.join("model.safetensors")).unwrap();
+        copy_dir_all(&src, &t.path().join("ok")).unwrap();
+        assert_eq!(fs::read(t.path().join("ok/model.safetensors")).unwrap(), b"weights", "a linked file is copied as a file");
+        std::os::unix::fs::symlink(&src, src.join("loop")).unwrap();
+        assert!(copy_dir_all(&src, &t.path().join("looped")).unwrap_err().contains("symlink loop"));
+    }
 
     #[test]
     fn an_install_names_the_runtime_it_pulls_or_says_the_kernels_are_recognised() {

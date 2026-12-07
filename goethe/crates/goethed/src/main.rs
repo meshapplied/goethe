@@ -121,12 +121,29 @@ fn blocking(stream: tokio::net::UnixStream) -> UnixStream {
     stream
 }
 
+const MAX_REQUEST_LINE: u64 = 4 << 20;
+
+fn next_line(reader: &mut impl BufRead) -> Option<Result<String, String>> {
+    // One request line of at most MAX_REQUEST_LINE bytes; None at the end of the stream, an error for a longer line (the connection is then closed).
+    let mut buf = Vec::new();
+    match std::io::Read::take(&mut *reader, MAX_REQUEST_LINE + 1).read_until(b'\n', &mut buf) {
+        Ok(0) => None,
+        Ok(_) if buf.len() as u64 > MAX_REQUEST_LINE => Some(Err(format!("request line over {} MB", MAX_REQUEST_LINE >> 20))),
+        Ok(_) => Some(String::from_utf8(buf).map_err(|e| e.to_string())),
+        Err(e) => Some(Err(e.to_string())),
+    }
+}
+
 fn handle_client(stream: UnixStream) {
     let mut stream = stream;
-    let reader = BufReader::new(stream.try_clone().expect("dup goethe.sock stream"));
-    for line in reader.lines() {
-        let Ok(line) = line else {
-            break;
+    let mut reader = BufReader::new(stream.try_clone().expect("dup goethe.sock stream"));
+    while let Some(line) = next_line(&mut reader) {
+        let line = match line {
+            Ok(l) => l,
+            Err(e) => {
+                write_resp(&mut stream, false, 1, "", &e, Value::Null);
+                break;
+            }
         };
         if line.trim().is_empty() {
             continue;
@@ -322,6 +339,16 @@ mod tests {
         let ours = format!(".s-{pid}-");
         assert!(std::fs::read_dir(&tmp).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().starts_with(&ours)), "the bind folder is gone");
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn request_lines_are_capped() {
+        let mut ok = BufReader::new(&b"{\"method\":\"ps\"}\n\n"[..]);
+        assert_eq!(next_line(&mut ok).unwrap().unwrap(), "{\"method\":\"ps\"}\n");
+        assert_eq!(next_line(&mut ok).unwrap().unwrap(), "\n");
+        assert!(next_line(&mut ok).is_none());
+        let big = vec![b'x'; MAX_REQUEST_LINE as usize + 10];
+        assert!(next_line(&mut BufReader::new(&big[..])).unwrap().unwrap_err().contains("over 4 MB"));
     }
 
     #[tokio::test]

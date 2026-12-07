@@ -3,7 +3,7 @@
 use goethe_proto::{key_fingerprint, Pairing, Policy, Remote, TrustEntry, CONSOLE_ORIGIN, RP_ID};
 pub use goethe_proto::Kind;
 use serde::{Deserialize, Serialize};
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -40,13 +40,14 @@ pub fn path(home: &Path) -> PathBuf {
 }
 
 pub fn load(home: &Path) -> Result<Stored, String> {
-    // The stored policy and keys; a missing file is everything off and nothing pinned, a damaged or loose one is an error, never read.
+    // The stored policy and keys; a missing file is everything off and nothing pinned, a damaged or loose one is an error, never read. One open without following a symlink, then every check on that handle, so nothing can swap the file between check and read.
     let p = path(home);
-    let meta = match std::fs::symlink_metadata(&p) {
-        Ok(m) => m,
+    let file = match std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(&p) {
+        Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Stored::default()),
-        Err(e) => return Err(format!("cannot read {}: {e}", p.display())),
+        Err(e) => return Err(format!("cannot read {}: {e}; remove it and allow kinds again", p.display())),
     };
+    let meta = file.metadata().map_err(|e| format!("cannot read {}: {e}", p.display()))?;
     let uid = unsafe { libc::geteuid() };
     if !meta.file_type().is_file() || meta.uid() != uid || meta.len() > MAX_BYTES {
         return Err(format!("{} is not a regular file of yours under 256 KB; remove it and allow kinds again", p.display()));
@@ -54,7 +55,11 @@ pub fn load(home: &Path) -> Result<Stored, String> {
     if meta.mode() & 0o077 != 0 {
         return Err(format!("{} can be read or changed by other users; fix it with: chmod 600 {}", p.display(), p.display()));
     }
-    let text = std::fs::read_to_string(&p).map_err(|e| format!("cannot read {}: {e}", p.display()))?;
+    let mut text = String::new();
+    std::io::Read::read_to_string(&mut std::io::Read::take(file, MAX_BYTES + 1), &mut text).map_err(|e| format!("cannot read {}: {e}", p.display()))?;
+    if text.len() as u64 > MAX_BYTES {
+        return Err(format!("{} is not a regular file of yours under 256 KB; remove it and allow kinds again", p.display()));
+    }
     serde_json::from_str(&text).map_err(|_| format!("{} is damaged; remove it and allow kinds again", p.display()))
 }
 
@@ -218,6 +223,20 @@ mod tests {
         std::fs::set_permissions(path(h.path()), std::fs::Permissions::from_mode(0o600)).unwrap();
         std::fs::write(path(h.path()), r#"{"policy":{"change":true}}"#).unwrap();
         assert!(load(h.path()).unwrap_err().contains("damaged"));
+    }
+
+    #[test]
+    fn a_symlink_or_fifo_in_place_of_the_file_is_refused_without_reading_it() {
+        let h = tempfile::tempdir().unwrap();
+        let real = h.path().join("elsewhere.json");
+        std::fs::write(&real, r#"{"policy":{},"trust":[]}"#).unwrap();
+        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::os::unix::fs::symlink(&real, path(h.path())).unwrap();
+        assert!(load(h.path()).is_err(), "a symlink is never followed");
+        std::fs::remove_file(path(h.path())).unwrap();
+        let c = std::ffi::CString::new(path(h.path()).as_os_str().as_encoded_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        assert!(load(h.path()).unwrap_err().contains("not a regular file"), "a FIFO is refused, and opening it does not block");
     }
 
     #[test]
