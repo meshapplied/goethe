@@ -129,9 +129,9 @@ pub(super) fn pack_decision(home: &Path, opts: &InstallOpts) -> Result<PackDecis
 }
 
 pub(super) fn ask_login(offer: &crate::packs::Offer, opts: &InstallOpts) -> Result<bool, String> {
-    // Asked only on a terminal; elsewhere one note, and the install continues with SGLang.
+    // Asked only on a terminal and without --yes (a browser login is never started unasked); otherwise one note, and the install continues with SGLang.
     let what = format!("Optimised kernels for {} are available for this GPU ({})", opts.model_id, offer.arch);
-    if !std::io::stdin().is_terminal() || !std::io::stderr().is_terminal() {
+    if opts.yes || !std::io::stdin().is_terminal() || !std::io::stderr().is_terminal() {
         crate::step::note(&format!("note: {what} to nodes logged in to the Goethe console (goethe login); continuing without them"));
         return Ok(false);
     }

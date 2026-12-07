@@ -183,12 +183,12 @@ function Register-ResumeAfterReboot {
     if (-not (Test-Path -LiteralPath $self)) {
         Die "could not save installer to $self for reboot resume; re-run after reboot with: irm https://goethe.sh/install | iex"
     }
-    # Quote each arg for RunOnce (auth keys must survive the reboot command line).
+    # Quote each arg for RunOnce with Windows command-line rules (powershell -File does not treat single quotes as quotes): double quotes, inner ones and the backslashes before them escaped.
     $parts = New-Object System.Collections.Generic.List[string]
     $parts.Add('--resume')
     foreach ($a in $LinuxArgs) {
         if ($a -match "[\s`"']") {
-            $parts.Add("'" + ($a -replace "'", "''") + "'")
+            $parts.Add('"' + (($a -replace '(\\*)"', '$1$1\"') -replace '(\\+)$', '$1$1') + '"')
         } else {
             $parts.Add($a)
         }
