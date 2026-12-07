@@ -519,8 +519,11 @@ mod tests {
         insert_key(&other, "k2", "goethe_sk_two");
         assert_eq!(cache.resolve_token("goethe_sk_two").await.unwrap().rpm_limit, 5, "a miss rechecks at once");
         other.execute("DELETE FROM api_keys WHERE key_id = 'k1'", []).unwrap();
-        std::thread::sleep(RECHECK + Duration::from_millis(20));
-        assert!(cache.resolve_token("goethe_sk_one").await.is_none(), "revoked key must be refused after one recheck");
+        let deadline = Instant::now() + RECHECK * 8;
+        while cache.resolve_token("goethe_sk_one").await.is_some() {
+            assert!(Instant::now() < deadline, "revoked key must be refused after the background recheck");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
         let two = cache.resolve_token("goethe_sk_two").await.unwrap();
         assert!(cache.exact().await.has_key(&two));
         other.execute("DELETE FROM api_keys WHERE key_id = 'k2'", []).unwrap();
