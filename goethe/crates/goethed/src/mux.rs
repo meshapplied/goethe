@@ -98,7 +98,6 @@ pub fn spawn_mux() -> Result<tokio::task::JoinHandle<()>, String> {
         learn: Store::start(&home),
         learn_gates: Gates::default(),
     });
-    let _ = mux.cache.exact();
     curator::spawn_ticker(mux);
     Ok(tokio::spawn(async move {
         match public {
@@ -190,6 +189,7 @@ async fn dispatch(m: MuxRef, req: Request<Incoming>, rid: &str) -> Response<MuxB
     // Health needs no key, metrics a direct loopback connection or an admin key; every API route is authenticated.
     let path = req.uri().path().to_string();
     let get = req.method() == Method::GET;
+    let metrics_ok = path == "/metrics" && metrics_allowed(m, req.headers()).await;
     match path.as_str() {
         "/metrics" | "/health" | "/health/ready" | "/health/liveliness" | "/health/liveness" | "/health/readiness"
             if !get =>
@@ -197,7 +197,7 @@ async fn dispatch(m: MuxRef, req: Request<Incoming>, rid: &str) -> Response<MuxB
             method_not_allowed(&Method::GET)
         }
         p if p.starts_with("/health/admin") && !get => method_not_allowed(&Method::GET),
-        "/metrics" if !metrics_allowed(m, req.headers()) => not_found(),
+        "/metrics" if !metrics_ok => not_found(),
         "/metrics" => match tokio::task::spawn_blocking(metrics::render_prometheus).await {
             Ok(text) => {
                 let mut resp = Response::new(full(text));
@@ -260,7 +260,7 @@ async fn api(m: MuxRef, req: Request<Incoming>, path: &str, rid: &str, public: b
     if req.method() != allowed {
         return method_not_allowed(&allowed);
     }
-    let key = match authenticate(m, req.headers()) {
+    let key = match authenticate(m, req.headers()).await {
         Ok(k) => k,
         Err(refused) => return *refused,
     };
@@ -287,20 +287,21 @@ async fn api(m: MuxRef, req: Request<Incoming>, path: &str, rid: &str, public: b
         return refused;
     }
     match route {
-        Api::Models => list_models(m, &key),
-        Api::Model(id) => get_model(m, &key, &id),
-        Api::ModelInfo { group } => model_info(m, &key, group),
+        Api::Models => list_models(m, &key).await,
+        Api::Model(id) => get_model(m, &key, &id).await,
+        Api::ModelInfo { group } => model_info(m, &key, group).await,
         Api::Proxy(upstream) => route_post(m, req, &upstream, Caller::Local { key: &key, public }, rid, None).await,
     }
 }
 
-fn authenticate(m: &Mux, headers: &HeaderMap) -> Result<Arc<ResolvedKey>, Box<Response<MuxBody>>> {
+async fn authenticate(m: &Mux, headers: &HeaderMap) -> Result<Arc<ResolvedKey>, Box<Response<MuxBody>>> {
     // The key check of every API request, direct or routed: a node key or a held workspace key record, by hash; a miss rechecks the DB. Unknown or expired is invalid_api_key, a workspace key for another cluster key_not_for_node.
     let token = client_token(headers);
-    match token.and_then(|t| m.cache.resolve_token(t)) {
+    let Some(token) = token else { return Err(Box::new(revoked())) };
+    match m.cache.resolve_token(token).await {
         Some(k) if security::key_expired(&k.expires_at) => Err(Box::new(refusal(error(StatusCode::UNAUTHORIZED, "key expired", "auth_error", "key_expired"), "invalid_api_key"))),
         Some(k) => Ok(k),
-        None if token.is_some_and(|t| m.cache.elsewhere(t)) => {
+        None if m.cache.elsewhere(token).await => {
             Err(Box::new(refusal(error(StatusCode::FORBIDDEN, "This API key is not valid on this node", "permission_error", "key_not_for_node"), "key_not_for_node")))
         }
         None => Err(Box::new(revoked())),
@@ -381,7 +382,7 @@ fn model_not_allowed(model: &str) -> Response<MuxBody> {
     refusal(error(StatusCode::FORBIDDEN, &format!("This API key may not use {model}"), "permission_error", "model_not_allowed"), "model_not_allowed")
 }
 
-fn routed_models(m: &Mux, key: &ResolvedKey, headers: &HeaderMap) -> Response<MuxBody> {
+async fn routed_models(m: &Mux, key: &ResolvedKey, headers: &HeaderMap) -> Response<MuxBody> {
     // A routed GET /v1/models: a workspace key lists the workspace's running ids and aliases (goethe-workspace-models) in its cluster and models; a node key, or no list, this node's own.
     #[derive(Deserialize)]
     struct Running {
@@ -389,12 +390,12 @@ fn routed_models(m: &Mux, key: &ResolvedKey, headers: &HeaderMap) -> Response<Mu
         cluster_id: Option<String>,
     }
     let (Some(cluster), Some(raw)) = (key.workspace_cluster.as_deref(), headers.get(goethe_proto::WORKSPACE_MODELS_HEADER)) else {
-        return list_models(m, key);
+        return list_models(m, key).await;
     };
     let Some(running) = raw.to_str().ok().and_then(|t| serde_json::from_str::<Vec<Running>>(t).ok()) else {
         return bad_request("goethe-workspace-models is not a list of {id, cluster_id}");
     };
-    let snap = m.cache.exact();
+    let snap = m.cache.exact().await;
     if !snap.has_key(key) {
         return revoked();
     }
@@ -422,9 +423,9 @@ fn scoped_aliases<'a>(snap: &'a Snapshot, key: &ResolvedKey) -> Vec<(&'a str, &'
     snap.alias_pairs().into_iter().filter(|(alias, target)| !goethe_core::alias::is_pattern(alias) && serving.contains(target)).collect()
 }
 
-fn list_models(m: &Mux, key: &ResolvedKey) -> Response<MuxBody> {
+async fn list_models(m: &Mux, key: &ResolvedKey) -> Response<MuxBody> {
     // Serving models in the key's scope plus the aliases that reach them; the exact snapshot also refuses a key revoked a moment ago.
-    let snap = m.cache.exact();
+    let snap = m.cache.exact().await;
     if !snap.has_key(key) {
         return revoked();
     }
@@ -439,9 +440,9 @@ fn list_models(m: &Mux, key: &ResolvedKey) -> Response<MuxBody> {
     json_response(StatusCode::OK, json!({"object": "list", "data": data}))
 }
 
-fn model_info(m: &Mux, key: &ResolvedKey, group: bool) -> Response<MuxBody> {
+async fn model_info(m: &Mux, key: &ResolvedKey, group: bool) -> Response<MuxBody> {
     // LiteLLM's /model/info and /model_group/info shapes for the serving models in the key's scope.
-    let snap = m.cache.exact();
+    let snap = m.cache.exact().await;
     if !snap.has_key(key) {
         return revoked();
     }
@@ -464,9 +465,9 @@ fn model_info(m: &Mux, key: &ResolvedKey, group: bool) -> Response<MuxBody> {
     json_response(StatusCode::OK, json!({"data": data}))
 }
 
-fn get_model(m: &Mux, key: &ResolvedKey, raw: &str) -> Response<MuxBody> {
+async fn get_model(m: &Mux, key: &ResolvedKey, raw: &str) -> Response<MuxBody> {
     // One serving model by id or alias; 404 when not serving or outside the key's scope.
-    let snap = m.cache.exact();
+    let snap = m.cache.exact().await;
     if !snap.has_key(key) {
         return revoked();
     }
@@ -591,12 +592,12 @@ async fn routed(m: MuxRef, req: Request<Incoming>, r: Routed) -> Response<MuxBod
     }
     let mut resp = match api_route(&path) {
         Some((allowed, _)) if req.method() != allowed => method_not_allowed(&allowed),
-        Some((_, route @ (Api::Proxy(_) | Api::Models))) => match authenticate(m, req.headers()).and_then(|k| throttle(m, &k).map(Box::new).map_or(Ok(k), Err)) {
+        Some((_, route @ (Api::Proxy(_) | Api::Models))) => match authenticate(m, req.headers()).await.and_then(|k| throttle(m, &k).map(Box::new).map_or(Ok(k), Err)) {
             Err(refused) => *refused,
             Ok(key) => {
                 let mut resp = match route {
                     Api::Proxy(upstream) => route_post(m, req, &upstream, Caller::Routed { key: &key, r: &r }, &rid, Some(tx)).await,
-                    _ => routed_models(m, &key, req.headers()),
+                    _ => routed_models(m, &key, req.headers()).await,
                 };
                 if !resp.headers().contains_key(goethe_proto::REFUSAL_HEADER) {
                     if let Ok(v) = HeaderValue::from_str(&key.key_id) {
@@ -628,12 +629,15 @@ fn modality(path: &str) -> &'static str {
     }
 }
 
-fn metrics_allowed(m: MuxRef, headers: &HeaderMap) -> bool {
+async fn metrics_allowed(m: MuxRef, headers: &HeaderMap) -> bool {
     // A direct connection to the loopback mux (nginx always sets X-Real-IP) needs no key; through the gateway only an admin key reads metrics.
     if !headers.contains_key("x-real-ip") {
         return true;
     }
-    let key = client_token(headers).and_then(|t| m.cache.resolve_token(t));
+    let key = match client_token(headers) {
+        Some(t) => m.cache.resolve_token(t).await,
+        None => None,
+    };
     key.is_some_and(|k| k.is_admin && !security::key_expired(&k.expires_at))
 }
 
@@ -705,7 +709,7 @@ async fn route_post(
     };
     let mut snap = m.cache.current();
     if !snap.is_known(snap.resolve_model(&raw_model)) {
-        snap = m.cache.exact();
+        snap = m.cache.exact().await;
     }
     let model = snap.resolve_model(&raw_model).to_string();
     let label = if snap.is_known(&model) { model.clone() } else { metrics::UNKNOWN_MODEL.to_string() };
@@ -725,7 +729,7 @@ async fn route_post(
         return finish.now(model_not_allowed(&raw_model));
     }
     let mut guard = inflight::track(&model);
-    let snap = m.cache.exact();
+    let snap = m.cache.exact().await;
     if !snap.has_key(key) {
         drop(guard);
         return finish.now(revoked());
@@ -1581,7 +1585,7 @@ async fn health_ready(m: MuxRef, query: Option<&str>) -> Response<MuxBody> {
     let Some(raw) = query.and_then(|q| query_param(q, "model")).filter(|s| !s.is_empty()) else {
         return bad_request("model query parameter required");
     };
-    let snap = m.cache.exact();
+    let snap = m.cache.exact().await;
     let model = snap.resolve_model(&raw).to_string();
     let route = snap.routes(&model).iter().find(|r| !r.draining).cloned();
     let ready = match route {
@@ -1663,7 +1667,10 @@ fn percent_decode(s: &str, form: bool) -> String {
 
 async fn health_admin(m: MuxRef, headers: &HeaderMap) -> Response<MuxBody> {
     // Admin keys only (anything else gets a plain 404); DB and NVML work runs on the blocking pool.
-    let key = client_token(headers).and_then(|t| m.cache.resolve_token(t));
+    let key = match client_token(headers) {
+        Some(t) => m.cache.resolve_token(t).await,
+        None => None,
+    };
     if !key.is_some_and(|k| k.is_admin && !security::key_expired(&k.expires_at)) {
         return not_found();
     }
@@ -2096,20 +2103,20 @@ mod tests {
         assert!(is_anthropic("/messages") && is_anthropic("/v1/messages/count_tokens") && !is_anthropic("/v1/responses"));
     }
 
-    #[test]
-    fn metrics_need_a_direct_connection_or_an_admin_key() {
+    #[tokio::test]
+    async fn metrics_need_a_direct_connection_or_an_admin_key() {
         let dir = tempfile_dir("metrics-gate");
         let admin = security::create_key(&dir, "ops", None, None, None, true).unwrap().1;
         let plain = security::create_key(&dir, "app", None, None, None, false).unwrap().1;
         let m = test_mux_at(&dir);
         let mut h = HeaderMap::new();
-        assert!(metrics_allowed(m, &h), "a direct connection to the loopback mux has no X-Real-IP");
+        assert!(metrics_allowed(m, &h).await, "a direct connection to the loopback mux has no X-Real-IP");
         h.insert("x-real-ip", HeaderValue::from_static("127.0.0.1"));
-        assert!(!metrics_allowed(m, &h), "through the gateway, even from this machine, a key is needed");
+        assert!(!metrics_allowed(m, &h).await, "through the gateway, even from this machine, a key is needed");
         h.insert(AUTHORIZATION, HeaderValue::from_str(&format!("Bearer {plain}")).unwrap());
-        assert!(!metrics_allowed(m, &h), "a non-admin key is refused");
+        assert!(!metrics_allowed(m, &h).await, "a non-admin key is refused");
         h.insert(AUTHORIZATION, HeaderValue::from_str(&format!("Bearer {admin}")).unwrap());
-        assert!(metrics_allowed(m, &h), "an admin key reads metrics through the gateway");
+        assert!(metrics_allowed(m, &h).await, "an admin key reads metrics through the gateway");
     }
 
     #[tokio::test]
