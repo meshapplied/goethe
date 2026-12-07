@@ -15,6 +15,7 @@ Generated from `crates/core/src/errcode.rs`; do not edit by hand. Regenerate wit
 | `INSTALL_SIGNATURE` | The package list is not signed by a Goethe release key, or a file does not match it; nothing was installed. | Do not run the files; install again from https://goethe.sh/install. Report it if it repeats. |
 | `INSTALL_NO_BUILD` | This release has no goethe build for this platform. | Install on a supported platform (Linux x86_64 or aarch64, macOS on Apple Silicon). |
 | `INSTALL_BINARY` | The downloaded goethe did not start on this machine. | Run the installer again; report it with the error text if it repeats. |
+| `INSTALL_DOWNGRADE` | The package host offers a goethe release older than the installed one (or one that cannot be ordered against it); nothing was installed. | Run the installer again later; to install that release on purpose, pin it with --version VERSION or set GOETHE_ALLOW_DOWNGRADE=1. |
 | `MODEL_DOWNLOAD` | A model file could not be downloaded or failed its checksum. | Check access to Hugging Face and retry; a gated repo needs a token from an account that was granted access (--hf-token or HF_TOKEN). |
 | `MODEL_FILES` | The model has no usable files: no config.json, no weights, or a format goethe does not serve. | Check the model id and that its repo has config.json and .safetensors or .gguf weights. |
 | `MODEL_FIT` | The model does not fit this machine's GPU memory or the requested context. | Pick a smaller model or quantization, or lower --ctx; goethe models recommend lists what fits. |

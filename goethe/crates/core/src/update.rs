@@ -55,7 +55,7 @@ fn update_in(home: &Path, pkg: &str, tmp: &Path, opts: &UpdateOpts) -> Result<()
     let version_file = fetch_verified(pkg, &sums, "VERSION", tmp)?;
     let remote_ver = fs::read_to_string(&version_file).map_err(|e| e.to_string())?.trim().to_string();
     let local_ver = local_version();
-    let order = compare_versions(&remote_ver, &local_ver);
+    let order = crate::release_order::compare(&remote_ver, &local_ver).unwrap_or(Ordering::Less);
     let arch = normalize_arch();
     let (bins, kept) = binaries_due(order, opts, &local_ver, &remote_ver, || binaries_differ(home, &sums, &arch))?;
     if let Some(note) = &kept {
@@ -68,6 +68,11 @@ fn update_in(home: &Path, pkg: &str, tmp: &Path, opts: &UpdateOpts) -> Result<()
     let mut ask_model = ask_model_delta(home, &sums);
     if older_package(order, opts) && hold_back(&mut [&mut nginx, &mut ask_model, &mut sglang]) {
         println!("the published package is older than this goethe: its nginx, ask model and SGLang are not installed over yours (--allow-downgrade installs them)");
+    }
+    if let Some(why) = nginx_downgrade(home, buildinfo_value(&buildinfo, "nginx_version"), opts.allow_downgrade) {
+        if hold_back(&mut [&mut nginx]) {
+            println!("{why}; it is kept (--allow-downgrade installs the published one)");
+        }
     }
     let published = published_label(&remote_ver, bins && order == Ordering::Equal);
     let installed = if bins { local_ver.clone() } else { published.clone() };
@@ -168,6 +173,12 @@ fn hold_back(parts: &mut [&mut Option<Delta>]) -> bool {
         d.differs = false;
     }
     held
+}
+
+fn nginx_downgrade(home: &Path, published: Option<&str>, allowed: bool) -> Option<String> {
+    // Why the bundled nginx is not replaced: the package's (signed BUILDINFO) nginx is older than the one installed; unknown on either side leaves it to the package order.
+    let have = crate::nginx::nginx_version(&home.join("nginx-root/usr/sbin/nginx")).map(|(a, b, c)| format!("{a}.{b}.{c}"))?;
+    crate::release_order::downgrade_refusal("the published nginx", &have, published?, allowed)
 }
 
 fn binaries_differ(home: &Path, sums: &Path, arch: &str) -> Result<bool, String> {
@@ -362,34 +373,11 @@ pub fn newer_published() -> Option<String> {
     }
     let remote = req.call().ok()?.into_string().ok()?.trim().to_string();
     let valid = !remote.is_empty() && remote.len() < 40 && remote.chars().all(|c| c.is_ascii_alphanumeric() || ".-+".contains(c));
-    (valid && compare_versions(&remote, &local_version()) == Ordering::Greater).then_some(remote)
+    (valid && crate::release_order::compare(&remote, &local_version()) == Some(Ordering::Greater)).then_some(remote)
 }
 
 fn local_version() -> String {
     env!("CARGO_PKG_VERSION").to_string()
-}
-
-fn compare_versions(a: &str, b: &str) -> Ordering {
-    // Semver order: numeric major.minor.patch, then a release sorts after any prerelease of it.
-    let parse = |v: &str| {
-        let v = v.trim().trim_start_matches('v');
-        let v = v.split('+').next().unwrap_or(v);
-        let (core, pre) = match v.split_once('-') {
-            Some((c, p)) => (c, Some(p.to_string())),
-            None => (v, None),
-        };
-        let nums: Vec<u64> = core.split('.').map(|x| x.parse().unwrap_or(0)).collect();
-        let n = |i: usize| nums.get(i).copied().unwrap_or(0);
-        ((n(0), n(1), n(2)), pre)
-    };
-    let (ca, pa) = parse(a);
-    let (cb, pb) = parse(b);
-    ca.cmp(&cb).then_with(|| match (pa, pb) {
-        (None, None) => Ordering::Equal,
-        (None, Some(_)) => Ordering::Greater,
-        (Some(_), None) => Ordering::Less,
-        (Some(x), Some(y)) => x.cmp(&y),
-    })
 }
 
 pub fn platform_dir(arch: &str) -> String {
@@ -763,6 +751,23 @@ mod tests {
     }
 
     #[test]
+    fn a_published_nginx_older_than_the_bundled_one_is_kept_unless_allowed() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = tempfile::tempdir().unwrap();
+        let bin = t.path().join("nginx-root/usr/sbin/nginx");
+        fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        fs::write(&bin, "#!/bin/sh\necho 'nginx version: nginx/1.30.7' >&2\n").unwrap();
+        fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+        crate::packs::wait_until_runnable(&bin);
+        assert_eq!(nginx_downgrade(t.path(), Some("1.30.6"), false).as_deref(), Some("the published nginx 1.30.6 is older than the installed 1.30.7"));
+        assert_eq!(nginx_downgrade(t.path(), Some("1.30.6"), true), None, "--allow-downgrade");
+        assert_eq!(nginx_downgrade(t.path(), Some("1.30.7"), false), None, "another build of the same version");
+        assert_eq!(nginx_downgrade(t.path(), Some("1.31.0"), false), None);
+        assert!(nginx_downgrade(t.path(), Some("1.30"), false).is_some(), "an unreadable published version fails closed");
+        assert_eq!(nginx_downgrade(t.path(), None, false), None, "no version published: the package order decides");
+    }
+
+    #[test]
     fn an_older_package_installs_none_of_its_parts_without_allow_downgrade() {
         assert!(older_package(Ordering::Less, &opts(false, false)) && older_package(Ordering::Less, &opts(true, false)));
         assert!(!older_package(Ordering::Less, &opts(false, true)) && !older_package(Ordering::Equal, &opts(false, false)) && !older_package(Ordering::Greater, &opts(true, false)));
@@ -881,16 +886,6 @@ mod tests {
         assert!(none.differs);
         assert_eq!(none.line("engine"), "update available: engine not recorded -> sglang-1.whl");
         assert_eq!(Delta::of("0.1.0", "0.1.0", false).line("goethe"), "goethe 0.1.0 is up to date");
-    }
-
-    #[test]
-    fn semver_ordering() {
-        assert_eq!(compare_versions("9.9.9-test", "0.1.0"), Ordering::Greater);
-        assert_eq!(compare_versions("0.1.0", "0.1.0"), Ordering::Equal);
-        assert_eq!(compare_versions("0.10.0", "0.9.9"), Ordering::Greater);
-        assert_eq!(compare_versions("0.2.0-rc1", "0.2.0"), Ordering::Less);
-        assert_eq!(compare_versions("v0.1.1+abc", "0.1.1"), Ordering::Equal);
-        assert_eq!(compare_versions("0.0.9", "0.1.0"), Ordering::Less);
     }
 
     #[test]

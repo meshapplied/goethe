@@ -1894,7 +1894,7 @@
           "long": "allow-downgrade",
           "required": false,
           "multiple": false,
-          "help": "Install the published goethe and goethed even if older than this build (a build ahead of the release otherwise keeps its binaries)."
+          "help": "Install a published release older than what is installed: goethe and goethed, nginx, the ask model and SGLang (otherwise each older one is kept and named)."
         }
       ],
       "commands": [
