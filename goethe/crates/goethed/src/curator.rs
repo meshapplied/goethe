@@ -99,8 +99,8 @@ async fn ask(m: &Mux, route: &Route, model: &str, prompt: &(&str, String), max_t
     })
 }
 
-fn live_route(m: &Mux, model: &str) -> Option<Route> {
-    m.cache.exact().routes(model).iter().find(|r| !r.draining).cloned()
+async fn live_route(m: &Mux, model: &str) -> Option<Route> {
+    m.cache.exact().await.routes(model).iter().find(|r| !r.draining).cloned()
 }
 
 async fn run(m: &'static Mux, job: Job) {
@@ -110,7 +110,7 @@ async fn run(m: &'static Mux, job: Job) {
         job.failed(0, 0);
         return;
     };
-    let Some(route) = live_route(m, &job.model) else {
+    let Some(route) = live_route(m, &job.model).await else {
         job.failed(0, 0);
         return;
     };
@@ -153,7 +153,7 @@ pub fn spawn_ticker(m: &'static Mux) {
             tick.tick().await;
             let store = Arc::clone(&m.learn);
             let _ = tokio::task::spawn_blocking(move || store.tick()).await;
-            let snap = m.cache.exact();
+            let snap = m.cache.exact().await;
             for c in m.learn.idle() {
                 if snap.learn().applies(&c.model) && inflight::count(&c.model) == 0 && !snap.routes(&c.model).is_empty() {
                     if let Some(job) = m.learn.begin_idle(&c, snap.context_length(&c.model)) {

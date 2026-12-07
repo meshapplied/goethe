@@ -7,10 +7,11 @@ use crate::security::{token_hash, ResolvedKey};
 use crate::trace::{self, TraceConfig};
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{mpsc, Arc, Mutex, RwLock};
-use std::time::{Duration, Instant};
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::Duration;
+use tokio::sync::watch;
 
 const RECHECK: Duration = Duration::from_millis(250);
 const BUSY_RETRY: Duration = Duration::from_millis(50);
@@ -147,56 +148,57 @@ struct UsageRow {
 }
 
 pub struct GatewayCache {
-    home: PathBuf,
-    db: Arc<Mutex<Option<DbState>>>,
-    snap: RwLock<Arc<Snapshot>>,
-    epoch: Instant,
-    checked_ms: AtomicU64,
+    snap: watch::Receiver<(u64, Arc<Snapshot>)>,
+    asked: Arc<AtomicU64>,
+    kick: mpsc::Sender<()>,
     usage_tx: mpsc::Sender<UsageRow>,
 }
 
 impl GatewayCache {
     pub fn open(home: &Path) -> GatewayCache {
-        // Cache over home/state.db plus a group-commit writer thread for key usage on the same connection.
+        // Cache over home/state.db: one thread owns the reads and publishes snapshots, one group-commits key usage; requests never touch the database.
         let db = Arc::new(Mutex::new(None));
-        let (tx, rx) = mpsc::channel();
-        let writer_db = Arc::clone(&db);
-        let writer_home = home.to_path_buf();
+        let (usage_tx, usage_rx) = mpsc::channel();
+        let (writer_db, writer_home) = (Arc::clone(&db), home.to_path_buf());
         let _ = std::thread::Builder::new()
             .name("goethe-usage".into())
-            .spawn(move || usage_writer(&writer_home, &writer_db, rx));
-        GatewayCache {
-            home: home.to_path_buf(),
-            db,
-            snap: RwLock::new(Arc::new(Snapshot::default())),
-            epoch: Instant::now(),
-            checked_ms: AtomicU64::new(0),
-            usage_tx: tx,
-        }
+            .spawn(move || usage_writer(&writer_home, &writer_db, usage_rx));
+        let (tx, snap) = watch::channel((0, Arc::new(Snapshot::default())));
+        let asked = Arc::new(AtomicU64::new(0));
+        let (kick, wake) = mpsc::channel();
+        let (reader_asked, reader_home) = (Arc::clone(&asked), home.to_path_buf());
+        let _ = std::thread::Builder::new()
+            .name("goethe-cache".into())
+            .spawn(move || reloader(&reader_home, &db, &reader_asked, &wake, &tx));
+        GatewayCache { snap, asked, kick, usage_tx }
     }
 
     pub fn current(&self) -> Arc<Snapshot> {
-        self.refresh(false);
-        self.snapshot()
+        // The last published snapshot, at most RECHECK old; no I/O.
+        Arc::clone(&self.snap.borrow().1)
     }
 
-    pub fn exact(&self) -> Arc<Snapshot> {
-        self.refresh(true);
-        self.snapshot()
+    pub async fn exact(&self) -> Arc<Snapshot> {
+        // A snapshot from a database check that began after this call; concurrent callers share one check.
+        let ticket = self.asked.fetch_add(1, Ordering::SeqCst) + 1;
+        let _ = self.kick.send(());
+        let mut rx = self.snap.clone();
+        let fresh = rx.wait_for(|(served, _)| *served >= ticket).await.map(|r| Arc::clone(&r.1));
+        fresh.unwrap_or_else(|_| self.current())
     }
 
-    pub fn elsewhere(&self, token: &str) -> bool {
+    pub async fn elsewhere(&self, token: &str) -> bool {
         // A held, unexpired workspace key for another cluster: valid in the workspace, not on this node.
-        self.exact().elsewhere.contains(&token_hash(token))
+        self.exact().await.elsewhere.contains(&token_hash(token))
     }
 
-    pub fn resolve_token(&self, token: &str) -> Option<Arc<ResolvedKey>> {
+    pub async fn resolve_token(&self, token: &str) -> Option<Arc<ResolvedKey>> {
         // A miss rechecks the database so a key created a moment ago works on its first request.
         let hash = token_hash(token);
         if let Some(k) = self.current().keys.get(&hash) {
             return Some(Arc::clone(k));
         }
-        self.exact().keys.get(&hash).cloned()
+        self.exact().await.keys.get(&hash).cloned()
     }
 
     pub fn record_usage(&self, key_id: &str, prompt: i64, completion: i64) {
@@ -207,42 +209,59 @@ impl GatewayCache {
         };
         let _ = self.usage_tx.send(row);
     }
+}
 
-    fn snapshot(&self) -> Arc<Snapshot> {
-        Arc::clone(&self.snap.read().unwrap_or_else(|e| e.into_inner()))
+pub fn load(home: &Path) -> Arc<Snapshot> {
+    // One read of the gateway view without a cache, for a command that looks once; empty when state.db cannot be read.
+    let snap = db::open(home).map_err(|e| e.to_string()).and_then(|con| load_snapshot(&con, home).map_err(|e| e.to_string()));
+    Arc::new(snap.unwrap_or_else(|e| {
+        eprintln!("goethe: state.db read failed: {e}");
+        Snapshot::default()
+    }))
+}
+
+fn reloader(home: &Path, db: &Mutex<Option<DbState>>, asked: &AtomicU64, wake: &mpsc::Receiver<()>, tx: &watch::Sender<(u64, Arc<Snapshot>)>) {
+    // Every RECHECK or when asked: note the newest ticket, check data_version, reload on a change, publish; ends when the cache is dropped.
+    loop {
+        let ticket = asked.load(Ordering::SeqCst);
+        let fresh = check(home, db);
+        tx.send_modify(|state| {
+            state.0 = ticket;
+            if let Some(s) = fresh {
+                state.1 = Arc::new(s);
+            }
+        });
+        match wake.recv_timeout(RECHECK) {
+            Err(mpsc::RecvTimeoutError::Disconnected) => return,
+            _ => while wake.try_recv().is_ok() {},
+        }
     }
+}
 
-    fn refresh(&self, force: bool) {
-        // Reload when another connection committed; unforced checks run at most every RECHECK.
-        let now = self.epoch.elapsed().as_millis() as u64 + 1;
-        let last = self.checked_ms.load(Ordering::Relaxed);
-        if !force && last != 0 && now.saturating_sub(last) < RECHECK.as_millis() as u64 {
-            return;
+fn check(home: &Path, db: &Mutex<Option<DbState>>) -> Option<Snapshot> {
+    // A new snapshot when another connection committed since the last one, else None.
+    let mut guard = db.lock().unwrap_or_else(|e| e.into_inner());
+    open_if_needed(&mut guard, home);
+    let state = guard.as_mut()?;
+    let version = match state.con.query_row("PRAGMA data_version", [], |r| r.get::<_, i64>(0)) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("goethe mux: state.db version check failed: {e}");
+            guard.take();
+            return None;
         }
-        self.checked_ms.store(now, Ordering::Relaxed);
-        let mut guard = self.db.lock().unwrap_or_else(|e| e.into_inner());
-        open_if_needed(&mut guard, &self.home);
-        let Some(state) = guard.as_mut() else {
-            return;
-        };
-        let version = match state.con.query_row("PRAGMA data_version", [], |r| r.get::<_, i64>(0)) {
-            Ok(v) => v,
-            Err(e) => {
-                eprintln!("goethe mux: state.db version check failed: {e}");
-                guard.take();
-                return;
-            }
-        };
-        if state.version == Some(version) {
-            return;
+    };
+    if state.version == Some(version) {
+        return None;
+    }
+    match load_snapshot(&state.con, home) {
+        Ok(snap) => {
+            state.version = Some(version);
+            Some(snap)
         }
-        match load_snapshot(&state.con, &self.home) {
-            Ok(snap) => {
-                let mut current = self.snap.write().unwrap_or_else(|e| e.into_inner());
-                let _ = std::mem::replace(&mut *current, Arc::new(snap));
-                state.version = Some(version);
-            }
-            Err(e) => eprintln!("goethe mux: state.db reload failed: {e}"),
+        Err(e) => {
+            eprintln!("goethe mux: state.db reload failed: {e}");
+            None
         }
     }
 }
@@ -413,6 +432,7 @@ fn write_usage(home: &Path, db: &Mutex<Option<DbState>>, pending: &HashMap<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Instant;
 
     #[test]
     fn the_variant_is_the_quantization_else_the_dtype_and_only_tag_characters() {
@@ -435,6 +455,26 @@ mod tests {
         .unwrap();
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_burst_of_unknown_keys_shares_checks_and_still_sees_a_new_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let con = db::open(dir.path()).unwrap();
+        let cache = Arc::new(GatewayCache::open(dir.path()));
+        let start = Instant::now();
+        let misses: Vec<_> = (0..500)
+            .map(|i| {
+                let c = Arc::clone(&cache);
+                tokio::spawn(async move { c.resolve_token(&format!("goethe_sk_unknown{i}")).await.is_none() })
+            })
+            .collect();
+        insert_key(&con, "k1", "goethe_sk_new");
+        assert_eq!(cache.resolve_token("goethe_sk_new").await.unwrap().key_id, "k1", "a key made during the burst works on its first request");
+        for m in misses {
+            assert!(m.await.unwrap());
+        }
+        assert!(start.elapsed() < Duration::from_secs(5), "misses wait for shared checks, not one each");
+    }
+
     fn insert_instance(con: &Connection, id: &str, model: &str, port: i64, status: &str, key: Option<&str>) {
         con.execute(
             "INSERT INTO loaded_instances (instance_id, model_id, pid, pgid, internal_port, gpu_indices,
@@ -445,8 +485,8 @@ mod tests {
         .unwrap();
     }
 
-    #[test]
-    fn a_held_workspace_key_resolves_with_its_limits_and_only_where_it_applies() {
+    #[tokio::test]
+    async fn a_held_workspace_key_resolves_with_its_limits_and_only_where_it_applies() {
         let dir = tempfile::tempdir().unwrap();
         let pk = goethe_proto::testkit::Passkey::new("k1");
         crate::client::remote::pin(dir.path(), pk.trust("u1", goethe_proto::Kind::Trust), "login").unwrap();
@@ -459,36 +499,36 @@ mod tests {
         crate::client::wskeys::receive(dir.path(), "w1", &list).unwrap();
         crate::client::wskeys::set_cluster(dir.path(), Some("c1")).unwrap();
         let cache = GatewayCache::open(dir.path());
-        let k = cache.resolve_token("goethe_ck_aaaaaaaaaaaaaaaa").expect("held and usable here");
+        let k = cache.resolve_token("goethe_ck_aaaaaaaaaaaaaaaa").await.expect("held and usable here");
         assert_eq!((k.key_id.as_str(), k.rpm_limit, k.model_scope.as_deref(), k.is_admin), ("ck-a", 60, Some("org/m"), false));
         assert!(!crate::security::key_expired(&k.expires_at) && crate::security::key_expired(&Some("2001-01-01T00:00:00Z".into())));
-        assert!(cache.resolve_token("goethe_ck_bbbbbbbbbbbbbbbb").is_none(), "another cluster's key");
-        assert!(cache.resolve_token("goethe_ck_oooooooooooooooo").is_none(), "an expired key");
+        assert!(cache.resolve_token("goethe_ck_bbbbbbbbbbbbbbbb").await.is_none(), "another cluster's key");
+        assert!(cache.resolve_token("goethe_ck_oooooooooooooooo").await.is_none(), "an expired key");
         crate::client::wskeys::receive(dir.path(), "w1", &serde_json::json!([])).unwrap();
-        assert!(!cache.exact().keys.contains_key(&token_hash("goethe_ck_aaaaaaaaaaaaaaaa")), "a revoked key stops at once");
+        assert!(!cache.exact().await.keys.contains_key(&token_hash("goethe_ck_aaaaaaaaaaaaaaaa")), "a revoked key stops at once");
     }
 
-    #[test]
-    fn revocation_invalidates_the_cache() {
+    #[tokio::test]
+    async fn revocation_invalidates_the_cache() {
         let dir = tempfile::tempdir().unwrap();
         let other = db::open(dir.path()).unwrap();
         insert_key(&other, "k1", "goethe_sk_one");
         let cache = GatewayCache::open(dir.path());
-        assert_eq!(cache.resolve_token("goethe_sk_one").unwrap().key_id, "k1");
-        assert!(cache.resolve_token("goethe_sk_two").is_none());
+        assert_eq!(cache.resolve_token("goethe_sk_one").await.unwrap().key_id, "k1");
+        assert!(cache.resolve_token("goethe_sk_two").await.is_none());
         insert_key(&other, "k2", "goethe_sk_two");
-        assert_eq!(cache.resolve_token("goethe_sk_two").unwrap().rpm_limit, 5, "a miss rechecks at once");
+        assert_eq!(cache.resolve_token("goethe_sk_two").await.unwrap().rpm_limit, 5, "a miss rechecks at once");
         other.execute("DELETE FROM api_keys WHERE key_id = 'k1'", []).unwrap();
         std::thread::sleep(RECHECK + Duration::from_millis(20));
-        assert!(cache.resolve_token("goethe_sk_one").is_none(), "revoked key must be refused after one recheck");
-        let two = cache.resolve_token("goethe_sk_two").unwrap();
-        assert!(cache.exact().has_key(&two));
+        assert!(cache.resolve_token("goethe_sk_one").await.is_none(), "revoked key must be refused after one recheck");
+        let two = cache.resolve_token("goethe_sk_two").await.unwrap();
+        assert!(cache.exact().await.has_key(&two));
         other.execute("DELETE FROM api_keys WHERE key_id = 'k2'", []).unwrap();
-        assert!(!cache.exact().has_key(&two), "an exact snapshot sees a revocation at once");
+        assert!(!cache.exact().await.has_key(&two), "an exact snapshot sees a revocation at once");
     }
 
-    #[test]
-    fn routes_track_status_and_engine_keys() {
+    #[tokio::test]
+    async fn routes_track_status_and_engine_keys() {
         let dir = tempfile::tempdir().unwrap();
         let other = db::open(dir.path()).unwrap();
         insert_instance(&other, "inst-a", "org/m", 30001, "RUNNING", Some("ek1"));
@@ -498,7 +538,7 @@ mod tests {
             .execute("INSERT INTO model_aliases (alias, model_id) VALUES ('chat', 'org/m')", [])
             .unwrap();
         let cache = GatewayCache::open(dir.path());
-        let snap = cache.exact();
+        let snap = cache.exact().await;
         assert_eq!(snap.resolve_model("chat"), "org/m");
         assert_eq!(snap.routes("org/m").len(), 2);
         assert_eq!(snap.routes("org/m")[0].engine_key.as_deref(), Some("ek1"));
@@ -512,18 +552,18 @@ mod tests {
             .execute("INSERT INTO installed_models (model_id, local_path, architecture, static_vram_gb, kv_bytes_per_token, default_ctx,
                       default_max_conc, default_tp) VALUES ('org/m', 'models/m', 'dense', 1.0, 1, 512, 1, 1)", [])
             .unwrap();
-        assert_eq!(cache.exact().engine("org/m").map(|e| e.id), Some("llama.cpp"));
-        assert_eq!(cache.exact().task("org/m"), Some("embed"), "the card's task, for requests the model cannot answer");
+        assert_eq!(cache.exact().await.engine("org/m").map(|e| e.id), Some("llama.cpp"));
+        assert_eq!(cache.exact().await.task("org/m"), Some("embed"), "the card's task, for requests the model cannot answer");
         other
             .execute("UPDATE loaded_instances SET status = 'DRAINING' WHERE model_id = 'org/m'", [])
             .unwrap();
-        let snap = cache.exact();
+        let snap = cache.exact().await;
         assert!(snap.routes("org/m").iter().all(|r| r.draining));
         assert!(snap.serving_models().is_empty());
     }
 
-    #[test]
-    fn a_missing_or_broken_card_never_fails_the_snapshot() {
+    #[tokio::test]
+    async fn a_missing_or_broken_card_never_fails_the_snapshot() {
         let dir = tempfile::tempdir().unwrap();
         let other = db::open(dir.path()).unwrap();
         let cache = GatewayCache::open(dir.path());
@@ -541,14 +581,14 @@ mod tests {
                           default_max_conc, default_tp) VALUES (?1, ?2, 'dense', 1.0, 1, 512, 1, 1)", [id, path])
                 .unwrap();
         }
-        let snap = cache.exact();
+        let snap = cache.exact().await;
         assert_eq!(snap.engine("org/abs").map(|e| e.id), Some("llama.cpp"), "an absolute local_path");
         assert!(snap.engine("org/gone").is_none() && snap.engine("org/bad").is_none(), "a missing or broken card only drops the check");
         assert_eq!(snap.routes("org/gone").len(), 1, "the snapshot still loads");
     }
 
-    #[test]
-    fn model_ids_win_over_aliases_with_the_same_name() {
+    #[tokio::test]
+    async fn model_ids_win_over_aliases_with_the_same_name() {
         let dir = tempfile::tempdir().unwrap();
         let other = db::open(dir.path()).unwrap();
         insert_instance(&other, "inst-a", "org/big", 30001, "RUNNING", None);
@@ -556,13 +596,13 @@ mod tests {
         other
             .execute("INSERT INTO model_aliases (alias, model_id) VALUES ('org/small', 'org/big')", [])
             .unwrap();
-        let snap = GatewayCache::open(dir.path()).exact();
+        let snap = GatewayCache::open(dir.path()).exact().await;
         assert_eq!(snap.resolve_model("org/small"), "org/small");
         assert_eq!(snap.resolve_model("org/big"), "org/big");
     }
 
-    #[test]
-    fn pattern_alias_resolves_by_longest_literal_prefix() {
+    #[tokio::test]
+    async fn pattern_alias_resolves_by_longest_literal_prefix() {
         let dir = tempfile::tempdir().unwrap();
         let other = db::open(dir.path()).unwrap();
         insert_instance(&other, "inst-a", "org/general", 30003, "RUNNING", None);
@@ -573,14 +613,14 @@ mod tests {
                 [],
             )
             .unwrap();
-        let snap = GatewayCache::open(dir.path()).exact();
+        let snap = GatewayCache::open(dir.path()).exact().await;
         assert_eq!(snap.resolve_model("claude-haiku-4.5"), "org/haiku");
         assert_eq!(snap.resolve_model("claude-opus-4.5"), "org/general");
         assert_eq!(snap.resolve_model("gpt-4"), "gpt-4");
     }
 
-    #[test]
-    fn alias_pairs_includes_exact_and_pattern_entries() {
+    #[tokio::test]
+    async fn alias_pairs_includes_exact_and_pattern_entries() {
         let dir = tempfile::tempdir().unwrap();
         let other = db::open(dir.path()).unwrap();
         insert_instance(&other, "inst-a", "org/haiku", 30005, "RUNNING", None);
@@ -590,17 +630,17 @@ mod tests {
                 [],
             )
             .unwrap();
-        let snap = GatewayCache::open(dir.path()).exact();
+        let snap = GatewayCache::open(dir.path()).exact().await;
         let mut pairs = snap.alias_pairs();
         pairs.sort_unstable();
         assert_eq!(pairs, vec![("claude-haiku-*", "org/haiku"), ("fast", "org/haiku")]);
     }
 
-    #[test]
-    fn usage_writes_are_batched_and_do_not_invalidate() {
+    #[tokio::test]
+    async fn usage_writes_are_batched_and_do_not_invalidate() {
         let dir = tempfile::tempdir().unwrap();
         let cache = GatewayCache::open(dir.path());
-        let _ = cache.exact();
+        let before = cache.exact().await;
         for _ in 0..5 {
             cache.record_usage("k9", 2, 3);
         }
@@ -615,9 +655,6 @@ mod tests {
             assert!(Instant::now() < deadline, "usage never flushed");
             std::thread::sleep(Duration::from_millis(10));
         }
-        let guard = cache.db.lock().unwrap();
-        let state = guard.as_ref().unwrap();
-        let v: i64 = state.con.query_row("PRAGMA data_version", [], |r| r.get(0)).unwrap();
-        assert_eq!(state.version, Some(v), "own usage writes must not force a reload");
+        assert!(Arc::ptr_eq(&before, &cache.exact().await), "own usage writes must not force a reload");
     }
 }
