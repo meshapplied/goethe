@@ -315,9 +315,7 @@ mod tests {
     use std::cell::Cell;
     use std::collections::HashMap;
 
-    fn sha(b: &[u8]) -> String {
-        crate::sha::digest_hex(b)
-    }
+    use crate::sha::digest_hex as sha;
 
     struct PackV {
         bytes: Vec<u8>,

@@ -275,6 +275,34 @@ def lint_leaks() -> None:
                 problems.append(f"{name}:{i}: {kind}")
 
 
+SERVE_PATH_FILES = {
+    "crates/core/src/supervisor.rs",
+    "crates/core/src/supervisor_load.rs",
+    "crates/core/src/supervisor_lifecycle.rs",
+    "crates/goethed/src/mux.rs",
+    "crates/core/src/nginx.rs",
+}
+LITERAL_ERR = re.compile(r'\bErr\(\s*(?:&?format!|")')
+NOT_FAILURES = (
+    "is not an address of this host",
+    "is not a network interface name",
+    "has no IPv4 address on this host",
+    "nothing answers on",
+    "disagrees with",
+    "is listed twice in --gpu",
+    "load cancelled during the retry",
+)
+
+
+def lint_serve_path_errors(path: Path, text: str) -> None:
+    """On the serve path, an Err built from a literal goes through errcode::coded, unless it is a NOT_FAILURES input."""
+    if path.relative_to(ROOT).as_posix() not in SERVE_PATH_FILES:
+        return
+    for i, line in enumerate(text.split("\n#[cfg(test)]\nmod tests")[0].splitlines(), 1):
+        if LITERAL_ERR.search(line) and not any(n in line for n in NOT_FAILURES):
+            flag(path, i, "serve-path Err without an error code: wrap the message in errcode::coded")
+
+
 def lint_test_key() -> None:
     """The test-release-key feature never reaches a shipped binary: not a default, not in a release script or job."""
     name = "test-release-key"
@@ -316,6 +344,8 @@ def main() -> int:
             lint_python(path, text)
         elif path.suffix in {".rs", ".cu", ".cuh", ".cpp", ".h"}:
             lint_clike(path, lines, "//")
+            if path.suffix == ".rs":
+                lint_serve_path_errors(path, text)
         elif path.suffix in {".sh", ".toml", ".conf", ".service", ".tmpl"} or path.name == "Dockerfile":
             lint_shell_like(path, lines)
         elif path.suffix == ".sql":

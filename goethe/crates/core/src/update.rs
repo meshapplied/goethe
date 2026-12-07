@@ -2,6 +2,7 @@
 
 use crate::paths::{ensure_layout, goethe_home};
 use crate::pyenv::{self, Layer};
+use crate::sha::sha256_file;
 use std::cmp::Ordering;
 use std::fs;
 use std::io::Read;
@@ -518,20 +519,6 @@ pub(crate) fn swap_all(staged: &[Staged]) -> Result<(), String> {
         done.push((s, moved));
     }
     Ok(())
-}
-
-pub(crate) fn sha256_file(path: &Path) -> Result<String, String> {
-    let mut f = fs::File::open(path).map_err(|e| e.to_string())?;
-    let mut h = ring::digest::Context::new(&ring::digest::SHA256);
-    let mut buf = [0u8; 65536];
-    loop {
-        let n = f.read(&mut buf).map_err(|e| e.to_string())?;
-        if n == 0 {
-            break;
-        }
-        h.update(&buf[..n]);
-    }
-    Ok(crate::sha::hex(h.finish().as_ref()))
 }
 
 fn restart_goethed(home: &Path) -> Result<(), String> {

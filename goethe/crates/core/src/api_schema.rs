@@ -23,18 +23,19 @@ pub fn base_url(home: &std::path::Path) -> String {
         .find(|a| a.ip.is_ipv4() && crate::snapshot::scope_of(a.ip, crate::netif::is_tunnel(&a.name)) == "vpn")
         .map(|a| a.ip);
     let ip = gateway_ip(&crate::nginx::public_bind(home), vpn, || crate::client::link::lookup_public_ip(home).ok());
-    format!("https://{}/v1", SocketAddr::new(ip, crate::nginx::public_port_u16(home)))
+    format!("{}://{}/v1", crate::nginx::scheme_for(ip), SocketAddr::new(ip, crate::nginx::public_port_u16(home)))
 }
 
 pub fn example(schema: &str, base: &str, model: &str, key: &str) -> Vec<String> {
-    // The lines for one schema: its base URL, a curl request (self-signed certificate, so -k) and the SDK call.
+    // The lines for one schema: its base URL, a curl request (-k skips the self-signed certificate, only needed over TLS) and the SDK call.
     let root = base.trim_end_matches("/v1");
+    let k = if base.starts_with("https://") { "-k " } else { "" };
     let hello = r#"[{"role": "user", "content": "Hello!"}]"#;
     let lines: Vec<String> = match schema {
         "anthropic" => vec![
             format!("Base URL   {root}"),
             String::new(),
-            format!("curl -k {base}/messages \\"),
+            format!("curl {k}{base}/messages \\"),
             format!("  -H \"x-api-key: {key}\" \\"),
             "  -H \"anthropic-version: 2023-06-01\" \\".to_string(),
             "  -H \"Content-Type: application/json\" \\".to_string(),
@@ -47,7 +48,7 @@ pub fn example(schema: &str, base: &str, model: &str, key: &str) -> Vec<String> 
         "litellm" => vec![
             format!("Base URL   {root}"),
             String::new(),
-            format!("curl -k {root}/chat/completions \\"),
+            format!("curl {k}{root}/chat/completions \\"),
             format!("  -H \"x-litellm-api-key: {key}\" \\"),
             "  -H \"Content-Type: application/json\" \\".to_string(),
             format!("  -d '{{\"model\": \"{model}\", \"messages\": {hello}}}'"),
@@ -58,7 +59,7 @@ pub fn example(schema: &str, base: &str, model: &str, key: &str) -> Vec<String> 
         _ => vec![
             format!("Base URL   {base}"),
             String::new(),
-            format!("curl -k {base}/chat/completions \\"),
+            format!("curl {k}{base}/chat/completions \\"),
             format!("  -H \"Authorization: Bearer {key}\" \\"),
             "  -H \"Content-Type: application/json\" \\".to_string(),
             format!("  -d '{{\"model\": \"{model}\", \"messages\": {hello}}}'"),
@@ -97,5 +98,15 @@ mod tests {
         let litellm = text("litellm");
         assert!(litellm.contains("curl -k https://127.0.0.1:8443/chat/completions") && litellm.contains("x-litellm-api-key: API_KEY"));
         assert!(NAMES.iter().all(|n| example(n, base, "m", "k").iter().any(|l| l.contains("\"m\""))));
+    }
+
+    #[test]
+    fn example_skips_the_insecure_flag_on_plain_http() {
+        let base = "http://127.0.0.1:8443/v1";
+        for schema in NAMES {
+            let text = example(schema, base, "MODEL", "API_KEY").join("\n");
+            assert!(text.contains("curl http://"), "{schema}: {text}");
+            assert!(!text.contains("curl -k "), "{schema} is loopback plain HTTP, no -k needed: {text}");
+        }
     }
 }

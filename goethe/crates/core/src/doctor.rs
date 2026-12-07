@@ -8,7 +8,7 @@ use crate::rpc;
 use serde::Serialize;
 use serde_json::json;
 use std::fs;
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpListener;
 use std::process::Stdio;
 use std::path::Path;
 use std::sync::mpsc;
@@ -65,6 +65,30 @@ pub fn run(json: bool, probe_public: bool) -> Result<(), String> {
     Ok(())
 }
 
+pub fn report_text(goethe_version: &str, engine_version: &str, models: usize, gpu: &str, errors: &[(i64, String, String)]) -> String {
+    // goethe doctor --report: a block to paste with error codes, versions and GPU, scrubbed line by line so secrets, tokens, IPs, hostnames and home paths never appear; model ids are counted, not named.
+    let mut lines = vec![format!("goethe {goethe_version}"), format!("goethe-engine {engine_version}"), format!("models installed {models}")];
+    lines.push(format!("gpu {gpu}"));
+    lines.push(format!("errors (last {}):", errors.len()));
+    for (t, code, detail) in errors {
+        lines.push(format!("{t} {code} {detail}"));
+    }
+    lines.iter().map(|l| crate::scrub::scrub(l)).collect::<Vec<_>>().join("\n")
+}
+
+pub fn report(home: &Path) -> String {
+    // Thin I/O shell around report_text: this build's version, the installed goethe-engine, how many models, a GPU summary, and the last 20 errors.
+    let engine = crate::packs::pack_engine_version(home);
+    let models = crate::db::open(home).map(|con| crate::models::disk_gb_by_model(&con).len()).unwrap_or(0);
+    let gpu = match crate::hw::profile(home) {
+        Ok(hw) if !hw.gpus.is_empty() => hw.gpus.iter().map(|g| format!("{} ({} MB)", g.name, g.vram_total_mb)).collect::<Vec<_>>().join(", "),
+        Ok(_) => "none detected".to_string(),
+        Err(e) => format!("unavailable: {e}"),
+    };
+    let errors = crate::errcode::last(home, 20).into_iter().map(|e| (e.t, e.code, e.detail)).collect::<Vec<_>>();
+    report_text(env!("CARGO_PKG_VERSION"), &engine, models, &gpu, &errors)
+}
+
 fn fold_ok(checks: &[Check], all: bool) -> (Vec<&Check>, Vec<&str>) {
     // The rows that need a look (and the hardware row, which says what goethe sees), with the names of the plain OK rows folded away.
     if all {
@@ -107,7 +131,6 @@ const CHECKS: &[(&str, CheckFn)] = &[
     ("py-env", check_pyenv),
     ("ports", check_ports),
     ("goethed", |_| check_goethed()),
-    ("gateway", check_gateway),
     ("network", check_network),
     ("tls", check_tls),
     ("huggingface", check_hf),
@@ -116,6 +139,9 @@ const CHECKS: &[(&str, CheckFn)] = &[
     ("compiler", |_| check_compiler()),
     ("ffmpeg", |_| check_ffmpeg()),
     ("ask_model", check_ask_model),
+    ("gateway", check_gateway),
+    ("exposure", check_exposure),
+    ("cuda", check_cuda_versions),
 ];
 
 const MAC_CHECKS: &[(&str, CheckFn)] = &[
@@ -129,12 +155,13 @@ const MAC_CHECKS: &[(&str, CheckFn)] = &[
     ("environment", |_| check("environment", "OK", "macOS: goethe up adds a LaunchAgent, so goethed starts when you log in")),
     ("ports", check_ports),
     ("goethed", |_| check_goethed()),
-    ("gateway", check_gateway),
     ("network", check_network),
     ("tls", check_tls),
     ("huggingface", check_hf),
     ("registry", check_registry),
     ("ask_model", check_ask_model),
+    ("gateway", check_gateway),
+    ("exposure", check_exposure),
 ];
 
 pub fn mac_hardware_note(chip: &str, arm64: bool, version: &str, limit_mb: u64, free_mb: u64, total_mb: u64) -> (&'static str, String) {
@@ -203,21 +230,29 @@ fn check_llama_cpp(home: &Path) -> Check {
 }
 
 fn collect_checks(home: &Path) -> Vec<Check> {
-    // Run every check in parallel; each result carries the check's fixed name even on timeout.
+    // Run every check, and one 1-token completion per loaded model, in parallel; each result carries the check's fixed name even on timeout.
     let list = if cfg!(target_os = "macos") { MAC_CHECKS } else { CHECKS };
-    let pending: Vec<_> = list
+    let mut pending: Vec<_> = list
         .iter()
         .map(|(name, f)| {
             let h = home.to_path_buf();
             let f = *f;
-            (*name, spawn_check(move || f(&h)))
+            (name.to_string(), spawn_check(move || f(&h)))
         })
         .collect();
+    let models = crate::supervisor::running_models(home);
+    if models.is_empty() {
+        pending.push(("completions".to_string(), spawn_check(|| check("completions", "INFO", "no models loaded"))));
+    }
+    for (id, port, key) in models {
+        let name = format!("completion:{id}");
+        pending.push((name, spawn_check(move || completion_check(&id, &probe_completion(port, &key, &id)))));
+    }
     pending
         .into_iter()
         .map(|(name, rx)| {
-            let mut c = recv_check(rx, name);
-            c.name = name.to_string();
+            let mut c = recv_check(rx, &name);
+            c.name = name;
             c
         })
         .collect()
@@ -762,21 +797,80 @@ fn check_goethed() -> Check {
     }
 }
 
-fn check_gateway(home: &Path) -> Check {
-    let port = read_port(home, "nginx/public_port").unwrap_or(8443);
-    if TcpStream::connect(("127.0.0.1", port)).is_ok() {
-        Check {
-            name: "gateway".into(),
-            status: "OK".into(),
-            hint: format!("127.0.0.1:{port}"),
-        }
-    } else {
-        Check {
-            name: "gateway".into(),
-            status: "WARN".into(),
-            hint: "gateway not listening".into(),
-        }
+pub fn completion_check(model_id: &str, result: &Result<(), String>) -> Check {
+    // One max_tokens:1 completion per loaded model: proves the engine actually answers, not just that a port accepts TCP.
+    match result {
+        Ok(()) => Check { name: format!("completion:{model_id}"), status: "OK".into(), hint: "the engine answered a 1-token request".into() },
+        Err(e) => Check { name: format!("completion:{model_id}"), status: "FAIL".into(), hint: e.clone() },
     }
+}
+
+fn probe_completion(port: u16, key: &str, model_id: &str) -> Result<(), String> {
+    // The engine answers: any reply below 500 counts (an embedding or speech model refuses a chat request, which still proves it serves); no connection, a timeout or a 5xx fails.
+    let agent = ureq::AgentBuilder::new().timeout(CHECK_TIMEOUT).build();
+    let body = json!({"model": model_id, "messages": [{"role": "user", "content": "hi"}], "max_tokens": 1});
+    let mut req = agent.post(&format!("http://127.0.0.1:{port}/v1/chat/completions"));
+    if !key.is_empty() {
+        req = req.set("Authorization", &format!("Bearer {key}"));
+    }
+    match req.send_string(&body.to_string()) {
+        Ok(_) => Ok(()),
+        Err(ureq::Error::Status(code, _)) if code < 500 => Ok(()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+pub fn exposure_row(mode: &str, until: Option<i64>, now: i64, allowlist: Result<usize, String>, port: u16) -> Check {
+    // mode (bind), when public sharing ends, the allowlist size and the public port in one line; an unreadable allowlist is a FAIL, never "0 entries".
+    let sharing = match until {
+        Some(u) if u > now => format!("open for {}s more", u - now),
+        _ => "closed".into(),
+    };
+    match allowlist {
+        Ok(n) => check("exposure", "OK", format!("bind {mode}; public sharing {sharing}; allowlist {n} entries; port {port}")),
+        Err(e) => check("exposure", "FAIL", format!("bind {mode}; public sharing {sharing}; allowlist unreadable: {e}; port {port}")),
+    }
+}
+
+fn check_gateway(home: &Path) -> Check {
+    // Liveness of the public port: the exposure row reports configuration only, this one says whether anything answers.
+    let port = read_port(home, "nginx/public_port").unwrap_or(8443);
+    if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+        check("gateway", "OK", format!("127.0.0.1:{port}"))
+    } else {
+        check("gateway", "WARN", "gateway not listening")
+    }
+}
+
+fn check_exposure(home: &Path) -> Check {
+    let mode = crate::nginx::public_bind(home);
+    let until = crate::public_share::active(home).map(|s| s.until);
+    let allowlist = crate::security::allowlist_list().map(|v| v.len());
+    exposure_row(&mode, until, crate::sys::unix_secs(), allowlist, crate::nginx::public_port_u16(home))
+}
+
+pub fn cuda_versions_row(driver: Option<&str>, python_env: Option<&str>, llama_cpp: Option<&str>) -> Check {
+    // Driver, the Python engine env's CUDA, and llama.cpp's CUDA, read together so a mismatch is one glance.
+    Check {
+        name: "cuda".into(),
+        status: "OK".into(),
+        hint: format!("driver {}; python env {}; llama.cpp {}", driver.unwrap_or("unknown"), python_env.unwrap_or("n/a"), llama_cpp.unwrap_or("n/a")),
+    }
+}
+
+fn check_cuda_versions(home: &Path) -> Check {
+    // The driver's CUDA version from NVML, the CUDA torch was built for in the engine env, and llama.cpp's CUDA 12 runtime when it is installed.
+    let driver = crate::hw::profile(home).ok().and_then(|h| h.host).and_then(|h| h.cuda_driver);
+    let torch = crate::pyenv::site_packages(home).and_then(|s| fs::read_to_string(s.join("torch/version.py")).ok()).and_then(|t| torch_cuda(&t));
+    let llama = crate::engines::llama_cpp::server_bin(home).ok().map(|_| format!("12 ({})", crate::engines::llama_cpp::TAG));
+    cuda_versions_row(driver.as_deref(), torch.as_deref(), llama.as_deref())
+}
+
+fn torch_cuda(version_py: &str) -> Option<String> {
+    // torch/version.py's `cuda = '13.0'` (or `cuda: Optional[str] = '13.0'`); None for a CPU build.
+    let line = version_py.lines().find(|l| l.starts_with("cuda") && l.contains('='))?;
+    let v = line.split('=').nth(1)?.trim().trim_matches(|c| c == '\'' || c == '"');
+    (!v.is_empty() && v != "None").then(|| v.to_string())
 }
 
 fn check_network(home: &Path) -> Check {
@@ -832,14 +926,33 @@ fn check_tls(home: &Path) -> Check {
     check("tls", "OK", end)
 }
 
+pub fn hf_identity_note(whoami: Option<Result<String, String>>) -> String {
+    // Whether a token is set and, when Hugging Face could be asked, the account it belongs to (gated repos follow from that account's grants).
+    match whoami {
+        None => "no HF token set; gated repos need --hf-token at install".to_string(),
+        Some(Ok(account)) => format!("token valid for {account}"),
+        Some(Err(e)) => format!("token not accepted: {e}"),
+    }
+}
+
 fn check_hf(_home: &Path) -> Check {
-    // Anonymous reachability of the Hub; goethe never logs in.
+    // One request within the row's budget: with a token, whoami (reachability and the account at once); without one, an anonymous listing. HF_HUB_OFFLINE=1 makes none.
+    let token = hf::token();
     if hf::offline_mode() {
-        return check("huggingface", "INFO", "HF_HUB_OFFLINE=1");
+        let note = if token.is_some() { "HF token set" } else { "no HF token set" };
+        return check("huggingface", "INFO", format!("HF_HUB_OFFLINE=1; {note}"));
+    }
+    let budget = Duration::from_millis(2500);
+    if let Some(t) = token {
+        return match hf::whoami_within(&t, budget) {
+            Err(e) if e.starts_with("cannot reach") => check("huggingface", "WARN", format!("unreachable: {e}")),
+            Ok(account) => check("huggingface", "OK", format!("reachable; {}", hf_identity_note(Some(Ok(account))))),
+            Err(e) => check("huggingface", "WARN", format!("reachable; {}", hf_identity_note(Some(Err(e))))),
+        };
     }
     let url = format!("{}/api/models?limit=1", hf::hf_endpoint());
-    match crate::net::agent().get(&url).timeout(Duration::from_secs(3)).call() {
-        Ok(_) | Err(ureq::Error::Status(..)) => check("huggingface", "OK", format!("reachable (anonymous; gated repos: {})", hf::GATED_WAYS)),
+    match crate::net::agent().get(&url).timeout(budget).call() {
+        Ok(_) | Err(ureq::Error::Status(..)) => check("huggingface", "OK", format!("reachable (anonymous; gated repos: {}); {}", hf::GATED_WAYS, hf_identity_note(None))),
         Err(e) => check("huggingface", "WARN", format!("unreachable: {e}")),
     }
 }
@@ -912,6 +1025,64 @@ mod tests {
     }
 
     #[test]
+    fn report_text_redacts_secrets_and_keeps_codes_and_versions() {
+        let errors = vec![
+            (1700000000i64, "MODEL_LOAD".to_string(), "engine exited on 10.1.2.3 reading /home/user/models/x with hf_abcdefghijklmnopqrstuvwxyz".to_string()),
+            (1700000100i64, "DOCTOR_DISK".to_string(), "disk full".to_string()),
+        ];
+        let text = report_text("0.3.9", "0.5.0", 2, "NVIDIA H100 (81920 MB)", &errors);
+        assert!(text.contains("goethe 0.3.9") && text.contains("goethe-engine 0.5.0") && text.contains("models installed 2") && text.contains("gpu NVIDIA H100"));
+        assert!(text.contains("MODEL_LOAD") && text.contains("DOCTOR_DISK"), "{text}");
+        assert!(!text.contains("10.1.2.3") && !text.contains("/home/user/models") && !text.contains("hf_abcdefghijklmnopqrstuvwxyz"), "{text}");
+        assert!(text.contains("<ip>") && text.contains("<path>") && text.contains("<secret>"), "{text}");
+    }
+
+    #[test]
+    fn completion_check_reports_ok_or_the_failure() {
+        let ok = completion_check("org/m", &Ok(()));
+        assert_eq!((ok.name.as_str(), ok.status.as_str()), ("completion:org/m", "OK"));
+        let fail = completion_check("org/m", &Err("connection refused".to_string()));
+        assert_eq!((fail.status.as_str(), fail.hint.as_str()), ("FAIL", "connection refused"));
+    }
+
+    #[test]
+    fn a_refused_request_still_proves_the_engine_serves_but_a_5xx_does_not() {
+        let port = |m: &crate::client::api::mock::Mock| m.url.rsplit(':').next().unwrap().parse::<u16>().unwrap();
+        let refused = crate::client::api::mock::serve(vec![(400, "{}".into())]);
+        assert_eq!(probe_completion(port(&refused), "k", "embed-model"), Ok(()), "an embedding model refusing chat is alive");
+        let broken = crate::client::api::mock::serve(vec![(503, "{}".into())]);
+        assert!(probe_completion(port(&broken), "k", "m").is_err());
+    }
+
+    #[test]
+    fn exposure_row_says_open_or_closed() {
+        let open = exposure_row("0.0.0.0", Some(2000), 1000, Ok(3), 8443);
+        assert!(open.hint.contains("bind 0.0.0.0") && open.hint.contains("open for 1000s more") && open.hint.contains("allowlist 3 entries") && open.hint.contains("port 8443"), "{}", open.hint);
+        let closed_past = exposure_row("127.0.0.1", Some(500), 1000, Ok(0), 8443);
+        assert!(closed_past.hint.contains("public sharing closed"), "{}", closed_past.hint);
+        let never = exposure_row("127.0.0.1", None, 1000, Ok(0), 8443);
+        assert!(never.hint.contains("public sharing closed"), "{}", never.hint);
+        assert_eq!(exposure_row("127.0.0.1", None, 1000, Err("db locked".into()), 8443).status, "FAIL", "an unreadable allowlist is not an empty one");
+    }
+
+    #[test]
+    fn cuda_versions_row_names_every_source_or_unknown() {
+        let full = cuda_versions_row(Some("580.1"), Some("12.6"), Some("12.4"));
+        assert_eq!(full.hint, "driver 580.1; python env 12.6; llama.cpp 12.4");
+        let none = cuda_versions_row(None, None, None);
+        assert_eq!(none.hint, "driver unknown; python env n/a; llama.cpp n/a");
+        assert_eq!(torch_cuda("__version__ = '2.9.0+cu130'\ncuda: Optional[str] = '13.0'\n").as_deref(), Some("13.0"));
+        assert_eq!(torch_cuda("cuda = None\n"), None, "a CPU build has no CUDA");
+    }
+
+    #[test]
+    fn hf_identity_note_covers_no_token_valid_and_invalid() {
+        assert!(hf_identity_note(None).contains("no HF token set"));
+        assert_eq!(hf_identity_note(Some(Ok("alice".to_string()))), "token valid for alice");
+        assert!(hf_identity_note(Some(Err("401".to_string()))).contains("not accepted: 401"));
+    }
+
+    #[test]
     fn a_mac_needs_apple_silicon_and_macos_14() {
         let (st, text) = mac_hardware_note("Apple M3 Max (40-core GPU)", true, "15.1", 48 * 1024, 40 * 1024, 64 * 1024);
         assert_eq!(st, "OK");
@@ -950,6 +1121,7 @@ mod tests {
         assert_eq!(platform_note(Link::Linked { workspace: "w".into(), revoked: false, heartbeat: "OK".into(), ok: true }).0, "OK");
         assert_eq!(platform_note(Link::Linked { workspace: "w".into(), revoked: true, heartbeat: String::new(), ok: false }).0, "WARN");
         assert!(CHECKS.iter().any(|(n, _)| *n == "driver") && CHECKS.iter().any(|(n, _)| *n == "console"));
+        assert!(CHECKS.iter().chain(MAC_CHECKS).filter(|(n, _)| *n == "gateway").count() == 2, "doctor must probe the gateway on Linux and macOS");
     }
 
     #[test]

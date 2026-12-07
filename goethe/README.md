@@ -33,7 +33,7 @@ Or step by step:
     goethe api keys create me --raw       # prints the API key once
     goethe status                         # running or not, API URL, key names and ids
 
-    curl -k https://127.0.0.1:8443/v1/chat/completions \
+    curl http://127.0.0.1:8443/v1/chat/completions \
       -H "Authorization: Bearer <key>" -H "Content-Type: application/json" \
       -d '{"model":"<model_id>","messages":[{"role":"user","content":"hi"}],"max_tokens":32}'
 
@@ -107,15 +107,15 @@ Loaded models are restored after a daemon restart or reboot unless you unloaded 
 
 ## Security
 
-- The public gateway (nginx, TLS, self-signed by default) allows only addresses added with `goethe api allow add <cidr>` (`goethe api allow remove <cidr>` removes one, plain `goethe api allow` lists them).
+- The public gateway (nginx) speaks plain HTTP on loopback (127.0.0.1, the default bind: no `-k` or `--cacert` needed) whatever the bind, and TLS with a self-signed certificate on every other address; a `0.0.0.0` bind is TLS on the LAN, VPN and public addresses and plain on 127.0.0.1. It allows only addresses added with `goethe api allow add <cidr>` (`goethe api allow remove <cidr>` removes one, plain `goethe api allow` lists them).
 - It listens on 127.0.0.1 unless you run `goethe api expose 0.0.0.0` (or one IP address of this host); `goethe api expose local` closes it again and `goethe api expose` shows bind, port, URL and allowlist size. Moving between loopback and 0.0.0.0 restarts nginx (a few seconds without the gateway); plain `goethe api domain` explains the setup and `goethe api domain check <domain>` verifies it.
 - API keys: `goethe api keys create <name> [--rpm N] [--expires 30d] [--models a,b] [--admin] [--raw]`, `goethe api keys`, `goethe api keys revoke <id>`. Keys are stored hashed; usage per key is counted. `--rpm` defaults to 120; `--rpm 0` means unlimited and `goethe api keys` shows it as `unlimited`. An empty name or `--models` is refused.
 - A key with `--models` sees only those models in `/v1/models`. Requests for any other model, or for a model that is not loaded, get 404 `Model Not Found`.
 - Health: `/health` (public), `/health/ready?model=<id>` (200 only when that model's engine answers), `/health/admin` (admin key only; other callers get 404) returns GPU VRAM, instances with in-flight counts, and inactive models.
 - Engines listen on loopback only and each one gets its own random API key, so a local process cannot use an engine without going through the gateway. SGLang refuses keys with `--tokenizer-worker-num` above 1; such engines run keyless (still loopback only).
-- nginx limits every client address on all routes (100 requests/s, burst 200, 512 open connections by default; `GOETHE_GATEWAY_RATE_PER_IP` and `GOETHE_GATEWAY_CONN_PER_IP` change them); per-key `--rpm` limits are enforced in the mux. Request bodies are capped at `GOETHE_MAX_BODY_MB` (default 10). Errors are OpenAI-style JSON, Anthropic-style on `/v1/messages`. Public routes are the OpenAI ones (`/v1/chat/completions`, `/v1/completions`, `/v1/responses`, `/v1/embeddings`, `/v1/rerank`, `/v1/models`), Anthropic `/v1/messages` and LiteLLM's spellings (the same routes without `/v1`, `/model/info`, `/model_group/info`, `/health/liveliness`, `/health/readiness`); keys are read from `Authorization: Bearer`, `x-litellm-api-key`, `x-api-key` or `api-key`. `/metrics` stays on loopback.
+- nginx limits every client address on all routes (100 requests/s, burst 200, 512 open connections by default; `GOETHE_GATEWAY_RATE_PER_IP` and `GOETHE_GATEWAY_CONN_PER_IP` change them); per-key `--rpm` limits are enforced in the mux. Request bodies are capped at `GOETHE_MAX_BODY_MB` (default 10). Errors are OpenAI-style JSON, Anthropic-style on `/v1/messages`. Public routes are the OpenAI ones (`/v1/chat/completions`, `/v1/completions`, `/v1/responses`, `/v1/embeddings`, `/v1/rerank`, `/v1/models`), Anthropic `/v1/messages` and LiteLLM's spellings (the same routes without `/v1`, `/model/info`, `/model_group/info`, `/health/liveliness`, `/health/readiness`); keys are read from `Authorization: Bearer`, `x-litellm-api-key`, `x-api-key` or `api-key`. `/metrics` is served on loopback, and through the gateway only to an admin key.
 - Installer: `install.sh` checks the machine (glibc 2.30+ or macOS 14+ on Apple Silicon), verifies the signed `SHA256SUMS` with `openssl` and the downloaded `goethe` against it, then runs `goethe setup`, which places goethed and goethe's own nginx, writes `goethe.env` (only settings that differ from the defaults), links `goethe` and `goethed` onto PATH and offers `goethe doctor --fix` and the platform login. Releases are also served under `/v/<version>/`; `GOETHE_VERSION` pins one.
-- Prometheus metrics at `http://127.0.0.1:<mux port>/metrics` on loopback only.
+- Prometheus metrics at `http://127.0.0.1:<mux port>/metrics` on loopback, or at the gateway's `/metrics` with an admin key (`goethe api keys create NAME --admin`).
 
 ## Registry
 

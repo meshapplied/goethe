@@ -173,6 +173,12 @@ pub(super) enum Startup {
     PortTaken(String),
 }
 
+pub fn running_models(home: &Path) -> Vec<(String, u16, String)> {
+    // model_id, loopback port and engine key of every RUNNING instance, for goethe doctor's per-model completion check.
+    let Ok(con) = db::open(home) else { return Vec::new() };
+    insts(&con, "status = 'RUNNING'", &[]).unwrap_or_default().into_iter().map(|i| (i.model_id, i.port, i.engine_key)).collect()
+}
+
 pub(super) fn insts(con: &Connection, filter: &str, args: &[&dyn ToSql]) -> rusqlite::Result<Vec<Inst>> {
     // Instance rows matching a WHERE clause, with identity, GPUs and engine key parsed; any bad row is an error.
     let sql = format!(
@@ -754,7 +760,7 @@ pub(super) fn next_port(con: &Connection, lo: u16, hi: u16) -> Result<u16, Strin
             return Ok(port);
         }
     }
-    Err(format!("no free engine port in {lo}-{hi}; set GOETHE_ENGINE_PORTS=<lo>-<hi>"))
+    Err(crate::errcode::coded(crate::errcode::Code::ModelLoad, format!("no free engine port in {lo}-{hi}; set GOETHE_ENGINE_PORTS=<lo>-<hi>")))
 }
 
 fn get(port: u16, path: &str, key: &str, timeout_secs: u64) -> Option<ureq::Response> {
@@ -822,10 +828,17 @@ pub(super) fn log_file_len(path: &Path) -> u64 {
 }
 
 fn report_exit(home: &Path, i: &Inst) {
-    // ENGINE_EXIT for an engine that ended while RUNNING: how it ended and the end of its log, scrubbed.
+    // ENGINE_EXIT or ENGINE_OOM for an engine that ended while RUNNING: how it ended and the end of its log, scrubbed.
     let how = i.identity.as_ref().and_then(|id| proc_ident::take_exit(id.pid)).unwrap_or_else(|| "exit status unknown".into());
     let log = crate::logs::tail_text(home, &i.instance_id, 20).unwrap_or_default();
-    crate::errcode::record_at(home, crate::errcode::Code::EngineExit, &exit_detail(&i.model_id, &how, &log));
+    crate::errcode::record_at(home, exit_code(&how, &log), &exit_detail(&i.model_id, &how, &log));
+}
+
+fn exit_code(how: &str, log: &str) -> crate::errcode::Code {
+    // Out of memory: SIGKILL (the kernel OOM killer's signature), or a CUDA out-of-memory error at the end of the engine's log.
+    let lower = log.to_ascii_lowercase();
+    let cuda_oom = lower.contains("out of memory") || lower.contains("outofmemoryerror");
+    if how == "signal 9" || cuda_oom { crate::errcode::Code::EngineOom } else { crate::errcode::Code::EngineExit }
 }
 
 fn exit_detail(model: &str, how: &str, log: &str) -> String {
@@ -1140,6 +1153,14 @@ mod tests {
         let long: String = (1..=20).map(|n| format!("{n} {}\n", "x".repeat(60))).collect();
         let d = exit_detail("org/m", "exit status 1", &long);
         assert!(d.chars().count() < crate::scrub::MAX_CHARS && d.ends_with(&"x".repeat(60)) && d.contains("| 20 "), "the newest lines are kept: {d}");
+    }
+
+    #[test]
+    fn exit_code_flags_sigkill_as_oom() {
+        assert_eq!(exit_code("signal 9", ""), crate::errcode::Code::EngineOom);
+        assert_eq!(exit_code("signal 11", ""), crate::errcode::Code::EngineExit);
+        assert_eq!(exit_code("exit status 1", "ValueError: bad config"), crate::errcode::Code::EngineExit);
+        assert_eq!(exit_code("exit status 1", "torch.OutOfMemoryError: CUDA out of memory. Tried to allocate"), crate::errcode::Code::EngineOom);
     }
 
     #[test]

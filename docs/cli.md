@@ -440,6 +440,8 @@ Checks the machine and the setup: GPU and driver, compiler, FFmpeg, Python envir
 | `--hardware` | Print the hardware profile instead of the checks |
 | `--fix` | Fix what doctor finds on this machine (NVIDIA driver, CUDA forward compatibility, a C++ compiler), asking before each change |
 | `--yes` | With `--fix`, make every change without asking |
+| `--explain CODE` | Print what an error code means and the next step, e.g. `MODEL_FIT`; the full table is `docs/errors.md` |
+| `--report` | Print a redacted block to paste when asking for help: error codes, versions, GPU, the last 20 errors |
 
 ## Settings
 
@@ -509,7 +511,7 @@ Prints the version, and the upgrade command when a newer version is available. `
 
 ## Console
 
-Linking is optional. A node that is not linked never contacts the console. A linked node's goethed sends a health snapshot every 10 seconds, and right after a model loads or unloads: OS, environment (bare metal, VM, container, cloud), the address scopes it has (no addresses), whether the gateway and the public gateway are open and their ports, GPUs with memory use, installed and loaded models, the node's API key inventory (id, prefix, model scope, expiry; the names are sealed, the raw key never leaves), the finished minutes of the [usage log](#usage-log) the console has not confirmed yet (per model, GPU and host; never per API key, never prompt or reply text), and error rows. It never sends API key secrets, engine keys, prompts, traces, environment variables or command lines. Inference never depends on the console.
+Linking is optional. A node that is not linked never sends heartbeats or analytics to the console, but it still reaches other Goethe services on its own: Hugging Face (`huggingface.co`, or `HF_ENDPOINT`) to download model weights, `pkg.goethe.sh` (or `GOETHE_PKG_URL`/`GOETHE_REGISTRY_URL`) for updates and the signed kernel pack index used to install packs, and the platform's `/api/ip` (or `GOETHE_PUBLIC_IP_URL`) to learn its public address when opening the public gateway (`goethe api share`). None of these calls require a link. A linked node's goethed also sends a health snapshot every 10 seconds, and right after a model loads or unloads: OS, environment (bare metal, VM, container, cloud), the address scopes it has (no addresses), whether the gateway and the public gateway are open and their ports, GPUs with memory use, installed and loaded models, the node's API key inventory (id, prefix, model scope, expiry; the names are sealed, the raw key never leaves), the finished minutes of the [usage log](#usage-log) the console has not confirmed yet (per model, GPU and host; never per API key, never prompt or reply text), and error rows. It never sends API key secrets, engine keys, prompts, traces, environment variables or command lines. Inference never depends on the console.
 
 ### Usage log
 
@@ -523,11 +525,11 @@ Links this node to a workspace. Prints a link and a code, then waits until the l
 
 | Option | Description |
 |---|---|
-| `--authkey <msh_ak_...>` | Link without a browser, with an auth key from the console; `--authkey -` reads it from stdin so it stays out of the process list |
+| `--authkey <msh_ak_...>` | Link without a browser, with an auth key from the console (single use, valid for at most an hour); `--authkey -` reads it from stdin so it stays out of shell history and the process list |
 | `--lifetime <when>` | How long the login lasts: `never`, or a time such as `12h`, `30d` or `4w`. On a linked node it only changes that |
 | `--platform-url <url>` | Another console URL (default: `GOETHE_PLATFORM_URL`, else `https://goethe.sh`). Must be HTTPS; plain HTTP only for `localhost` and `*.localhost` |
 
-The installer takes the same flags: `curl -fsSL .../install.sh | bash -s -- --authkey msh_ak_...` (or `GOETHE_AUTHKEY=...`).
+The installer takes the same flags: `curl -fsSL .../install.sh | bash -s -- --authkey msh_ak_...` (or `GOETHE_AUTHKEY=...`); the installer then hands the key to `goethe login` on stdin.
 
 A link pins one person's key, so the console's commands and workspace key are trusted from the start: with a browser login, the approver's; with an auth key, the key of the person who made it, from the pairing they signed when making it. Both are checked on the node before anything is pinned, and `goethe login` prints the fingerprint to compare with the console. An auth key made before pairings existed pins nobody; pin someone with `goethe remote trust add`.
 

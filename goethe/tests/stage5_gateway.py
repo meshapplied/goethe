@@ -135,7 +135,7 @@ def main() -> None:
 
 def _gateway(goethe: Path, home: Path, gpu: int, g2: int) -> None:
     """All gateway scenarios against one goethed and its nginx."""
-    base = f"https://127.0.0.1:{test_public_port(home)}"
+    base = f"http://127.0.0.1:{test_public_port(home)}"
     ensure_nginx(home)
     make_tls_certs(home)
     ma, mb = home / "models" / "org__ma", home / "models" / "org__mb"

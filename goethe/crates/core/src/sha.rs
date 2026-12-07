@@ -16,6 +16,21 @@ pub fn digest_hex(bytes: &[u8]) -> String {
     hex(&digest(&[bytes]))
 }
 
+pub fn sha256_file(path: &std::path::Path) -> Result<String, String> {
+    use std::io::Read;
+    let mut f = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let mut h = ring::digest::Context::new(&ring::digest::SHA256);
+    let mut buf = [0u8; 65536];
+    loop {
+        let n = f.read(&mut buf).map_err(|e| e.to_string())?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+    }
+    Ok(hex(h.finish().as_ref()))
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
