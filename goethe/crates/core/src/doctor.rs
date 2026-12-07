@@ -24,15 +24,46 @@ pub struct Check {
     pub hint: String,
 }
 
-pub fn run(json: bool, probe_public: bool) -> Result<(), String> {
-    let home = goethe_home();
-    let checks = collect_checks(&home);
-    let fail = checks.iter().any(|c| c.status == "FAIL");
+fn record_problems(checks: &[Check]) {
+    // Every WARN or FAIL row that has an error code goes to errors.log.
     for c in checks.iter().filter(|c| c.status == "FAIL" || c.status == "WARN") {
         if let Some(code) = crate::errcode::Code::for_check(&c.name) {
             crate::errcode::record(code, &c.hint);
         }
     }
+}
+
+pub fn run_model(model_id: &str, deep: bool, json: bool) -> Result<(), String> {
+    // goethe doctor MODEL: the model's rows (and the CUDA kernel row with --deep) as one table or one JSON array; exit 1 on a FAIL.
+    let home = goethe_home();
+    let mut checks = model(&home, model_id);
+    if deep {
+        checks.push(cuda_kernel_check(&home));
+    }
+    record_problems(&checks);
+    if json {
+        println!("{}", serde_json::to_string_pretty(&checks).map_err(|e| e.to_string())?);
+    } else {
+        let mut table = crate::term::Table::new(&["CHECK", "STATUS", "DETAIL"]);
+        for c in &checks {
+            table.row(vec![c.name.clone(), crate::term::status(&c.status), c.hint.clone()]);
+        }
+        table.print();
+    }
+    if checks.iter().any(|c| c.status == "FAIL") {
+        std::process::exit(1);
+    }
+    Ok(())
+}
+
+pub fn run(json: bool, probe_public: bool, deep: bool) -> Result<(), String> {
+    let home = goethe_home();
+    let mut checks = collect_checks(&home);
+    if deep {
+        checks.push(cuda_kernel_check(&home));
+    }
+    let fail = checks.iter().any(|c| c.status == "FAIL");
+    record_problems(&checks);
     if json {
         println!("{}", serde_json::to_string_pretty(&checks).map_err(|e| e.to_string())?);
     } else {
@@ -65,7 +96,7 @@ pub fn run(json: bool, probe_public: bool) -> Result<(), String> {
     Ok(())
 }
 
-pub fn report_text(goethe_version: &str, engine_version: &str, models: usize, gpu: &str, errors: &[(i64, String, String)]) -> String {
+fn report_text(goethe_version: &str, engine_version: &str, models: usize, gpu: &str, errors: &[(i64, String, String)]) -> String {
     // goethe doctor --report: a block to paste with error codes, versions and GPU, scrubbed line by line so secrets, tokens, IPs, hostnames and home paths never appear; model ids are counted, not named.
     let mut lines = vec![format!("goethe {goethe_version}"), format!("goethe-engine {engine_version}"), format!("models installed {models}")];
     lines.push(format!("gpu {gpu}"));
@@ -87,6 +118,127 @@ pub fn report(home: &Path) -> String {
     };
     let errors = crate::errcode::last(home, 20).into_iter().map(|e| (e.t, e.code, e.detail)).collect::<Vec<_>>();
     report_text(env!("CARGO_PKG_VERSION"), &engine, models, &gpu, &errors)
+}
+
+fn model(home: &Path, model_id: &str) -> Vec<Check> {
+    // One block for a model: its kernel pack for this GPU arch and tier, whether a login is needed, and whether it fits.
+    vec![model_pack_check(home, model_id), model_login_check(home), model_fit_check(home, model_id)]
+}
+
+fn model_pack_check(home: &Path, model_id: &str) -> Check {
+    let archs = crate::packs::local_archs(home);
+    match crate::packs::catalog(home) {
+        None => Check { name: "model_pack".into(), status: "WARN".into(), hint: "pack index unreachable".into() },
+        Some(ix) => match crate::packs::entries(&ix, &archs, |r| r.eq_ignore_ascii_case(model_id)).into_iter().next() {
+            Some(e) => Check { name: "model_pack".into(), status: "OK".into(), hint: format!("{} ({})", e.offer.arch, if e.untested { "untested" } else { "base" }) },
+            None => Check { name: "model_pack".into(), status: "WARN".into(), hint: "no kernel pack for this machine's GPU architecture".into() },
+        },
+    }
+}
+
+fn model_login_check(home: &Path) -> Check {
+    let linked = crate::client::link::load_credentials(home).ok().flatten().is_some();
+    Check {
+        name: "model_login".into(),
+        status: if linked { "OK".into() } else { "WARN".into() },
+        hint: if linked { "node is logged in to the console".into() } else { "node is not logged in; some kernel packs need goethe login".into() },
+    }
+}
+
+fn model_fit_check(home: &Path, model_id: &str) -> Check {
+    let reg = match fetch(&registry_url()) {
+        Ok(r) => r,
+        Err(e) => return Check { name: "model_fit".into(), status: "WARN".into(), hint: format!("registry unreachable: {e}") },
+    };
+    let Some(m) = crate::registry::find_model(&reg, model_id) else {
+        return Check { name: "model_fit".into(), status: "WARN".into(), hint: "not in the registry; fit not checked".into() };
+    };
+    let hw = match crate::hw::profile(home) {
+        Ok(hw) => hw,
+        Err(e) => return Check { name: "model_fit".into(), status: "WARN".into(), hint: format!("hardware profile unavailable: {e}") },
+    };
+    let view = crate::recommend::View::capacity(home, hw);
+    let input = crate::recommend::registry_input(m);
+    match view.fit(model_id, &input, None) {
+        Ok(fit) => Check { name: "model_fit".into(), status: "OK".into(), hint: fit.describe(&input) },
+        Err(why) => Check { name: "model_fit".into(), status: "FAIL".into(), hint: why },
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KernelVerdict {
+    Ok,
+    Warn,
+    Skip,
+}
+
+fn kernel_verdict(has_gpu: bool, has_torch: bool, probe: impl FnOnce() -> Result<(), String>) -> (KernelVerdict, Option<String>) {
+    // Pure decision: no GPU, or no engine layer with torch yet, skips (not a failure); otherwise the probe runs and WARNs on failure.
+    if !has_gpu || !has_torch {
+        return (KernelVerdict::Skip, None);
+    }
+    match probe() {
+        Ok(()) => (KernelVerdict::Ok, None),
+        Err(e) => (KernelVerdict::Warn, Some(e)),
+    }
+}
+
+const KERNEL_PROBE_PY: &str = "import torch\ntorch.cuda.init()\na = torch.ones(1, device='cuda') * 2\nassert float(a.sum()) == 2.0\n";
+
+fn cuda_kernel_check(home: &Path) -> Check {
+    let has_gpu = crate::hw::profile(home).map(|hw| !hw.gpus.is_empty()).unwrap_or(false);
+    let has_torch = pyenv::has(home, pyenv::Layer::Engine) || pyenv::has(home, pyenv::Layer::Sglang);
+    let (verdict, detail) = kernel_verdict(has_gpu, has_torch, || run_kernel_probe(home));
+    match verdict {
+        KernelVerdict::Ok => Check { name: "cuda_kernel".into(), status: "OK".into(), hint: "a CUDA kernel ran in the engine's Python environment".into() },
+        KernelVerdict::Skip if !has_gpu => Check { name: "cuda_kernel".into(), status: "INFO".into(), hint: "no GPU on this machine; skipped".into() },
+        KernelVerdict::Skip => Check { name: "cuda_kernel".into(), status: "INFO".into(), hint: "no engine layer with torch installed yet; skipped".into() },
+        KernelVerdict::Warn => Check { name: "cuda_kernel".into(), status: "WARN".into(), hint: detail.unwrap_or_default() },
+    }
+}
+
+const KERNEL_PROBE_TIMEOUT: Duration = Duration::from_secs(120);
+
+fn run_kernel_probe(home: &Path) -> Result<(), String> {
+    // The engine env's python runs the probe with stderr to a temp file; a probe that hangs (a wedged driver) is killed after KERNEL_PROBE_TIMEOUT.
+    if pyenv::site_packages(home).is_none() {
+        return Err("no engine Python environment is installed; run goethe install MODEL first".to_string());
+    }
+    let python = home.join("py-env/bin/python");
+    let dir = crate::paths::private_temp_dir("goethe-deep")?;
+    let probe = run_probe_in(&python, &dir);
+    let _ = fs::remove_dir_all(&dir);
+    probe
+}
+
+fn run_probe_in(python: &Path, dir: &Path) -> Result<(), String> {
+    // One probe run, stderr kept in dir so a long traceback can never block the child on a full pipe.
+    let log = dir.join("stderr");
+    let err = fs::File::create(&log).map_err(|e| e.to_string())?;
+    let mut child = std::process::Command::new(python)
+        .args(["-c", KERNEL_PROBE_PY])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(err)
+        .spawn()
+        .map_err(|e| format!("could not run {}: {e}", python.display()))?;
+    let deadline = std::time::Instant::now() + KERNEL_PROBE_TIMEOUT;
+    let status = loop {
+        if let Some(s) = child.try_wait().map_err(|e| e.to_string())? {
+            break s;
+        }
+        if std::time::Instant::now() > deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!("the probe did not finish within {}s", KERNEL_PROBE_TIMEOUT.as_secs()));
+        }
+        thread::sleep(Duration::from_millis(200));
+    };
+    if status.success() {
+        return Ok(());
+    }
+    let text = fs::read_to_string(&log).unwrap_or_default();
+    Err(text.lines().next_back().unwrap_or("the probe failed").to_string())
 }
 
 fn fold_ok(checks: &[Check], all: bool) -> (Vec<&Check>, Vec<&str>) {
@@ -183,7 +335,8 @@ pub fn mac_hardware_note(chip: &str, arm64: bool, version: &str, limit_mb: u64, 
     ("OK", text)
 }
 
-pub fn mac_memory_warning(free_mb: u64, smallest: Option<(f64, &str)>) -> Option<String> {
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn mac_memory_warning(free_mb: u64, smallest: Option<(f64, &str)>) -> Option<String> {
     // RAM and GPU memory are one pool on a Mac, so the only memory warning is: even the smallest installed model does not fit now.
     let (weights_gb, id) = smallest?;
     let need = weights_gb + crate::calc::LIGHT_OVERHEAD_GB;
@@ -797,7 +950,7 @@ fn check_goethed() -> Check {
     }
 }
 
-pub fn completion_check(model_id: &str, result: &Result<(), String>) -> Check {
+fn completion_check(model_id: &str, result: &Result<(), String>) -> Check {
     // One max_tokens:1 completion per loaded model: proves the engine actually answers, not just that a port accepts TCP.
     match result {
         Ok(()) => Check { name: format!("completion:{model_id}"), status: "OK".into(), hint: "the engine answered a 1-token request".into() },
@@ -820,7 +973,7 @@ fn probe_completion(port: u16, key: &str, model_id: &str) -> Result<(), String> 
     }
 }
 
-pub fn exposure_row(mode: &str, until: Option<i64>, now: i64, allowlist: Result<usize, String>, port: u16) -> Check {
+fn exposure_row(mode: &str, until: Option<i64>, now: i64, allowlist: Result<usize, String>, port: u16) -> Check {
     // mode (bind), when public sharing ends, the allowlist size and the public port in one line; an unreadable allowlist is a FAIL, never "0 entries".
     let sharing = match until {
         Some(u) if u > now => format!("open for {}s more", u - now),
@@ -849,7 +1002,7 @@ fn check_exposure(home: &Path) -> Check {
     exposure_row(&mode, until, crate::sys::unix_secs(), allowlist, crate::nginx::public_port_u16(home))
 }
 
-pub fn cuda_versions_row(driver: Option<&str>, python_env: Option<&str>, llama_cpp: Option<&str>) -> Check {
+fn cuda_versions_row(driver: Option<&str>, python_env: Option<&str>, llama_cpp: Option<&str>) -> Check {
     // Driver, the Python engine env's CUDA, and llama.cpp's CUDA, read together so a mismatch is one glance.
     Check {
         name: "cuda".into(),
@@ -926,7 +1079,7 @@ fn check_tls(home: &Path) -> Check {
     check("tls", "OK", end)
 }
 
-pub fn hf_identity_note(whoami: Option<Result<String, String>>) -> String {
+fn hf_identity_note(whoami: Option<Result<String, String>>) -> String {
     // Whether a token is set and, when Hugging Face could be asked, the account it belongs to (gated repos follow from that account's grants).
     match whoami {
         None => "no HF token set; gated repos need --hf-token at install".to_string(),
@@ -1198,5 +1351,36 @@ mod tests {
         assert_eq!(check_ask_model(home.path()).status, "WARN", "another format version");
         fs::write(&p, [b"GASK".as_slice(), &1u32.to_le_bytes(), &[0u8; 32]].concat()).unwrap();
         assert_eq!(check_ask_model(home.path()).status, "OK");
+    }
+
+    #[test]
+    fn kernel_verdict_skips_without_a_gpu_and_never_probes() {
+        let (v, detail) = kernel_verdict(false, true, || panic!("a probe must not run without a GPU"));
+        assert_eq!(v, KernelVerdict::Skip);
+        assert_eq!(detail, None);
+        let (v, _) = kernel_verdict(true, false, || panic!("a probe must not run without torch"));
+        assert_eq!(v, KernelVerdict::Skip, "only the base layer: nothing to run the probe with");
+    }
+
+    #[test]
+    fn kernel_verdict_warns_on_a_failed_probe_and_oks_a_working_one() {
+        let (v, detail) = kernel_verdict(true, true, || Err("kernel did not compile".to_string()));
+        assert_eq!(v, KernelVerdict::Warn);
+        assert_eq!(detail.as_deref(), Some("kernel did not compile"));
+        let (v, detail) = kernel_verdict(true, true, || Ok(()));
+        assert_eq!(v, KernelVerdict::Ok);
+        assert_eq!(detail, None);
+    }
+
+    #[test]
+    fn model_pack_check_names_the_arch_or_says_there_is_none() {
+        let home = tempfile::tempdir().unwrap();
+        assert_eq!(model_pack_check(home.path(), "org/model").status, "WARN", "no catalog cached");
+    }
+
+    #[test]
+    fn model_login_check_follows_the_saved_credentials() {
+        let home = tempfile::tempdir().unwrap();
+        assert_eq!(model_login_check(home.path()).status, "WARN", "no node is linked yet");
     }
 }

@@ -227,6 +227,7 @@ async fn main() {
                 let h = home_rot.clone();
                 tokio::task::spawn_blocking(move || {
                     let _ = goethe_core::log_rotation::run_rotation_pass(&h);
+                    goethe_core::update::refresh_check(&h);
                 });
             }
             _ = follow_tick.tick() => {

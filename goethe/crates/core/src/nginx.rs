@@ -85,11 +85,11 @@ fn private_dir(path: &Path, worker_traversable: bool) -> Result<(), String> {
     fs::set_permissions(path, fs::Permissions::from_mode(mode)).map_err(|e| format!("chmod {}: {e}", path.display()))
 }
 
-pub struct GatewayLock {
+pub(crate) struct GatewayLock {
     _file: fs::File,
 }
 
-pub fn gateway_lock(home: &Path) -> Result<GatewayLock, String> {
+pub(crate) fn gateway_lock(home: &Path) -> Result<GatewayLock, String> {
     lock_gateway(home, true)?.ok_or_else(|| "gateway lock busy".to_string())
 }
 

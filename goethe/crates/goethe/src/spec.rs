@@ -224,15 +224,15 @@ pub struct Widens;
 
 impl ArgExt for Widens {}
 
-pub fn cmd_meta(cmd: &Command) -> Option<CmdMeta> {
+fn cmd_meta(cmd: &Command) -> Option<CmdMeta> {
     cmd.get::<CmdMeta>().copied()
 }
 
-pub fn arg_meta(arg: &Arg) -> Option<ArgMeta> {
+fn arg_meta(arg: &Arg) -> Option<ArgMeta> {
     arg.get::<ArgMeta>().copied()
 }
 
-pub fn value_of(arg: &Arg) -> Option<Value> {
+fn value_of(arg: &Arg) -> Option<Value> {
     // What an argument takes: its declared kind, else a choice from its possible values or a number from its parser; None for a plain flag.
     if !arg.get_action().takes_values() {
         return None;
@@ -399,7 +399,7 @@ fn examples(cmd: &Command, out: &mut Vec<String>) {
             format!("goethe {rest}")
         }));
     }
-    for sub in cmd.get_subcommands() {
+    for sub in cmd.get_subcommands().filter(|s| !s.is_hide_set()) {
         examples(sub, out);
     }
 }
@@ -469,6 +469,22 @@ mod tests {
     fn commands() -> Vec<(String, Command)> {
         let mut out = Vec::new();
         visible(&crate::Cli::command(), &mut vec!["goethe".to_string()], &mut out);
+        out
+    }
+
+    fn all(cmd: &Command, path: &mut Vec<String>, out: &mut Vec<String>) {
+        for sub in cmd.get_subcommands().filter(|s| s.get_name() != "help") {
+            path.push(sub.get_name().to_string());
+            out.push(path.join(" "));
+            all(sub, path, out);
+            path.pop();
+        }
+    }
+
+    fn all_paths() -> Vec<String> {
+        // Every CLI command, hidden or not, including the root itself: the console catalog classifies goethe remote even while it stays out of --help.
+        let mut out = vec!["goethe".to_string()];
+        all(&crate::Cli::command(), &mut vec!["goethe".to_string()], &mut out);
         out
     }
 
@@ -603,7 +619,7 @@ mod tests {
             ("goethe remote trust list", Planned("remote.read")),
             ("goethe remote trust add", Action("trust.add")),
             ("goethe remote trust remove", Action("trust.remove")),
-            ("goethe remote reseal", Never("a local secret the console never reaches, by design (SPEC 1.7)")),
+            ("goethe remote reseal", Never("a local secret the console never reaches, by design")),
             ("goethe config", Planned("config.set")),
             ("goethe config path", Never("prints a local path, a way out of the catalog")),
             ("goethe config status", Planned("config.read")),
@@ -612,11 +628,11 @@ mod tests {
             ("goethe completion install", Never(LOCAL)),
             ("goethe completion remove", Never(LOCAL)),
             ("goethe completion status", Never(LOCAL)),
+            ("goethe setup", Never("run only by install.sh, never by a signed console command")),
+            ("goethe container", Never("the container entrypoint, run once at image start, never after")),
         ];
-        let root = reference().expect("every example parses");
-        let mut all = Vec::new();
-        root.walk(&mut all);
-        let paths: Vec<&str> = all.iter().map(|n| n.path.as_str()).collect();
+        let paths = all_paths();
+        let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
         let unclassified: Vec<&str> = paths.iter().copied().filter(|p| !table.iter().any(|(t, _)| t == p)).collect();
         assert!(unclassified.is_empty(), "classify these CLI commands for the console (remote action, planned action or never remote): {unclassified:?}");
         for (path, how) in table {
@@ -707,5 +723,18 @@ mod tests {
         ] {
             assert!(arg(path, id), "{path:?} {id} lost its completer");
         }
+    }
+
+    #[test]
+    fn feature_names_come_from_the_clap_commands_sdk_families_and_api_names() {
+        // ask is handled outside clap (never a registered subcommand), so its feature name is added by hand.
+        let mut want: Vec<String> = crate::Cli::command().get_subcommands().filter(|c| c.get_name() != "help").map(|c| format!("cli.{}", c.get_name())).collect();
+        want.push("cli.ask".to_string());
+        want.extend(goethe_core::features::sdk_families().iter().map(|f| format!("sdk.{f}")));
+        want.extend(goethe_core::features::API_NAMES.iter().map(|n| format!("api.{n}")));
+        want.sort();
+        let mut have: Vec<String> = goethe_proto::FEATURES.iter().map(|f| f.to_string()).collect();
+        have.sort();
+        assert_eq!(have, want, "goethe_proto::FEATURES must list exactly the clap subcommands, sdk families and api names");
     }
 }

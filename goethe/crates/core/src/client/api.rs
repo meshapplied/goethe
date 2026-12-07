@@ -118,7 +118,7 @@ impl Client {
         parse_approved(&self.post("/api/device/enroll", body.to_string().as_bytes(), None)?)
     }
 
-    pub fn heartbeat(&self, token: &Secret, snapshot: &[u8]) -> Result<HeartbeatReply, ApiError> {
+    pub(crate) fn heartbeat(&self, token: &Secret, snapshot: &[u8]) -> Result<HeartbeatReply, ApiError> {
         if snapshot.len() > MAX_SNAPSHOT_BYTES {
             return Err(ApiError::Malformed(format!("the snapshot is {} bytes, over the {MAX_SNAPSHOT_BYTES} byte limit", snapshot.len())));
         }
@@ -255,7 +255,7 @@ pub enum Poll {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct HeartbeatReply {
+pub(crate) struct HeartbeatReply {
     pub interval: Option<u64>,
     pub public_ip: Option<Option<String>>,
     pub stream_url: Option<String>,
@@ -406,13 +406,13 @@ pub mod mock {
         pub body: String,
     }
 
-    pub struct Mock {
+    pub(crate) struct Mock {
         pub url: String,
         pub seen: Arc<Mutex<Vec<Seen>>>,
         pub connections: Arc<Mutex<usize>>,
     }
 
-    pub fn serve(replies: Vec<(u16, String)>) -> Mock {
+    pub(crate) fn serve(replies: Vec<(u16, String)>) -> Mock {
         // A loopback HTTP server on a free port answering each request with the next scripted reply (the last one repeats).
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
@@ -510,7 +510,7 @@ mod tests {
         let start: Value = serde_json::from_str(&seen[0].body).unwrap();
         assert_eq!(start["action"], "start");
         assert_eq!(start["version"], env!("CARGO_PKG_VERSION"));
-        assert!(start.get("hostname").is_none(), "the hostname is class P and never sent to link (D76)");
+        assert!(start.get("hostname").is_none(), "the hostname is private and never sent to link");
         assert_eq!(seen[1].path, "/api/device/auth");
         assert!(seen.iter().all(|r| r.authorization.is_none()));
     }

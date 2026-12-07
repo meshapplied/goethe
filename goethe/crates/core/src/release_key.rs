@@ -10,27 +10,44 @@ const COMPILED: &str = include_str!("../../../packaging/release_pub.pem");
 pub const MISMATCH: &str = "the signature does not match this goethe's release key; update goethe with the installer (curl -fsSL https://goethe.sh/install | bash)";
 
 pub fn verify(what: &str, body: &[u8], sig: &[u8]) -> Result<(), String> {
-    // Ok when `sig` is the release key's signature of `body` (package list, registry); goethe-engine pins and checks the pack keys itself, install.sh embeds this same key and still writes it to the home for old tools that nothing here reads.
-    let key = key_pem()?;
-    verify_with_key(&key, what, body, sig)
+    // Ok when `sig` is the release key's signature of `body` (package list, registry), checked against every trusted key until one matches; goethe-engine pins and checks the pack keys itself, install.sh embeds this same key and still writes it to the home for old tools that nothing here reads.
+    let keys = key_pems()?;
+    if keys.is_empty() {
+        return Err(format!("{what}: no trusted release key is compiled in"));
+    }
+    let mut last = Err(format!("{what}: {MISMATCH}"));
+    for pem in &keys {
+        last = verify_with_key(pem, what, body, sig);
+        if last.is_ok() {
+            break;
+        }
+    }
+    last
 }
 
-fn key_pem() -> Result<String, String> {
-    // The compiled key; a rollover is a new binary carrying the new key whose package list the old key signs; only a test-release-key build reads GOETHE_RELEASE_PUB, a release build refuses to run while it is set.
+fn split_pems(blob: &str) -> Vec<String> {
+    // One or more concatenated `-----BEGIN PUBLIC KEY-----`...`-----END PUBLIC KEY-----` blocks: a second trusted key lets a backup signing machine take over before the first one is revoked.
+    const END: &str = "-----END PUBLIC KEY-----";
+    blob.split_inclusive(END).map(str::trim).filter(|b| !b.is_empty()).map(str::to_string).collect()
+}
+
+fn key_pems() -> Result<Vec<String>, String> {
+    // The compiled keys; a rollover is a new binary carrying the new key whose package list the old key signs; only a test-release-key build reads GOETHE_RELEASE_PUB, a release build refuses to run while it is set.
     #[cfg(test)]
-    if let Some(pem) = test_key::get() {
-        return Ok(pem);
+    if let Some(pems) = test_key::get() {
+        return Ok(pems);
     }
     if std::env::var_os("GOETHE_RELEASE_PUB").is_some() {
         #[cfg(feature = "test-release-key")]
         {
             let path = std::env::var_os("GOETHE_RELEASE_PUB").unwrap_or_default();
-            return std::fs::read_to_string(&path).map_err(|e| format!("GOETHE_RELEASE_PUB {}: {e}", Path::new(&path).display()));
+            let blob = std::fs::read_to_string(&path).map_err(|e| format!("GOETHE_RELEASE_PUB {}: {e}", Path::new(&path).display()))?;
+            return Ok(split_pems(&blob));
         }
         #[cfg(not(feature = "test-release-key"))]
         return Err("GOETHE_RELEASE_PUB is set, and a release goethe never takes its release key from the environment; unset it".to_string());
     }
-    Ok(COMPILED.to_string())
+    Ok(split_pems(COMPILED))
 }
 
 fn verify_with_key(pem: &str, what: &str, body: &[u8], sig: &[u8]) -> Result<(), String> {
@@ -78,31 +95,35 @@ fn openssl() -> Result<&'static str, String> {
 pub(crate) mod test_key {
     use std::sync::{Mutex, MutexGuard};
 
-    static KEY: Mutex<Option<String>> = Mutex::new(None);
+    static KEYS: Mutex<Option<Vec<String>>> = Mutex::new(None);
     static SERIAL: Mutex<()> = Mutex::new(());
 
     pub(crate) struct Held(#[allow(dead_code)] MutexGuard<'static, ()>);
 
     impl Drop for Held {
         fn drop(&mut self) {
-            KEY.lock().unwrap_or_else(|e| e.into_inner()).take();
+            KEYS.lock().unwrap_or_else(|e| e.into_inner()).take();
         }
     }
 
     pub fn set(pem: &str) -> Held {
+        set_many(&[pem])
+    }
+
+    pub(crate) fn set_many(pems: &[&str]) -> Held {
         let held = hold();
-        KEY.lock().unwrap_or_else(|e| e.into_inner()).replace(pem.to_string());
+        KEYS.lock().unwrap_or_else(|e| e.into_inner()).replace(pems.iter().map(|p| p.to_string()).collect());
         held
     }
 
     pub fn hold() -> Held {
         let held = Held(SERIAL.lock().unwrap_or_else(|e| e.into_inner()));
-        KEY.lock().unwrap_or_else(|e| e.into_inner()).take();
+        KEYS.lock().unwrap_or_else(|e| e.into_inner()).take();
         held
     }
 
-    pub fn get() -> Option<String> {
-        KEY.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    pub fn get() -> Option<Vec<String>> {
+        KEYS.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 }
 
@@ -158,6 +179,26 @@ mod tests {
     }
 
     #[test]
+    fn a_second_trusted_key_also_verifies_and_an_untrusted_third_does_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let ((key_a, pem_a), (key_b, pem_b), (key_c, _)) = (keypair(dir.path(), "a"), keypair(dir.path(), "b"), keypair(dir.path(), "c"));
+        let _held = test_key::set_many(&[&pem_a, &pem_b]);
+        let sig_a = sign(dir.path(), &key_a, b"list");
+        let sig_b = sign(dir.path(), &key_b, b"list");
+        assert_eq!(verify("the package list", b"list", &sig_a), Ok(()), "the first trusted key verifies");
+        assert_eq!(verify("the package list", b"list", &sig_b), Ok(()), "the second trusted key verifies too");
+        let sig_c = sign(dir.path(), &key_c, b"list");
+        assert!(verify("the package list", b"list", &sig_c).is_err(), "a key outside the trusted set is refused");
+    }
+
+    #[test]
+    fn no_compiled_key_fails_closed() {
+        let _held = test_key::set_many(&[]);
+        let err = verify("the package list", b"list", b"sig").unwrap_err();
+        assert_eq!(err, "the package list: no trusted release key is compiled in");
+    }
+
+    #[test]
     fn an_attacker_key_is_not_the_compiled_key_and_the_environment_cannot_name_one() {
         let dir = tempfile::tempdir().unwrap();
         let (attacker_key, attacker_pub) = keypair(dir.path(), "attacker");
@@ -165,13 +206,13 @@ mod tests {
         let _held = test_key::hold();
         let err = verify("the package list", b"evil list", &sig).unwrap_err();
         assert!(err.ends_with(MISMATCH), "a list signed by another key is refused: {err}");
-        assert_eq!(key_pem().unwrap(), COMPILED, "the key in force is the compiled one");
+        assert_eq!(key_pems().unwrap(), split_pems(COMPILED), "the key in force is the compiled one");
         std::fs::write(dir.path().join("env.pem"), &attacker_pub).unwrap();
         std::env::set_var("GOETHE_RELEASE_PUB", dir.path().join("env.pem"));
-        let named = key_pem();
+        let named = key_pems();
         std::env::remove_var("GOETHE_RELEASE_PUB");
         let refused = "GOETHE_RELEASE_PUB is set, and a release goethe never takes its release key from the environment; unset it";
-        assert_eq!(named, if cfg!(feature = "test-release-key") { Ok(attacker_pub) } else { Err(refused.to_string()) });
+        assert_eq!(named, if cfg!(feature = "test-release-key") { Ok(split_pems(&attacker_pub)) } else { Err(refused.to_string()) });
     }
 
     #[test]

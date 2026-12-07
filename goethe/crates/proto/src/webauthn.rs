@@ -1,4 +1,4 @@
-// Signatures by a person's credential (SPEC 6 section 20): a passkey's WebAuthn ES256 assertion or a browser key's plain P-256 signature, and the one check the platform and nodes both run on them.
+// Signatures by a person's credential: a passkey's WebAuthn ES256 assertion or a browser key's plain P-256 signature, and the one check the platform and nodes both run on them.
 
 use crate::action::Kind;
 use crate::{b64, hex, sha256, unb64};

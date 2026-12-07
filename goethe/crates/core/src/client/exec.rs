@@ -75,7 +75,7 @@ fn is_read(kind: Kind) -> bool {
 }
 
 fn claim(home: &Path, kind: Kind, cmd_id: &str) -> Option<Claim> {
-    // Per home, one write of a kind at a time and up to four reads (SPEC 2 section 8); None while that is taken.
+    // Per home, one write of a kind at a time and up to four reads; None while that is taken.
     let mut running = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
     let full = if is_read(kind) { running.iter().filter(|r| r.home == home && is_read(r.kind)).count() >= MAX_READS } else { running.iter().any(|r| r.home == home && r.kind == kind) };
     if full {

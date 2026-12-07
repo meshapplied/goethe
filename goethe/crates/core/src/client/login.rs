@@ -211,7 +211,7 @@ fn finish(home: &Path, approved: Approved, url: &str, linked: Option<(&Secret, &
     println!("{} this node to workspace {ws} on {url}.", paint("Linked", Color::Green));
     match pin_link(home, root, pairing, linked) {
         Some(Ok((who, fp))) => println!("Pinned the {who}; check the console shows the same fingerprint: {}", paint(&fp, Color::Bold)),
-        Some(Err(e)) => println!("{e}; remote changes from the console stay off until a key is paired (goethe remote trust add)."),
+        Some(Err(e)) => println!("{e}; remote changes from the console stay off until a key is paired; link again with a new auth key."),
         None => {}
     }
     if !link::poke_daemon() {

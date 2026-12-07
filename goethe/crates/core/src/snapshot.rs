@@ -88,11 +88,11 @@ pub struct Network {
 pub struct Gateway {
     pub port: u16,
     pub waiting: bool,
-    pub public: Option<PublicGateway>,
+    pub(crate) public: Option<PublicGateway>,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
-pub struct PublicGateway {
+pub(crate) struct PublicGateway {
     pub port: u16,
     pub until: String,
 }
@@ -269,7 +269,7 @@ fn custom(id: &str, catalog: Option<&HashSet<String>>) -> bool {
     catalog.is_none_or(|c| !c.contains(id))
 }
 
-pub fn install_channel(pkg_url: &str, version: &str, debug_build: bool) -> &'static str {
+fn install_channel(pkg_url: &str, version: &str, debug_build: bool) -> &'static str {
     // local for a debug build or a package tree on this machine, dev for a prerelease or another package host, else stable.
     if debug_build || pkg_url.starts_with("file://") || pkg_url.starts_with("http://") {
         "local"
@@ -697,7 +697,7 @@ mod tests {
     }
 
     fn free_text_free(v: &serde_json::Value) {
-        // SPEC 6 sections 3 and 15: the plain part holds numbers, enums, versions, ids, product names (OS, GPU, CPU, model) and scrubbed error text; the hostname, key names and any other text fail.
+        // The plain (unsealed) part holds numbers, enums, versions, ids, product names (OS, GPU, CPU, model) and scrubbed error text; the hostname, key names and any other text fail.
         const NAMES: &[&str] = &["os", "kernel", "name", "arch", "cpu_class", "model_id", "id", "models", "model"];
         const TOKENS: &[&str] = &[
             "sent_at", "reason", "goethe_version", "kind", "cloud", "container", "virt", "form_factor", "started_at", "install_channel", "driver",
@@ -867,7 +867,7 @@ mod tests {
         assert!(!text.contains(&home_str));
         assert_eq!(v["schema"], 1);
         assert_eq!(v["reason"], "start");
-        assert!(v["node"].get("hostname").is_none(), "the hostname is class P (D76)");
+        assert!(v["node"].get("hostname").is_none(), "the hostname is private, sealed only");
         for key in ["goethe_version", "os", "kernel", "uptime_s", "environment", "daemon"] {
             assert!(v["node"].get(key).is_some(), "node.{key}");
         }

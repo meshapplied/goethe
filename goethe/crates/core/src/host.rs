@@ -26,12 +26,12 @@ pub struct CpuInfo {
     pub sockets: u32,
     pub physical_cores: u32,
     pub logical_threads: u32,
-    pub numa_nodes: Vec<NumaNode>,
+    pub(crate) numa_nodes: Vec<NumaNode>,
     pub flags: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct NumaNode {
+pub(crate) struct NumaNode {
     pub node: u32,
     pub cpus: String,
 }

@@ -50,12 +50,12 @@ pub struct GpuListRow {
     pub managed_mb: u64,
     pub foreign_mb: u64,
     pub status: String,
-    pub processes: Vec<GpuProcess>,
+    pub(crate) processes: Vec<GpuProcess>,
     pub memory_util_percent: Option<u32>,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
-pub struct GpuProcess {
+pub(crate) struct GpuProcess {
     pub pid: u32,
     pub goethe: bool,
 }

@@ -306,6 +306,10 @@ enum Commands {
     },
     #[command(add = CmdMeta::read().says(&["diagnose", "diagnostics", "health"]), display_order = 16, about = "Check the machine and the setup, with a fix for each problem.")]
     Doctor {
+        #[arg(add = ArgMeta::of(spec::Value::Text), value_name = "MODEL", help = "Print one block for this model: its kernel pack for this GPU, tier, login, and fit.")]
+        model: Option<String>,
+        #[arg(long, help = "Run one CUDA kernel in the engine's Python environment (skipped with no GPU or no engine layer).")]
+        deep: bool,
         #[arg(long, help = "Also check that the API is reachable from the internet.")]
         public: bool,
         #[arg(long, help = "Print the hardware profile instead: GPUs and links, CPU, RAM, disk, OS, container and cloud.")]
@@ -348,7 +352,7 @@ enum Commands {
     },
     #[command(add = CmdMeta::destructive().says(&["log out", "sign out", "signout", "unlink", "disconnect"]), display_order = 20, about = "Unlink this node from the Goethe console and remove its local credentials.")]
     Logout,
-    #[command(add = CmdMeta::read(), display_order = 20, args_conflicts_with_subcommands = true, about = "Which console changes this node accepts, and the passkeys allowed to sign them; every kind is off until allowed here.", after_help = REMOTE_HELP)]
+    #[command(hide = true, add = CmdMeta::read(), display_order = 20, args_conflicts_with_subcommands = true, about = "Which console changes this node accepts, and the passkeys allowed to sign them; every kind is off until allowed here.", after_help = REMOTE_HELP)]
     Remote {
         #[command(subcommand)]
         cmd: Option<RemoteCommands>,
@@ -933,7 +937,6 @@ const HELP_SECTIONS: &[(&str, &[(&str, &str)])] = &[
         ("goethe uninstall", "remove Goethe and the models it installed"),
         ("goethe login", "link this node to the Goethe console (optional)"),
         ("goethe logout", "unlink it and remove its local credentials"),
-        ("goethe remote allow change", "accept signed console commands of a kind (deny refuses them)"),
         ("goethe completion install", "tab completion for your shell"),
     ]),
 ];
@@ -1262,9 +1265,10 @@ fn main() {
             goethe_core::snapshot::encode(&snap).map(|data| println!("{}", String::from_utf8_lossy(&data)))
         }
         Commands::Doctor { fix: true, yes, .. } => goethe_core::fix::run(yes),
-        Commands::Doctor { public, hardware, json, .. } => match hardware {
+        Commands::Doctor { model: Some(model), deep, json, .. } => goethe_core::doctor::run_model(&model, deep, json),
+        Commands::Doctor { public, hardware, json, deep, .. } => match hardware {
             true => hw::run_profile(json),
-            false => goethe_core::doctor::run(json, public),
+            false => goethe_core::doctor::run(json, public, deep),
         },
         Commands::Update { flags, cmd } => match cmd {
             Some(UpdateCommands::Rollback) => goethe_core::pack_update::run_rollback(),
@@ -1479,9 +1483,19 @@ fn do_load(args: DoLoadArgs) -> Result<(), String> {
         "extra_sglang_args": extra,
         "async_finish": true,
     });
-    install::run_load(params, args.no_wait, args.json)
+    install::run_load(params, args.no_wait, args.json)?;
+    if !args.json {
+        print!("{}", client_snippet_text(&args.model_id));
+    }
+    Ok(())
 }
 
+fn client_snippet_text(model: &str) -> String {
+    // Every way to call the loaded model from this machine, after goethe load; no network lookup, the key is a placeholder.
+    let home = goethe_home();
+    let base = format!("{}://{}/v1", nginx::gateway_scheme(&home), nginx::gateway_connect_addr(&home));
+    format!("\n{}\n", goethe_core::api_schema::snippet(&base, model, "<your_api_key>", Some(&cert_path())))
+}
 
 fn rpm_text(rpm: i64) -> String {
     if rpm <= 0 {
@@ -2076,6 +2090,9 @@ fn do_status() -> Result<(), String> {
     if let Some(line) = goethe_core::public_share::status_line(&home) {
         println!("\n{line}");
     }
+    if let Some(line) = goethe_core::update::cached_line(&home) {
+        println!("\n{}", goethe_core::term::paint(&line, goethe_core::term::Color::Gray));
+    }
     print_platform_lines(&home, true);
     Ok(())
 }
@@ -2157,12 +2174,12 @@ fn do_share(
                 println!("Only these clients: {}", clients.join(", "));
             }
             println!("\nTLS:  self-signed for this address. Send {} with the key (it holds no secret); the recipient", o.cert.display());
-            println!("      verifies the gateway with it, for example:");
-            let token = o.keys.first().and_then(|k| k.token.as_deref()).unwrap_or("<your_bearer_token>");
-            println!("      curl --cacert public.crt {url}/models -H \"Authorization: Bearer {token}\"");
+            println!("      verifies the gateway with it.");
             if let Some(f) = &o.fingerprint {
                 println!("      SHA-256 fingerprint: {f}");
             }
+            let model = o.keys.first().and_then(|k| k.models.as_deref()).and_then(|m| m.split(',').next()).map(str::trim).filter(|m| !m.is_empty()).unwrap_or("<model_name>");
+            println!("\n{}", goethe_core::api_schema::snippet(&url, model, "<the key above>", Some("public.crt")));
             for w in &o.warnings {
                 println!("\nnote: {w}");
             }
@@ -2333,7 +2350,7 @@ mod tests {
 
     #[test]
     fn every_top_level_command_has_a_feature_counter() {
-        // SPEC 6 3.1: cli.<command> for each top-level command and ask, and no counter for a command that is gone.
+        // cli.<command> for each top-level command and ask, and no counter for a command that is gone.
         let mut names: Vec<String> = Cli::command().get_subcommands().map(|c| c.get_name().to_string()).filter(|n| n != "help").collect();
         names.push("ask".into());
         names.sort();
@@ -2490,6 +2507,7 @@ mod tests {
             assert!(text.contains(&format!("goethe {}", c.get_name())), "{} is missing from goethe help", c.get_name());
         }
         assert!(!text.contains("(experimental)"), "--help shows no experimental command");
+        assert!(!text.contains("goethe remote"), "goethe remote stays out of --help until goethe-server is deployed");
         for (_, rows) in HELP_SECTIONS {
             for (cmd, _) in *rows {
                 if is_ask(cmd) {

@@ -33,7 +33,7 @@ use std::path::{Path, PathBuf};
 pub const CARD_FILE: &str = "goethe_card.toml";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct GoetheCard {
+pub(crate) struct GoetheCard {
     pub model_id: String,
     pub context_length: u64,
     pub max_running_requests: u64,
@@ -311,7 +311,8 @@ fn install_hub(home: &Path, opts: &InstallOpts) -> Result<Target, String> {
             let pre = hf::preflight_model(&choice.offer.hf_repo, Some(&rev))?;
             let size = |f: &str| pre.siblings.iter().find(|s| s.rfilename == f).map(|s| s.size);
             let bytes = |v: &[String]| v.iter().filter_map(|f| size(f)).sum::<u64>();
-            let fits = |v: &[String]| hf::disk_preflight(home, bytes(v)).and_then(|_| vram_preflight(home, bytes(v)));
+            let engine_bytes = (crate::engine_overhead::engine_layer_gb(home, crate::engine_overhead::PACK_RUNTIME) * GIB) as u64;
+            let fits = |v: &[String]| hf::disk_preflight(home, bytes(v) + engine_bytes).and_then(|_| vram_preflight(home, bytes(v)));
             let chosen = match crate::packs::pick(&plan.variants, |f| size(f).is_some(), |v| fits(v).is_ok()) {
                 Ok(v) => v.clone(),
                 Err(Some(why)) => {
@@ -325,7 +326,7 @@ fn install_hub(home: &Path, opts: &InstallOpts) -> Result<Target, String> {
             let draft = crate::packs::drafter(&plan.entry);
             let dgb = draft.as_ref().map_or(0, |d| d.files.iter().map(|f| f.1).sum::<u64>());
             let both = bytes(&files) + dgb;
-            let short = match (hf::disk_preflight(home, both), vram_preflight(home, both)) {
+            let short = match (hf::disk_preflight(home, both + engine_bytes), vram_preflight(home, both)) {
                 (Err(_), _) => Some("disk"),
                 (_, Err(_)) => Some("VRAM"),
                 _ => None,
@@ -344,7 +345,8 @@ fn install_hub(home: &Path, opts: &InstallOpts) -> Result<Target, String> {
                 }
                 (Err(e), _) | (_, Err(e)) => crate::step::note(&format!("note: the per-GPU fit was not checked before the download: {e}")),
             }
-            confirm(opts, &format!("{} ({}, {:.1} GB) with optimised kernels for {}{spec}", opts.model_id, choice.offer.format, bytes(&files) as f64 / GIB, choice.offer.arch))?;
+            let engine_part = if engine_bytes > 0 { format!(", engine layer {:.1} GB", engine_bytes as f64 / GIB) } else { String::new() };
+            confirm(opts, &format!("{} ({}, {:.1} GB{engine_part}) with optimised kernels for {}{spec}", opts.model_id, choice.offer.format, bytes(&files) as f64 / GIB, choice.offer.arch))?;
             let pack_dl = DownloadOpts { revision: Some(rev), force: opts.force, no_verify: opts.no_verify, only: Some(files.clone()) };
             hf::ensure_model(home, &choice.offer.hf_repo, &card_dir, &pack_dl)?;
             if let Some((repo, revision, only)) = crate::packs::aux(&plan.entry) {
@@ -408,11 +410,16 @@ fn install_hub(home: &Path, opts: &InstallOpts) -> Result<Target, String> {
                 Some(files) => pre.siblings.iter().filter(|s| files.contains(&s.rfilename)).map(|s| s.size).sum(),
                 None => hf::download_bytes(&pre.siblings),
             };
-            let (fmt, engine) = if gguf.is_some() { ("gguf", "llama.cpp") } else { ("safetensors", "SGLang") };
+            let (fmt, engine, runtime) = if gguf.is_some() { ("gguf", "llama.cpp", "llama.cpp") } else { ("safetensors", "SGLang", "sglang") };
+            let engine_gb = crate::engine_overhead::engine_layer_gb(home, runtime);
+            hf::disk_preflight(home, bytes + (engine_gb * GIB) as u64)?;
+            vram_preflight(home, bytes)?;
+            let engine_part = if engine_gb > 0.0 { format!(", engine layer {engine_gb:.1} GB") } else { String::new() };
+            let vram_part = gpu_vram_total_gb(home).map_or(String::new(), |v| format!(", {v:.0} GB VRAM available"));
             let line = if cfg!(target_os = "macos") {
-                format!("{} ({fmt}, {:.1} GB) with llama.cpp on Metal", opts.model_id, bytes as f64 / GIB)
+                format!("{} ({fmt}, {:.1} GB{engine_part}{vram_part}) with llama.cpp on Metal", opts.model_id, bytes as f64 / GIB)
             } else {
-                format!("{} ({fmt}, {:.1} GB) with {engine}", opts.model_id, bytes as f64 / GIB)
+                format!("{} ({fmt}, {:.1} GB{engine_part}{vram_part}) with {engine}", opts.model_id, bytes as f64 / GIB)
             };
             confirm(opts, &line)?;
         }
@@ -488,11 +495,16 @@ fn confirm(opts: &InstallOpts, plan: &str) -> Result<(), String> {
     }
 }
 
+fn gpu_vram_total_gb(home: &Path) -> Option<f64> {
+    // VRAM of every allowed GPU together, for fit checks and the pre-download line.
+    let hw = crate::hw::profile(home).ok()?;
+    let denied = db::open(home).ok().and_then(|c| crate::gpu_policy::denied_set(&c).ok()).unwrap_or_default();
+    Some(hw.gpus.iter().filter(|g| !denied.contains(&g.index)).map(|g| g.vram_total_mb as f64 / 1024.0).sum::<f64>())
+}
+
 fn vram_preflight(home: &Path, bytes: u64) -> Result<(), String> {
     // Weights larger than all allowed GPUs together never load: refused before they are downloaded.
-    let Ok(hw) = crate::hw::profile(home) else { return Ok(()) };
-    let denied = db::open(home).ok().and_then(|c| crate::gpu_policy::denied_set(&c).ok()).unwrap_or_default();
-    let total = hw.gpus.iter().filter(|g| !denied.contains(&g.index)).map(|g| g.vram_total_mb as f64 / 1024.0).sum::<f64>();
+    let Some(total) = gpu_vram_total_gb(home) else { return Ok(()) };
     match larger_than_gpus(bytes as f64 / GIB, total) {
         Some(why) => Err(crate::errcode::coded(crate::errcode::Code::ModelFit, format!("{why}; {NOTHING_DOWNLOADED}"))),
         None => Ok(()),
@@ -785,7 +797,7 @@ fn copy_dir_all(src: &Path, dst: &Path) -> Result<(), String> {
     Ok(())
 }
 
-pub struct VramEstimate {
+pub(crate) struct VramEstimate {
     pub weights_gb: f64,
     pub state_gb: f64,
     pub host_offload_gb: f64,
@@ -800,7 +812,7 @@ pub(crate) fn ctx_limit(facts: &model_facts::ModelFacts, entry: Option<&Registry
     crate::config::ctx_above_max(pin, max).map_or(Ok(max), |why| Err(crate::errcode::coded(crate::errcode::Code::ModelFit, why)))
 }
 
-pub fn vram_estimate(dir: &Path, cfg: &Value, facts: &model_facts::ModelFacts, extra: &[String], kv_dtype: &str) -> VramEstimate {
+pub(crate) fn vram_estimate(dir: &Path, cfg: &Value, facts: &model_facts::ModelFacts, extra: &[String], kv_dtype: &str) -> VramEstimate {
     // Weights left on the GPU after host offload, per-request state for 4 requests, and KV bytes per token.
     let kv_elem_bytes = kv_element_bytes(kv_dtype, cfg);
     let ple_offload = (sgl::has_flag(extra, "--ple-offload-embedding") || config_ple_offload(cfg))
@@ -1522,7 +1534,7 @@ pub fn write_card_table(dir: &Path, table: &toml::Table) -> Result<(), String> {
     fs::rename(&tmp, dir.join(CARD_FILE)).map_err(|e| format!("{}: {e}", dir.join(CARD_FILE).display()))
 }
 
-pub fn read_card(dir: &Path) -> Result<GoetheCard, String> {
+pub(crate) fn read_card(dir: &Path) -> Result<GoetheCard, String> {
     let text = fs::read_to_string(dir.join(CARD_FILE)).map_err(|e| e.to_string())?;
     toml::from_str(&text).map_err(|e| e.to_string())
 }

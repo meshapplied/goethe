@@ -78,3 +78,4 @@ Generated from `crates/core/src/errcode.rs`; do not edit by hand. Regenerate wit
 | `DOCTOR_EXPOSURE` | The gateway's exposure settings (allowlist) could not be read. | Run goethe api expose to see the bind, port and allowlist; check the goethe folder's permissions. |
 | `DOCTOR_CUDA` | The CUDA versions of the driver, the Python engines and llama.cpp could not be read. | Run goethe doctor --fix if the driver row fails; otherwise informational. |
 | `DOCTOR_COMPLETION` | A loaded model did not answer a one-token request. | Read the engine log (goethe logs), then unload and load the model again. |
+| `DOCTOR_CUDA_KERNEL` | One small CUDA operation failed in the engines' Python environment (goethe doctor --deep). | Run goethe doctor --fix if the driver row fails; otherwise install a model again (goethe install MODEL) to restore the engine layer. |

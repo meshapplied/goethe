@@ -1,4 +1,4 @@
-// Error codes and ask's outcomes: stable labels (cdn/install.sh writes the INSTALL_ ones itself; a test keeps both equal), the log at <home>/errors.log (scrubbed, SPEC 6 section 15), and the rows a linked node sends.
+// Error codes and ask's outcomes: stable labels (cdn/install.sh writes the INSTALL_ ones itself; a test keeps both equal), the log at <home>/errors.log (scrubbed by scrub.rs), and the rows a linked node sends.
 
 use serde::Serialize;
 use std::fs;
@@ -19,7 +19,7 @@ const RUNNING_MARK: &str = "goethed.running";
 
 static RECORDED: AtomicBool = AtomicBool::new(false);
 static PROCESS: OnceLock<&'static str> = OnceLock::new();
-pub const COMPONENTS: [&str; 9] = ["cli", "daemon", "gateway", "engine", "doctor", "install", "update", "remote", "link"];
+const COMPONENTS: [&str; 9] = ["cli", "daemon", "gateway", "engine", "doctor", "install", "update", "remote", "link"];
 
 macro_rules! codes {
     ($($v:ident = $l:literal),* $(,)?) => {
@@ -107,6 +107,7 @@ codes! {
     DoctorExposure = "DOCTOR_EXPOSURE",
     DoctorCuda = "DOCTOR_CUDA",
     DoctorCompletion = "DOCTOR_COMPLETION",
+    DoctorCudaKernel = "DOCTOR_CUDA_KERNEL",
 }
 
 impl Code {
@@ -186,6 +187,7 @@ impl Code {
             Code::GatewayUpstream => ("The gateway could not reach a model's engine.", "Check goethe status; read the engine log if the model is not running."),
             Code::UpdateFailed => ("goethe update did not finish; the binaries it replaced were rolled back.", "Read the error, then run goethe update again (goethe update --check shows what would change)."),
             Code::ShareOpen => ("Public sharing could not be opened.", "Read the error: a free port, a non-admin key and allowed addresses are needed."),
+            Code::DoctorCudaKernel => ("One small CUDA operation failed in the engines' Python environment (goethe doctor --deep).", "Run goethe doctor --fix if the driver row fails; otherwise install a model again (goethe install MODEL) to restore the engine layer."),
         }
     }
 
@@ -211,7 +213,7 @@ pub fn set_component(c: &'static str) {
     let _ = PROCESS.set(c);
 }
 
-pub fn component_of(code: &str) -> &'static str {
+fn component_of(code: &str) -> &'static str {
     match code {
         c if c.starts_with("INSTALL_") => "install",
         c if c.starts_with("DOCTOR_") => "doctor",
@@ -356,7 +358,8 @@ pub fn mark_sent(home: &Path, last: &Event) {
     }
 }
 
-pub fn docs_table() -> String {
+#[cfg(test)]
+fn docs_table() -> String {
     // docs/errors.md's body: one row per code, generated from Code::meaning so the table can never drift from the enum.
     let mut out = String::from("# Error codes\n\nGenerated from `crates/core/src/errcode.rs`; do not edit by hand. Regenerate with `cargo test -p goethe-core --lib errcode::tests::write_docs_errors_md -- --ignored` after changing a code, then commit the diff.\n\n| Code | Meaning | Next step |\n| --- | --- | --- |\n");
     for c in Code::ALL {

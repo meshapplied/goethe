@@ -30,7 +30,7 @@ struct ScanRow {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct SglangInfo {
+pub(crate) struct SglangInfo {
     pub key: String,
     pub archs: BTreeSet<String>,
     pub quants: BTreeSet<String>,
@@ -53,7 +53,7 @@ pub struct Gpu {
 }
 
 pub struct Machine {
-    pub sglang: Option<SglangInfo>,
+    pub(crate) sglang: Option<SglangInfo>,
     pub gpus: Vec<Gpu>,
 }
 
@@ -592,7 +592,7 @@ fn quant_method(cfg: &Value, dir: &Path) -> Option<String> {
     Some(modelopt_name(hq.pointer("/quantization/quant_algo").and_then(|v| v.as_str())))
 }
 
-pub fn sglang_serves(info: &SglangInfo, cfg: &Value) -> Result<(), String> {
+pub(crate) fn sglang_serves(info: &SglangInfo, cfg: &Value) -> Result<(), String> {
     // From config.json alone (before any download): SGLang has a model class for an architecture and the quantization.
     let archs = architectures(cfg);
     let Some(arch) = archs.first() else {
@@ -678,7 +678,7 @@ fn bundled_label(info: &SglangInfo) -> String {
     format!("the bundled list of SGLang {}", info.key.trim_start_matches("bundled:"))
 }
 
-pub fn sglang_support(home: &Path) -> SglangInfo {
+pub(crate) fn sglang_support(home: &Path) -> SglangInfo {
     // The installed SGLang's architectures and quantizations, else the bundled snapshot of the pinned build.
     sglang_info(home).unwrap_or_else(|| {
         let snap = bundled_snapshot();

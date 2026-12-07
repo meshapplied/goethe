@@ -40,8 +40,8 @@ use tokio::net::{TcpListener, UnixListener};
 use tokio::sync::oneshot;
 
 type MuxBody = http_body_util::combinators::BoxBody<Bytes, hyper::Error>;
-pub type Upstream = Client<HttpConnector, Full<Bytes>>;
-pub type MuxRef = &'static Mux;
+type Upstream = Client<HttpConnector, Full<Bytes>>;
+type MuxRef = &'static Mux;
 
 const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(10);
 const UPSTREAM_IDLE: Duration = Duration::from_secs(4);
@@ -295,7 +295,7 @@ async fn api(m: MuxRef, req: Request<Incoming>, path: &str, rid: &str, public: b
 }
 
 fn authenticate(m: &Mux, headers: &HeaderMap) -> Result<Arc<ResolvedKey>, Box<Response<MuxBody>>> {
-    // The key check of every API request, direct or routed (SPEC 6 section 21): a node key or a held workspace key record, by hash; a miss rechecks the DB. Unknown or expired is invalid_api_key, a workspace key for another cluster key_not_for_node.
+    // The key check of every API request, direct or routed: a node key or a held workspace key record, by hash; a miss rechecks the DB. Unknown or expired is invalid_api_key, a workspace key for another cluster key_not_for_node.
     let token = client_token(headers);
     match token.and_then(|t| m.cache.resolve_token(t)) {
         Some(k) if security::key_expired(&k.expires_at) => Err(Box::new(refusal(error(StatusCode::UNAUTHORIZED, "key expired", "auth_error", "key_expired"), "invalid_api_key"))),
@@ -317,7 +317,7 @@ fn throttle(m: &Mux, key: &ResolvedKey) -> Option<Response<MuxBody>> {
 }
 
 fn refusal(mut resp: Response<MuxBody>, why: &'static str) -> Response<MuxBody> {
-    // A refusal by the key check names itself, so the platform can try the next node (SPEC 6 section 21).
+    // A refusal by the key check names itself, so the platform can try the next node.
     resp.headers_mut().insert(goethe_proto::REFUSAL_HEADER, HeaderValue::from_static(why));
     resp
 }
@@ -524,8 +524,12 @@ impl Finish {
             completion: u.completion,
             reasoning: u.reasoning,
             cached: u.cached,
+            cache_reported: u.cached_reported,
             router_ms: self.router_ms,
         };
+        if u.cached_reported {
+            metrics::record_cache(&self.label, u.cached, u.prompt);
+        }
         usage_log::record(&dims, &sample);
         if let Some(t) = ttft {
             metrics::record_ttft(&self.label, t);
@@ -1412,6 +1416,7 @@ struct Metered {
     completion: i64,
     reasoning: i64,
     cached: i64,
+    cached_reported: bool,
     finish: &'static str,
 }
 
@@ -1538,6 +1543,7 @@ impl UsageMeter {
             completion: if counted { self.chunks } else { self.completion.unwrap_or(if self.sse { self.chunks } else { 0 }) },
             reasoning: self.reasoning.unwrap_or(self.reasoning_chunks),
             cached: self.cached.unwrap_or(0),
+            cached_reported: self.cached.is_some(),
             finish: self.finish.unwrap_or(""),
         }
     }
@@ -1923,7 +1929,7 @@ mod tests {
                 b"data: {\"choices\":[],\"usage\":{\"prompt_tokens\":50,\"completion_tokens\":9,\"prompt_tokens_details\":{\"cached_tokens\":32},\"completion_tokens_details\":{\"reasoning_tokens\":4}}}\n\ndata: [DONE]\n\n",
             ],
         );
-        assert_eq!(o.totals(), Metered { prompt: 50, completion: 9, reasoning: 4, cached: 32, finish: "tool_calls" });
+        assert_eq!(o.totals(), Metered { prompt: 50, completion: 9, reasoning: 4, cached: 32, cached_reported: true, finish: "tool_calls" });
         let mut a = meter_feed(
             true,
             &[
@@ -1932,14 +1938,14 @@ mod tests {
                 b"event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"max_tokens\"},\"usage\":{\"output_tokens\":7}}\n\n",
             ],
         );
-        assert_eq!(a.totals(), Metered { prompt: 100, completion: 7, reasoning: 0, cached: 90, finish: "length" });
+        assert_eq!(a.totals(), Metered { prompt: 100, completion: 7, reasoning: 0, cached: 90, cached_reported: true, finish: "length" });
         let mut r = meter_feed(
             true,
             &[b"data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"usage\":{\"input_tokens\":5,\"output_tokens\":2,\"input_tokens_details\":{\"cached_tokens\":1},\"output_tokens_details\":{\"reasoning_tokens\":1}}}}\n\n"],
         );
-        assert_eq!(r.totals(), Metered { prompt: 5, completion: 2, reasoning: 1, cached: 1, finish: "stop" });
+        assert_eq!(r.totals(), Metered { prompt: 5, completion: 2, reasoning: 1, cached: 1, cached_reported: true, finish: "stop" });
         let mut j = meter_feed(false, &[b"{\"type\":\"message\",\"stop_reason\":\"end_turn\",\"usage\":{\"input_tokens\":3,\"output_tokens\":8}}"]);
-        assert_eq!(j.totals(), Metered { prompt: 3, completion: 8, reasoning: 0, cached: 0, finish: "stop" });
+        assert_eq!(j.totals(), Metered { prompt: 3, completion: 8, reasoning: 0, cached: 0, cached_reported: false, finish: "stop" });
         let mut e = meter_feed(false, &[b"{\"data\":[{\"embedding\":[0.1]}],\"usage\":{\"prompt_tokens\":4}}"]);
         assert_eq!(e.totals(), Metered { prompt: 4, ..Metered::default() });
         let mut huge = meter_feed(false, &[b"{\"usage\":{\"input_tokens\":9223372036854775807,\"cache_read_input_tokens\":9}}"]);

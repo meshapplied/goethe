@@ -9,7 +9,7 @@ fn candidate(value: &str, help: &str) -> CompletionCandidate {
     CompletionCandidate::new(value).help(Some(StyledStr::from(help.to_string())))
 }
 
-pub fn model_candidates(ids: &[String], aliases: &[(String, String)]) -> Vec<CompletionCandidate> {
+fn model_candidates(ids: &[String], aliases: &[(String, String)]) -> Vec<CompletionCandidate> {
     // Each installed model by full id and by the name after its organisation (also in lowercase, hidden until typed), then the aliases.
     let mut out: Vec<CompletionCandidate> = ids.iter().map(|id| candidate(id, "installed model")).collect();
     out.extend(ids.iter().filter_map(|id| id.split_once('/').map(|(_, name)| candidate(name, id))));

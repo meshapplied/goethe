@@ -1,4 +1,4 @@
-// Feature counters (SPEC 6 3.1): CLI commands, SDK families and API paths, counted per name from goethe_proto::FEATURES; the raw User-Agent is classified and dropped, and a linked node sends the counts since its last accepted heartbeat.
+// Feature counters: CLI commands, SDK families and API paths, counted per name from goethe_proto::FEATURES; the raw User-Agent is classified and dropped, and a linked node sends the counts since its last accepted heartbeat.
 
 use rusqlite::Connection;
 use std::collections::BTreeMap;
@@ -21,20 +21,28 @@ fn known(name: &str) -> Option<&'static str> {
     goethe_proto::FEATURES.iter().copied().find(|f| *f == name)
 }
 
-pub fn sdk_family(user_agent: &str) -> &'static str {
-    // The SDK a request came from, by the User-Agent prefix each vendor SDK sends; anything else, or none, is other.
-    let ua = user_agent.trim().to_ascii_lowercase();
-    let family = [
-        ("openai/python", "openai-python"),
-        ("openai/js", "openai-node"),
-        ("anthropic/python", "anthropic-python"),
-        ("anthropic/js", "anthropic-node"),
-        ("curl/", "curl"),
-    ];
-    family.iter().find(|(prefix, _)| ua.starts_with(prefix)).map_or("other", |(_, f)| f)
+const SDK_PREFIXES: &[(&str, &str)] = &[
+    ("openai/python", "openai-python"),
+    ("openai/js", "openai-node"),
+    ("anthropic/python", "anthropic-python"),
+    ("anthropic/js", "anthropic-node"),
+    ("curl/", "curl"),
+];
+
+pub fn sdk_families() -> Vec<&'static str> {
+    // Every name sdk_family can return, for the check that goethe_proto::FEATURES lists them.
+    SDK_PREFIXES.iter().map(|(_, f)| *f).chain(["other"]).collect()
 }
 
-pub fn api_name(tail: &str) -> &'static str {
+pub const API_NAMES: &[&str] = &["chat", "completions", "messages", "embeddings", "responses", "models", "other"];
+
+fn sdk_family(user_agent: &str) -> &'static str {
+    // The SDK a request came from, by the User-Agent prefix each vendor SDK sends; anything else, or none, is other.
+    let ua = user_agent.trim().to_ascii_lowercase();
+    SDK_PREFIXES.iter().find(|(prefix, _)| ua.starts_with(prefix)).map_or("other", |(_, f)| f)
+}
+
+fn api_name(tail: &str) -> &'static str {
     // An API route (without /v1) as its feature name.
     match tail {
         "/chat/completions" => "chat",
@@ -118,6 +126,14 @@ pub fn mark_sent(home: &Path, sent: &BTreeMap<String, u64>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn api_names_cover_every_route_name() {
+        for tail in ["/chat/completions", "/completions", "/messages", "/embeddings", "/responses", "/models", "/models/x", "/model/info", "/rerank", ""] {
+            assert!(API_NAMES.contains(&api_name(tail)), "{tail} maps to {} outside API_NAMES", api_name(tail));
+        }
+        assert!(API_NAMES.iter().all(|n| *n == "other" || ["/chat/completions", "/completions", "/messages", "/embeddings", "/responses", "/models"].iter().any(|t| api_name(t) == *n)), "API_NAMES lists only names api_name returns");
+    }
 
     #[test]
     fn user_agents_map_to_families_and_never_leave_as_text() {

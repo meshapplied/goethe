@@ -254,7 +254,7 @@ pub fn systemctl_restart_args() -> Option<Vec<String>> {
 }
 
 #[cfg(target_os = "macos")]
-pub mod launchd {
+mod launchd {
     // macOS: a LaunchAgent starts goethed at login and after a crash; engines outlive it (AbandonProcessGroup).
     use super::*;
 
@@ -451,7 +451,7 @@ fn unit_owner(path: &Path, home: &Path) -> UnitOwner {
     }
 }
 
-pub fn unit_text_home(text: &str) -> Option<PathBuf> {
+fn unit_text_home(text: &str) -> Option<PathBuf> {
     // The GOETHE_HOME a unit pins in its Environment= lines.
     text.lines()
         .filter_map(|l| l.trim().strip_prefix("Environment="))
@@ -530,7 +530,7 @@ fn systemd_quote(s: &str) -> String {
     format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
-pub fn unit_text(home: &Path, wanted_by: &str) -> String {
+fn unit_text(home: &Path, wanted_by: &str) -> String {
     // Unit with quoted paths, % doubled so systemd expands no specifier, and the installer's goethe.env (the whole EnvironmentFile value is the path, systemd takes no quotes there); goethed stops its own engines, so KillMode=process.
     let h = home.display().to_string().replace('%', "%%");
     format!(
@@ -563,7 +563,7 @@ pub fn label_programs(home: &Path) {
     }
 }
 
-pub fn cron_line(home: &Path) -> String {
+fn cron_line(home: &Path) -> String {
     let h = home.display().to_string();
     let line = format!(
         "@reboot GOETHE_HOME={} {} >>{} 2>&1",
@@ -646,7 +646,7 @@ fn cron_line_is_for(line: &str, home: &Path) -> bool {
     line.contains(&quoted) || line.contains(&format!("GOETHE_HOME={h} "))
 }
 
-pub fn strip_cron_entry(text: &str, home: &Path) -> Option<String> {
+fn strip_cron_entry(text: &str, home: &Path) -> Option<String> {
     // Drop our marker and the entry after it, only for this GOETHE_HOME.
     let lines: Vec<&str> = text.lines().collect();
     let mut kept = Vec::new();

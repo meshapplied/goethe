@@ -1,4 +1,4 @@
-// Workspace API keys this node holds (SPEC 6 section 16, D78): the signed records from heartbeat replies and the node's cluster id, kept in state.db for the gateway; a key once dropped from the list stays revoked.
+// Workspace API keys this node holds: the signed records from heartbeat replies and the node's cluster id, kept in state.db for the gateway; a key once dropped from the list stays revoked.
 
 use goethe_proto::WorkspaceApiKey;
 use rusqlite::Connection;

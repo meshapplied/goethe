@@ -186,14 +186,14 @@ fn patch_ninfer_head(path: &Path) -> Result<PathBuf, String> {
     Ok(path.to_path_buf())
 }
 
-pub struct RequestDone {
+pub(crate) struct RequestDone {
     pub prefix_cache_hit_tokens: u64,
     pub prompt_tokens: u64,
     pub computed_prefill_tokens: u64,
     pub tool_call_count: u64,
 }
 
-pub fn last_request_done(path: &Path) -> Option<RequestDone> {
+pub(crate) fn last_request_done(path: &Path) -> Option<RequestDone> {
     // Last request_done in the tail of ninfer's jsonl. A short read skips a line cut in half.
     use std::io::{Read, Seek, SeekFrom};
     let mut file = std::fs::File::open(path).ok()?;
