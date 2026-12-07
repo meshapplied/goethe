@@ -191,7 +191,7 @@ pub(crate) fn wait_until_runnable(script: &Path) {
     }
 }
 
-fn answered(args: &[String], code: i32) -> bool {
+pub(crate) fn answered(args: &[String], code: i32) -> bool {
     // Exit 3 is an answer only from pack match (no pack has these weights) and pack runs (this GPU runs none); from a verify it is a failure.
     let answers_no = args.first().is_some_and(|a| a == "pack") && args.get(1).is_some_and(|a| a == "match" || a == "runs");
     code == 0 || (code == 3 && answers_no)
@@ -601,6 +601,15 @@ pub fn last_serial(home: &Path) -> u64 {
     std::fs::read_to_string(serial_path(home)).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0)
 }
 
+pub(crate) fn accepted_serial(code: i32, serial: Option<u64>, last: u64) -> Result<u64, String> {
+    // The serial of an index goethe-engine verified (exit 0) against the pinned keys and `last`, the last one installed; refused without one or below `last`, so a rolled-back index is never taken even from an engine that let it pass. Kani proves it (trust_proofs.rs).
+    match (code, serial) {
+        (0, Some(serial)) if serial >= last => Ok(serial),
+        (0, Some(_)) => Err("its serial is older than the one installed".to_string()),
+        _ => Err("the engine gave no serial".to_string()),
+    }
+}
+
 fn s(p: &Path) -> String {
     p.to_string_lossy().into_owned()
 }
@@ -684,8 +693,10 @@ pub fn plan(home: &Path, model_id: &str, arch: &str, quant: Option<&str>, broker
     std::fs::write(&ix, &raw).map_err(|e| e.to_string())?;
     std::fs::write(&sg, broker.index_sig().map_err(PlanError::Unreachable)?).map_err(|e| e.to_string())?;
     let v = |x: &str| x.to_string();
-    let verified = run(&[v("index"), v("verify"), v("--index"), s(&ix), v("--sig"), s(&sg), v("--last-serial"), last_serial(home).to_string()])?.1;
-    let serial = serde_json::from_str::<Value>(&verified).map_err(|e| format!("index verify: {e}"))?["serial"].as_u64().ok_or("index verify: no serial")?;
+    let last = last_serial(home);
+    let (code, verified) = run(&[v("index"), v("verify"), v("--index"), s(&ix), v("--sig"), s(&sg), v("--last-serial"), last.to_string()])?;
+    let serial = serde_json::from_str::<Value>(&verified).map_err(|e| format!("index verify: {e}"))?["serial"].as_u64();
+    let serial = accepted_serial(code, serial, last).map_err(|e| format!("index verify: {e}"))?;
     let Some(entry) = best(&raw, model_id, &[arch.to_string()], crate::pyenv::ENGINE_VERSION) else { return Ok(None) };
     let (prefix, _) = fetch_prefix(broker, &entry)?;
     let tmp = crate::paths::private_dir_in(&work, "plan")?;
@@ -1276,6 +1287,20 @@ mod tests {
         assert_eq!(finish(home.path(), dir.path(), "sm_120a", &p, &b, &run).unwrap(), "q8");
         let got = std::fs::read(dir.path().join(PACK_FILE)).unwrap();
         assert_eq!(&got[b.pack.blob_off as usize..], BLOB, "the stored bytes are written as they are");
+    }
+
+    #[test]
+    fn an_index_older_than_the_installed_serial_is_refused_even_when_the_engine_passed_it() {
+        let (home, dir) = dirs();
+        let b = fake();
+        store_serial(home.path(), 8).unwrap();
+        let err = plan(home.path(), "org/m-gguf", "sm_120a", None, &b, &engine(&b.pack, &[])).unwrap_err();
+        assert_eq!(err, PlanError::Refused("index verify: its serial is older than the one installed".to_string()));
+        store_serial(home.path(), 7).unwrap();
+        assert!(plan(home.path(), "org/m-gguf", "sm_120a", None, &b, &engine(&b.pack, &[])).unwrap().is_some(), "the same serial again is taken");
+        assert_eq!(accepted_serial(0, None, 0), Err("the engine gave no serial".to_string()));
+        assert!(accepted_serial(3, Some(9), 0).is_err());
+        nothing_left(dir.path());
     }
 
     #[test]

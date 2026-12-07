@@ -11,18 +11,28 @@ pub const MISMATCH: &str = "the signature does not match this goethe's release k
 
 pub fn verify(what: &str, body: &[u8], sig: &[u8]) -> Result<(), String> {
     // Ok when `sig` is the release key's signature of `body` (package list, registry), checked against every trusted key until one matches; goethe-engine pins and checks the pack keys itself, install.sh embeds this same key and still writes it to the home for old tools that nothing here reads.
-    let keys = key_pems()?;
+    first_match(what, &key_pems()?, |pem| matches(pem, body, sig))
+}
+
+pub(crate) fn first_match<K>(what: &str, keys: &[K], mut check: impl FnMut(&K) -> Result<bool, String>) -> Result<(), String> {
+    // The trust decision, free of crypto so Kani proves it (trust_proofs.rs): Ok only when the check of some trusted key answers true; no key, a mismatch or a failed check refuses.
     if keys.is_empty() {
-        return Err(format!("{what}: no trusted release key is compiled in"));
+        return Err(refusal(what, "no trusted release key is compiled in"));
     }
-    let mut last = Err(format!("{what}: {MISMATCH}"));
-    for pem in &keys {
-        last = verify_with_key(pem, what, body, sig);
-        if last.is_ok() {
-            break;
+    let mut failed = None;
+    for key in keys {
+        match check(key) {
+            Ok(true) => return Ok(()),
+            Ok(false) => failed = None,
+            Err(e) => failed = Some(e),
         }
     }
-    last
+    Err(failed.unwrap_or_else(|| refusal(what, MISMATCH)))
+}
+
+pub(crate) fn refusal(what: &str, why: &str) -> String {
+    // The text of a refusal; Kani stubs it, since formatting is not part of the decision and costs the solver most.
+    format!("{what}: {why}")
 }
 
 fn split_pems(blob: &str) -> Vec<String> {
@@ -50,14 +60,12 @@ fn key_pems() -> Result<Vec<String>, String> {
     Ok(split_pems(COMPILED))
 }
 
-fn verify_with_key(pem: &str, what: &str, body: &[u8], sig: &[u8]) -> Result<(), String> {
+fn matches(pem: &str, body: &[u8], sig: &[u8]) -> Result<bool, String> {
+    // Whether `sig` is the signature of `body` under the one key `pem`, checked by openssl in a private folder that is removed after.
     let dir = crate::paths::private_temp_dir("goethe-sig")?;
     let checked = check(&dir, pem, body, sig);
     let _ = std::fs::remove_dir_all(&dir);
-    match checked? {
-        true => Ok(()),
-        false => Err(format!("{what}: {MISMATCH}")),
-    }
+    checked
 }
 
 fn check(dir: &Path, pem: &str, body: &[u8], sig: &[u8]) -> Result<bool, String> {
@@ -151,10 +159,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let ((key, pem), (_, other)) = (keypair(dir.path(), "a"), keypair(dir.path(), "b"));
         let sig = sign(dir.path(), &key, b"SHA256SUMS body");
-        assert_eq!(verify_with_key(&pem, "the package list", b"SHA256SUMS body", &sig), Ok(()));
-        let tampered = verify_with_key(&pem, "the package list", b"SHA256SUMS body!", &sig).unwrap_err();
+        assert_eq!(matches(&pem, b"SHA256SUMS body", &sig), Ok(true));
+        let tampered = first_match("the package list", &[&pem], |p| matches(p, b"SHA256SUMS body!", &sig)).unwrap_err();
         assert_eq!(tampered, format!("the package list: {MISMATCH}"));
-        assert!(verify_with_key(&other, "the package list", b"SHA256SUMS body", &sig).is_err());
+        assert_eq!(matches(&other, b"SHA256SUMS body", &sig), Ok(false));
         assert!(!MISMATCH.contains("release_pub") && MISMATCH.contains("update goethe with the installer"));
     }
 
