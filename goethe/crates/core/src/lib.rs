@@ -33,6 +33,8 @@ pub mod run;
 pub mod recommend;
 pub mod registry;
 pub mod release_key;
+#[cfg(kani)]
+mod trust_proofs;
 pub mod rpc;
 pub mod safetensors;
 pub mod sglang_infer;

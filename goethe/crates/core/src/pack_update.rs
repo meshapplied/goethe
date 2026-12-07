@@ -116,13 +116,12 @@ fn verified_index(home: &Path, broker: &impl Broker, run: Runner) -> Result<(Vec
         std::fs::write(&ix, &raw).map_err(|e| e.to_string())?;
         std::fs::write(&sg, sig).map_err(|e| e.to_string())?;
         let s = |p: &Path| p.to_string_lossy().into_owned();
-        let args = ["index".to_string(), "verify".into(), "--index".into(), s(&ix), "--sig".into(), s(&sg), "--last-serial".into(), crate::packs::last_serial(home).to_string()];
+        let last = crate::packs::last_serial(home);
+        let args = ["index".to_string(), "verify".into(), "--index".into(), s(&ix), "--sig".into(), s(&sg), "--last-serial".into(), last.to_string()];
         let (code, out) = run(&args).map_err(|e| format!("the pack index did not verify: {e}"))?;
         let serial = serde_json::from_str::<Value>(&out).ok().and_then(|v| v["serial"].as_u64());
-        match (code, serial) {
-            (0, Some(serial)) => Ok((raw, serial)),
-            _ => Err("the pack index did not verify: the engine gave no serial".to_string()),
-        }
+        let serial = crate::packs::accepted_serial(code, serial, last).map_err(|e| format!("the pack index did not verify: {e}"))?;
+        Ok((raw, serial))
     })();
     let _ = std::fs::remove_dir_all(&dir);
     checked

@@ -1,8 +1,8 @@
 diff --git a/goethe/crates/core/src/packs.rs b/goethe/crates/core/src/packs.rs
-index 3477a64..a97f0a8 100644
+index 2315dab..bd19f3d 100644
 --- a/goethe/crates/core/src/packs.rs
 +++ b/goethe/crates/core/src/packs.rs
-@@ -487,7 +487,8 @@ fn serial_path(home: &Path) -> PathBuf {
+@@ -598,7 +598,8 @@ fn serial_path(home: &Path) -> PathBuf {
  }
  
  pub fn last_serial(home: &Path) -> u64 {
@@ -11,4 +11,4 @@ index 3477a64..a97f0a8 100644
 +    0
  }
  
- fn s(p: &Path) -> String {
+ pub(crate) fn accepted_serial(code: i32, serial: Option<u64>, last: u64) -> Result<u64, String> {
