@@ -1,3 +1,4 @@
+#!/usr/bin/env bash
 # The pinned uv release and its sha256 per arch; fetch_uv ARCH DIR puts the checked uv binary in DIR.
 UV_VERSION=0.13.1
 declare -A UV_SHA256=(
