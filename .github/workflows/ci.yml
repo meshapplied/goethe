@@ -294,7 +294,7 @@ jobs:
   # only when the `changes` flag that gates it is false; a failed `changes` job or any other skip fails it.
   gate:
     if: ${{ always() }}
-    needs: [changes, lint, attribution, engine-test, registry, e2e-user, image]
+    needs: [changes, lint, advisories, attribution, engine-test, registry, e2e-user, image]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
