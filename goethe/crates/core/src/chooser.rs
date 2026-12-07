@@ -9,6 +9,9 @@ use crate::gpu_arch;
 use crate::hw::HardwareState;
 use crate::placement::{format_gpu_list, rank_sets, GpuPlacementInput, SetRank};
 
+pub const CTX_MAX: u64 = 1 << 24;
+pub const MAX_CONC: u64 = 4096;
+
 #[derive(Debug, Clone)]
 pub struct ChooserInput {
     pub static_vram_gb: f64,
@@ -55,8 +58,8 @@ impl ChooserInput {
             num_kv_heads: f.num_kv_heads,
             attention: f.attention,
             max_ctx: f.max_ctx,
-            ctx,
-            max_conc,
+            ctx: ctx.min(CTX_MAX),
+            max_conc: max_conc.min(MAX_CONC),
             marlin_extra_gb: crate::install::card_marlin_extra_gb(card),
             supported_sm: crate::install::card_supported_sm(card),
             prebuilt: crate::engines::of_card(card).is_ok_and(|e| e.prebuilt),
@@ -71,10 +74,10 @@ impl ChooserInput {
     pub fn pin(self, ctx: Option<u64>, max_conc: Option<u64>) -> ChooserInput {
         // Values a load names are exact: auto may lower only what was left unsaid.
         ChooserInput {
-            ctx: ctx.unwrap_or(self.ctx),
-            max_conc: max_conc.unwrap_or(self.max_conc),
-            min_ctx: ctx.unwrap_or(0),
-            min_conc: max_conc.unwrap_or(0),
+            ctx: ctx.map_or(self.ctx, |c| c.min(CTX_MAX)),
+            max_conc: max_conc.map_or(self.max_conc, |c| c.min(MAX_CONC)),
+            min_ctx: ctx.map_or(0, |c| c.min(CTX_MAX)),
+            min_conc: max_conc.map_or(0, |c| c.min(MAX_CONC)),
             ..self
         }
     }

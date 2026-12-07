@@ -114,7 +114,7 @@ pub fn profile(home: &Path) -> Result<HardwareState, String> {
 pub fn write_state(home: &Path, state: &HardwareState) -> Result<(), String> {
     let path = home.join("hardware_state.json");
     let data = serde_json::to_vec_pretty(state).map_err(|e| format!("json encode: {e}"))?;
-    write_atomic(&path, &data).map_err(|e| format!("write hardware_state.json: {e}"))
+    crate::paths::write_private(&path, &data).map_err(|e| format!("write hardware_state.json: {e}"))
 }
 
 pub struct PickArgs<'a> {
@@ -603,12 +603,6 @@ fn nvlink_count(dev_a: &nvml_wrapper::Device<'_>, dev_b: &nvml_wrapper::Device<'
                     .is_ok_and(|r| r.bus == peer.bus && r.device == peer.device && r.domain == peer.domain)
         })
         .count() as u32
-}
-
-fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, data)?;
-    std::fs::rename(tmp, path)
 }
 
 fn gb(mb: u64) -> String {

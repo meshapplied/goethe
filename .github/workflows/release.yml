@@ -138,11 +138,8 @@ jobs:
       - name: Portable aarch64 binaries and uv
         run: |
           mkdir -p goethe/dist/cdn/bin/linux-aarch64
-          curl -fsSL -o /tmp/uv.tar.gz \
-            "https://github.com/astral-sh/uv/releases/download/0.13.1/uv-aarch64-unknown-linux-gnu.tar.gz"
-          echo "9041c73c99fdc5892cf128140beb354eca9231d502068cc36e6cb53a8e59ad14  /tmp/uv.tar.gz" | sha256sum -c --quiet
-          tar -xzf /tmp/uv.tar.gz -C goethe/dist/cdn/bin/linux-aarch64 --strip-components=1 "uv-aarch64-unknown-linux-gnu/uv"
-          chmod +x goethe/dist/cdn/bin/linux-aarch64/uv
+          source goethe/packaging/uv_version.sh
+          fetch_uv aarch64 goethe/dist/cdn/bin/linux-aarch64
           GOETHE_ARCH=aarch64 goethe/packaging/build_bin.sh
           cp goethe/target-portable/aarch64-unknown-linux-gnu/release/goethe \
             goethe/target-portable/aarch64-unknown-linux-gnu/release/goethed goethe/dist/cdn/bin/linux-aarch64/

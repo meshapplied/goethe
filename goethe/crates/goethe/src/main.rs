@@ -24,8 +24,7 @@ use goethe_core::learn;
 use goethe_core::trace;
 use serde_json::{json, Value};
 
-const CTX_MAX: u64 = 1 << 24;
-const MAX_CONC: u64 = 4096;
+use goethe_core::chooser::{CTX_MAX, MAX_CONC};
 const MAX_GPUS: u64 = 64;
 
 const KEY_HELP: &str = "On a terminal, goethe api keys alone opens a menu to add, scope, show or delete keys.
