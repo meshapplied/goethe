@@ -619,7 +619,7 @@ mod tests {
             ("goethe remote trust list", Planned("remote.read")),
             ("goethe remote trust add", Action("trust.add")),
             ("goethe remote trust remove", Action("trust.remove")),
-            ("goethe remote reseal", Never("a local secret the console never reaches, by design (SPEC 1.7)")),
+            ("goethe remote reseal", Never("a local secret the console never reaches, by design")),
             ("goethe config", Planned("config.set")),
             ("goethe config path", Never("prints a local path, a way out of the catalog")),
             ("goethe config status", Planned("config.read")),

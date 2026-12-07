@@ -1,4 +1,4 @@
-// The platform connection on every plan (SPEC 6 section 17): dial the server the console named, prove the install key, and serve the node routes on the upgraded stream.
+// The platform connection on every plan: dial the server the console named, prove the install key, and serve the node routes on the upgraded stream.
 
 use super::{link, serve, Gateway, Node};
 use http_body_util::{BodyExt, Empty};

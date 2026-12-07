@@ -124,7 +124,7 @@ The API is at `https://<address>:<port>/v1`. It speaks three schemas at once, so
 
 Send the key in whichever header your client uses: `Authorization: Bearer <key>` (OpenAI), `x-api-key` (Anthropic), `x-litellm-api-key` (LiteLLM), `api-key` (Azure style). `X-Goethe-Key` works with every client and wins when a request also carries a vendor credential; the other headers count only when the value starts with `goethe_sk_` (a node key) or `goethe_ck_` (a workspace key from the console). Keys in the URL (`?key=`) are refused because URLs end up in access logs.
 
-On loopback (127.0.0.1, the default) the API is plain HTTP: no certificate, no `-k` or `verify=False` needed. Any other address (`goethe api expose 0.0.0.0` or an interface address) is HTTPS with a certificate Goethe creates for itself; clients either skip verification (`curl -k`, `verify=False`) or trust `<goethe folder>/nginx/certs/server.crt`.
+On this machine (127.0.0.1, the default bind) the API is plain HTTP whatever the bind: no certificate, no `-k` or `verify=False` needed. Any other address (a LAN, VPN or public address, after `goethe api expose`) is HTTPS with a certificate Goethe creates for itself; clients either skip verification (`curl -k`, `verify=False`) or trust `<goethe folder>/nginx/certs/server.crt`.
 
 ### curl
 

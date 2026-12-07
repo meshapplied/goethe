@@ -24,15 +24,46 @@ pub struct Check {
     pub hint: String,
 }
 
-pub fn run(json: bool, probe_public: bool) -> Result<(), String> {
-    let home = goethe_home();
-    let checks = collect_checks(&home);
-    let fail = checks.iter().any(|c| c.status == "FAIL");
+fn record_problems(checks: &[Check]) {
+    // Every WARN or FAIL row that has an error code goes to errors.log.
     for c in checks.iter().filter(|c| c.status == "FAIL" || c.status == "WARN") {
         if let Some(code) = crate::errcode::Code::for_check(&c.name) {
             crate::errcode::record(code, &c.hint);
         }
     }
+}
+
+pub fn run_model(model_id: &str, deep: bool, json: bool) -> Result<(), String> {
+    // goethe doctor MODEL: the model's rows (and the CUDA kernel row with --deep) as one table or one JSON array; exit 1 on a FAIL.
+    let home = goethe_home();
+    let mut checks = model(&home, model_id);
+    if deep {
+        checks.push(cuda_kernel_check(&home));
+    }
+    record_problems(&checks);
+    if json {
+        println!("{}", serde_json::to_string_pretty(&checks).map_err(|e| e.to_string())?);
+    } else {
+        let mut table = crate::term::Table::new(&["CHECK", "STATUS", "DETAIL"]);
+        for c in &checks {
+            table.row(vec![c.name.clone(), crate::term::status(&c.status), c.hint.clone()]);
+        }
+        table.print();
+    }
+    if checks.iter().any(|c| c.status == "FAIL") {
+        std::process::exit(1);
+    }
+    Ok(())
+}
+
+pub fn run(json: bool, probe_public: bool, deep: bool) -> Result<(), String> {
+    let home = goethe_home();
+    let mut checks = collect_checks(&home);
+    if deep {
+        checks.push(cuda_kernel_check(&home));
+    }
+    let fail = checks.iter().any(|c| c.status == "FAIL");
+    record_problems(&checks);
     if json {
         println!("{}", serde_json::to_string_pretty(&checks).map_err(|e| e.to_string())?);
     } else {
@@ -89,7 +120,7 @@ pub fn report(home: &Path) -> String {
     report_text(env!("CARGO_PKG_VERSION"), &engine, models, &gpu, &errors)
 }
 
-pub fn model(home: &Path, model_id: &str) -> Vec<Check> {
+fn model(home: &Path, model_id: &str) -> Vec<Check> {
     // One block for a model: its kernel pack for this GPU arch and tier, whether a login is needed, and whether it fits.
     vec![model_pack_check(home, model_id), model_login_check(home), model_fit_check(home, model_id)]
 }
@@ -135,41 +166,41 @@ fn model_fit_check(home: &Path, model_id: &str) -> Check {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum JitVerdict {
+enum KernelVerdict {
     Ok,
     Warn,
     Skip,
 }
 
-pub fn jit_verdict(has_gpu: bool, has_torch: bool, probe: impl FnOnce() -> Result<(), String>) -> (JitVerdict, Option<String>) {
+fn kernel_verdict(has_gpu: bool, has_torch: bool, probe: impl FnOnce() -> Result<(), String>) -> (KernelVerdict, Option<String>) {
     // Pure decision: no GPU, or no engine layer with torch yet, skips (not a failure); otherwise the probe runs and WARNs on failure.
     if !has_gpu || !has_torch {
-        return (JitVerdict::Skip, None);
+        return (KernelVerdict::Skip, None);
     }
     match probe() {
-        Ok(()) => (JitVerdict::Ok, None),
-        Err(e) => (JitVerdict::Warn, Some(e)),
+        Ok(()) => (KernelVerdict::Ok, None),
+        Err(e) => (KernelVerdict::Warn, Some(e)),
     }
 }
 
-const JIT_PROBE_PY: &str = "import torch\ntorch.cuda.init()\na = torch.ones(1, device='cuda') * 2\nassert float(a.sum()) == 2.0\n";
+const KERNEL_PROBE_PY: &str = "import torch\ntorch.cuda.init()\na = torch.ones(1, device='cuda') * 2\nassert float(a.sum()) == 2.0\n";
 
-pub fn deep_jit_check(home: &Path) -> Check {
+fn cuda_kernel_check(home: &Path) -> Check {
     let has_gpu = crate::hw::profile(home).map(|hw| !hw.gpus.is_empty()).unwrap_or(false);
     let has_torch = pyenv::has(home, pyenv::Layer::Engine) || pyenv::has(home, pyenv::Layer::Sglang);
-    let (verdict, detail) = jit_verdict(has_gpu, has_torch, || run_jit_probe(home));
+    let (verdict, detail) = kernel_verdict(has_gpu, has_torch, || run_kernel_probe(home));
     match verdict {
-        JitVerdict::Ok => Check { name: "jit".into(), status: "OK".into(), hint: "a CUDA kernel ran in the engine's Python environment".into() },
-        JitVerdict::Skip if !has_gpu => Check { name: "jit".into(), status: "INFO".into(), hint: "no GPU on this machine; skipped".into() },
-        JitVerdict::Skip => Check { name: "jit".into(), status: "INFO".into(), hint: "no engine layer with torch installed yet; skipped".into() },
-        JitVerdict::Warn => Check { name: "jit".into(), status: "WARN".into(), hint: detail.unwrap_or_default() },
+        KernelVerdict::Ok => Check { name: "cuda_kernel".into(), status: "OK".into(), hint: "a CUDA kernel ran in the engine's Python environment".into() },
+        KernelVerdict::Skip if !has_gpu => Check { name: "cuda_kernel".into(), status: "INFO".into(), hint: "no GPU on this machine; skipped".into() },
+        KernelVerdict::Skip => Check { name: "cuda_kernel".into(), status: "INFO".into(), hint: "no engine layer with torch installed yet; skipped".into() },
+        KernelVerdict::Warn => Check { name: "cuda_kernel".into(), status: "WARN".into(), hint: detail.unwrap_or_default() },
     }
 }
 
-const JIT_PROBE_TIMEOUT: Duration = Duration::from_secs(120);
+const KERNEL_PROBE_TIMEOUT: Duration = Duration::from_secs(120);
 
-fn run_jit_probe(home: &Path) -> Result<(), String> {
-    // The engine env's python runs the probe with stderr to a temp file; a probe that hangs (a wedged driver) is killed after JIT_PROBE_TIMEOUT.
+fn run_kernel_probe(home: &Path) -> Result<(), String> {
+    // The engine env's python runs the probe with stderr to a temp file; a probe that hangs (a wedged driver) is killed after KERNEL_PROBE_TIMEOUT.
     if pyenv::site_packages(home).is_none() {
         return Err("no engine Python environment is installed; run goethe install MODEL first".to_string());
     }
@@ -185,13 +216,13 @@ fn run_probe_in(python: &Path, dir: &Path) -> Result<(), String> {
     let log = dir.join("stderr");
     let err = fs::File::create(&log).map_err(|e| e.to_string())?;
     let mut child = std::process::Command::new(python)
-        .args(["-c", JIT_PROBE_PY])
+        .args(["-c", KERNEL_PROBE_PY])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(err)
         .spawn()
         .map_err(|e| format!("could not run {}: {e}", python.display()))?;
-    let deadline = std::time::Instant::now() + JIT_PROBE_TIMEOUT;
+    let deadline = std::time::Instant::now() + KERNEL_PROBE_TIMEOUT;
     let status = loop {
         if let Some(s) = child.try_wait().map_err(|e| e.to_string())? {
             break s;
@@ -199,7 +230,7 @@ fn run_probe_in(python: &Path, dir: &Path) -> Result<(), String> {
         if std::time::Instant::now() > deadline {
             let _ = child.kill();
             let _ = child.wait();
-            return Err(format!("the probe did not finish within {}s", JIT_PROBE_TIMEOUT.as_secs()));
+            return Err(format!("the probe did not finish within {}s", KERNEL_PROBE_TIMEOUT.as_secs()));
         }
         thread::sleep(Duration::from_millis(200));
     };
@@ -922,19 +953,24 @@ fn check_goethed() -> Check {
 fn completion_check(model_id: &str, result: &Result<(), String>) -> Check {
     // One max_tokens:1 completion per loaded model: proves the engine actually answers, not just that a port accepts TCP.
     match result {
-        Ok(()) => Check { name: format!("completion:{model_id}"), status: "OK".into(), hint: "answered a 1-token completion".into() },
+        Ok(()) => Check { name: format!("completion:{model_id}"), status: "OK".into(), hint: "the engine answered a 1-token request".into() },
         Err(e) => Check { name: format!("completion:{model_id}"), status: "FAIL".into(), hint: e.clone() },
     }
 }
 
 fn probe_completion(port: u16, key: &str, model_id: &str) -> Result<(), String> {
+    // The engine answers: any reply below 500 counts (an embedding or speech model refuses a chat request, which still proves it serves); no connection, a timeout or a 5xx fails.
     let agent = ureq::AgentBuilder::new().timeout(CHECK_TIMEOUT).build();
     let body = json!({"model": model_id, "messages": [{"role": "user", "content": "hi"}], "max_tokens": 1});
     let mut req = agent.post(&format!("http://127.0.0.1:{port}/v1/chat/completions"));
     if !key.is_empty() {
         req = req.set("Authorization", &format!("Bearer {key}"));
     }
-    req.send_string(&body.to_string()).map(|_| ()).map_err(|e| e.to_string())
+    match req.send_string(&body.to_string()) {
+        Ok(_) => Ok(()),
+        Err(ureq::Error::Status(code, _)) if code < 500 => Ok(()),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 fn exposure_row(mode: &str, until: Option<i64>, now: i64, allowlist: Result<usize, String>, port: u16) -> Check {
@@ -1044,25 +1080,33 @@ fn check_tls(home: &Path) -> Check {
 }
 
 fn hf_identity_note(whoami: Option<Result<String, String>>) -> String {
-    // Whether a token is set and, when it is, the account it belongs to (so gated repos it was granted follow from that account).
+    // Whether a token is set and, when Hugging Face could be asked, the account it belongs to (gated repos follow from that account's grants).
     match whoami {
         None => "no HF token set; gated repos need --hf-token at install".to_string(),
         Some(Ok(account)) => format!("token valid for {account}"),
-        Some(Err(e)) => format!("token set but invalid: {e}"),
+        Some(Err(e)) => format!("token not accepted: {e}"),
     }
 }
 
 fn check_hf(_home: &Path) -> Check {
-    // Anonymous reachability of the Hub, plus whether a token is set and who it belongs to; goethe never logs in.
-    let identity = hf::token().map(|t| hf::whoami(&t));
-    let note = hf_identity_note(identity.clone());
+    // One request within the row's budget: with a token, whoami (reachability and the account at once); without one, an anonymous listing. HF_HUB_OFFLINE=1 makes none.
+    let token = hf::token();
     if hf::offline_mode() {
+        let note = if token.is_some() { "HF token set" } else { "no HF token set" };
         return check("huggingface", "INFO", format!("HF_HUB_OFFLINE=1; {note}"));
     }
+    let budget = Duration::from_millis(2500);
+    if let Some(t) = token {
+        return match hf::whoami_within(&t, budget) {
+            Err(e) if e.starts_with("cannot reach") => check("huggingface", "WARN", format!("unreachable: {e}")),
+            Ok(account) => check("huggingface", "OK", format!("reachable; {}", hf_identity_note(Some(Ok(account))))),
+            Err(e) => check("huggingface", "WARN", format!("reachable; {}", hf_identity_note(Some(Err(e))))),
+        };
+    }
     let url = format!("{}/api/models?limit=1", hf::hf_endpoint());
-    match crate::net::agent().get(&url).timeout(Duration::from_secs(3)).call() {
-        Ok(_) | Err(ureq::Error::Status(..)) => check("huggingface", "OK", format!("reachable (anonymous; gated repos: {}); {note}", hf::GATED_WAYS)),
-        Err(e) => check("huggingface", "WARN", format!("unreachable: {e}; {note}")),
+    match crate::net::agent().get(&url).timeout(budget).call() {
+        Ok(_) | Err(ureq::Error::Status(..)) => check("huggingface", "OK", format!("reachable (anonymous; gated repos: {}); {}", hf::GATED_WAYS, hf_identity_note(None))),
+        Err(e) => check("huggingface", "WARN", format!("unreachable: {e}")),
     }
 }
 
@@ -1155,6 +1199,15 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_request_still_proves_the_engine_serves_but_a_5xx_does_not() {
+        let port = |m: &crate::client::api::mock::Mock| m.url.rsplit(':').next().unwrap().parse::<u16>().unwrap();
+        let refused = crate::client::api::mock::serve(vec![(400, "{}".into())]);
+        assert_eq!(probe_completion(port(&refused), "k", "embed-model"), Ok(()), "an embedding model refusing chat is alive");
+        let broken = crate::client::api::mock::serve(vec![(503, "{}".into())]);
+        assert!(probe_completion(port(&broken), "k", "m").is_err());
+    }
+
+    #[test]
     fn exposure_row_says_open_or_closed() {
         let open = exposure_row("0.0.0.0", Some(2000), 1000, Ok(3), 8443);
         assert!(open.hint.contains("bind 0.0.0.0") && open.hint.contains("open for 1000s more") && open.hint.contains("allowlist 3 entries") && open.hint.contains("port 8443"), "{}", open.hint);
@@ -1179,7 +1232,7 @@ mod tests {
     fn hf_identity_note_covers_no_token_valid_and_invalid() {
         assert!(hf_identity_note(None).contains("no HF token set"));
         assert_eq!(hf_identity_note(Some(Ok("alice".to_string()))), "token valid for alice");
-        assert!(hf_identity_note(Some(Err("401".to_string()))).contains("invalid: 401"));
+        assert!(hf_identity_note(Some(Err("401".to_string()))).contains("not accepted: 401"));
     }
 
     #[test]
@@ -1301,21 +1354,21 @@ mod tests {
     }
 
     #[test]
-    fn jit_verdict_skips_without_a_gpu_and_never_probes() {
-        let (v, detail) = jit_verdict(false, true, || panic!("a probe must not run without a GPU"));
-        assert_eq!(v, JitVerdict::Skip);
+    fn kernel_verdict_skips_without_a_gpu_and_never_probes() {
+        let (v, detail) = kernel_verdict(false, true, || panic!("a probe must not run without a GPU"));
+        assert_eq!(v, KernelVerdict::Skip);
         assert_eq!(detail, None);
-        let (v, _) = jit_verdict(true, false, || panic!("a probe must not run without torch"));
-        assert_eq!(v, JitVerdict::Skip, "only the base layer: nothing to run the probe with");
+        let (v, _) = kernel_verdict(true, false, || panic!("a probe must not run without torch"));
+        assert_eq!(v, KernelVerdict::Skip, "only the base layer: nothing to run the probe with");
     }
 
     #[test]
-    fn jit_verdict_warns_on_a_failed_probe_and_oks_a_working_one() {
-        let (v, detail) = jit_verdict(true, true, || Err("kernel did not compile".to_string()));
-        assert_eq!(v, JitVerdict::Warn);
+    fn kernel_verdict_warns_on_a_failed_probe_and_oks_a_working_one() {
+        let (v, detail) = kernel_verdict(true, true, || Err("kernel did not compile".to_string()));
+        assert_eq!(v, KernelVerdict::Warn);
         assert_eq!(detail.as_deref(), Some("kernel did not compile"));
-        let (v, detail) = jit_verdict(true, true, || Ok(()));
-        assert_eq!(v, JitVerdict::Ok);
+        let (v, detail) = kernel_verdict(true, true, || Ok(()));
+        assert_eq!(v, KernelVerdict::Ok);
         assert_eq!(detail, None);
     }
 

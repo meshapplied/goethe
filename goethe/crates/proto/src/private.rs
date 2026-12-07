@@ -1,4 +1,4 @@
-// End-to-end encryption to the workspace (SPEC 6): the signed workspace key record a node accepts, the envelope it seals private fields in, and the feature counter names.
+// End-to-end encryption to the workspace: the signed workspace key record a node accepts, the envelope it seals private (class P) fields in, and the feature counter names; class A fields are analytics sent in clear.
 
 use crate::command::TrustEntry;
 use crate::seal::{open_once, public_key, seal_once};

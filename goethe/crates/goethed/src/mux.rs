@@ -295,7 +295,7 @@ async fn api(m: MuxRef, req: Request<Incoming>, path: &str, rid: &str, public: b
 }
 
 fn authenticate(m: &Mux, headers: &HeaderMap) -> Result<Arc<ResolvedKey>, Box<Response<MuxBody>>> {
-    // The key check of every API request, direct or routed (SPEC 6 section 21): a node key or a held workspace key record, by hash; a miss rechecks the DB. Unknown or expired is invalid_api_key, a workspace key for another cluster key_not_for_node.
+    // The key check of every API request, direct or routed: a node key or a held workspace key record, by hash; a miss rechecks the DB. Unknown or expired is invalid_api_key, a workspace key for another cluster key_not_for_node.
     let token = client_token(headers);
     match token.and_then(|t| m.cache.resolve_token(t)) {
         Some(k) if security::key_expired(&k.expires_at) => Err(Box::new(refusal(error(StatusCode::UNAUTHORIZED, "key expired", "auth_error", "key_expired"), "invalid_api_key"))),
@@ -317,7 +317,7 @@ fn throttle(m: &Mux, key: &ResolvedKey) -> Option<Response<MuxBody>> {
 }
 
 fn refusal(mut resp: Response<MuxBody>, why: &'static str) -> Response<MuxBody> {
-    // A refusal by the key check names itself, so the platform can try the next node (SPEC 6 section 21).
+    // A refusal by the key check names itself, so the platform can try the next node.
     resp.headers_mut().insert(goethe_proto::REFUSAL_HEADER, HeaderValue::from_static(why));
     resp
 }

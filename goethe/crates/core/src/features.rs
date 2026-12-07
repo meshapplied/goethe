@@ -1,4 +1,4 @@
-// Feature counters (SPEC 6 3.1): CLI commands, SDK families and API paths, counted per name from goethe_proto::FEATURES; the raw User-Agent is classified and dropped, and a linked node sends the counts since its last accepted heartbeat.
+// Feature counters: CLI commands, SDK families and API paths, counted per name from goethe_proto::FEATURES; the raw User-Agent is classified and dropped, and a linked node sends the counts since its last accepted heartbeat.
 
 use rusqlite::Connection;
 use std::collections::BTreeMap;

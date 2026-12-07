@@ -1,4 +1,4 @@
-// Workspace API key records (SPEC 6 section 16, D78): a goethe_ck_ key's hash and limits, signed by an owner's or admin's passkey, so every node of the workspace checks the key itself.
+// Workspace API key records: a goethe_ck_ key's hash and limits, signed by an owner's or admin's passkey, so every node of the workspace checks the key itself.
 
 use crate::command::TrustEntry;
 use crate::webauthn::{verify, Assertion};

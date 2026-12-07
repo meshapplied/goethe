@@ -79,9 +79,13 @@ pub fn token() -> Option<String> {
 }
 
 pub fn whoami(token: &str) -> Result<String, String> {
+    whoami_within(token, Duration::from_secs(15))
+}
+
+pub fn whoami_within(token: &str, timeout: Duration) -> Result<String, String> {
     // The account a token belongs to, which proves Hugging Face accepts it.
     let url = format!("{}/api/whoami-v2", hf_endpoint());
-    let resp = match crate::net::agent().get(&url).set("Authorization", &format!("Bearer {}", token.trim())).timeout(Duration::from_secs(15)).call() {
+    let resp = match crate::net::agent().get(&url).set("Authorization", &format!("Bearer {}", token.trim())).timeout(timeout).call() {
         Ok(r) => r,
         Err(ureq::Error::Status(401, _)) => return Err("Hugging Face did not accept this token".to_string()),
         Err(e) => return Err(format!("cannot reach Hugging Face: {e}")),

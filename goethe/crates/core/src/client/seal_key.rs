@@ -1,4 +1,4 @@
-// GOETHE_HOME/seal_key.json: the node's HPKE sealing key (`SealKey`), made once and rotated on `goethe update` or on demand (D40); `seq` feeds the signed directory entry, kept signed in seal_entry.json until the key changes.
+// GOETHE_HOME/seal_key.json: the node's HPKE sealing key (`SealKey`), made once and rotated on `goethe update` or on demand; `seq` feeds the signed directory entry, kept signed in seal_entry.json until the key changes.
 
 use crate::errcode::{self, Code};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -96,7 +96,7 @@ fn raw_seq(home: &Path) -> Option<u64> {
 }
 
 pub fn directory_field(home: &Path, node_id: &str, org_id: &str) -> Option<crate::snapshot::Directory> {
-    // The heartbeat's `directory` block: this node's seal key at its seq, signed by the install key once per key (SPEC 1.5); None while the key cannot be read.
+    // The heartbeat's `directory` block: this node's seal key at its seq, signed by the install key once per key; None while the key cannot be read.
     let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let (seal, seq) = load_locked(home).ok()?;
     let node_key = super::link::node_key(home).ok()?;

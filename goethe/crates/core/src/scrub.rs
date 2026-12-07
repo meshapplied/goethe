@@ -1,4 +1,4 @@
-// Error text as linked nodes send it (SPEC 6 section 15): readable by Goethe, so the machine's names, addresses, paths, URLs, emails and secrets are taken out on the node first.
+// Error text as linked nodes send it: readable by Goethe, so the machine's names, addresses, paths, URLs, emails and secrets are taken out on the node first.
 
 use std::net::{IpAddr, SocketAddr};
 use std::sync::OnceLock;

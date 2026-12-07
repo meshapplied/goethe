@@ -510,7 +510,7 @@ mod tests {
         let start: Value = serde_json::from_str(&seen[0].body).unwrap();
         assert_eq!(start["action"], "start");
         assert_eq!(start["version"], env!("CARGO_PKG_VERSION"));
-        assert!(start.get("hostname").is_none(), "the hostname is class P and never sent to link (D76)");
+        assert!(start.get("hostname").is_none(), "the hostname is private and never sent to link");
         assert_eq!(seen[1].path, "/api/device/auth");
         assert!(seen.iter().all(|r| r.authorization.is_none()));
     }

@@ -1,4 +1,4 @@
-// Test helpers (feature testkit): a software passkey that signs commands like a browser would, or a browser key (SPEC 6 section 20).
+// Test helpers (feature testkit): a software passkey that signs commands like a browser would, or a browser key.
 
 use crate::command::{prepare, Command, SignedCommand, TrustEntry};
 use crate::v2::{prepare_v2, CommandV2, Session, SessionCommand};

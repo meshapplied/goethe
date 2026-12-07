@@ -1,4 +1,4 @@
-// Routed inference on the node connection: the headers the platform adds, the usage trailer the node sends back, and the node's key check (SPEC 6 section 21): goethe-refusal on a refusal (REFUSALS), goethe-key-id on an accepted routed request, goethe-workspace-models ([{id, cluster_id}]) on a routed model list.
+// Routed inference on the node connection: the headers the platform adds, the usage trailer the node sends back, and the node's key check: goethe-refusal on a refusal (REFUSALS), goethe-key-id on an accepted routed request, goethe-workspace-models ([{id, cluster_id}]) on a routed model list.
 
 pub const REQUEST_ID_HEADER: &str = "x-goethe-request-id";
 pub const INSTANCE_HEADER: &str = "x-goethe-instance";

@@ -1265,51 +1265,10 @@ fn main() {
             goethe_core::snapshot::encode(&snap).map(|data| println!("{}", String::from_utf8_lossy(&data)))
         }
         Commands::Doctor { fix: true, yes, .. } => goethe_core::fix::run(yes),
-        Commands::Doctor { model: Some(model), deep, json, .. } => {
-            let home = goethe_home();
-            let mut checks = goethe_core::doctor::model(&home, &model);
-            if deep {
-                checks.push(goethe_core::doctor::deep_jit_check(&home));
-            }
-            for c in checks.iter().filter(|c| c.status == "FAIL" || c.status == "WARN") {
-                if let Some(code) = goethe_core::errcode::Code::for_check(&c.name) {
-                    goethe_core::errcode::record(code, &c.hint);
-                }
-            }
-            let printed = if json {
-                serde_json::to_string_pretty(&checks).map(|s| println!("{s}")).map_err(|e| e.to_string())
-            } else {
-                let mut table = goethe_core::term::Table::new(&["CHECK", "STATUS", "DETAIL"]);
-                for c in &checks {
-                    table.row(vec![c.name.clone(), goethe_core::term::status(&c.status), c.hint.clone()]);
-                }
-                table.print();
-                Ok(())
-            };
-            if checks.iter().any(|c| c.status == "FAIL") {
-                std::process::exit(1);
-            }
-            printed
-        }
-        Commands::Doctor { deep: true, model: None, public, json, .. } => {
-            let home = goethe_home();
-            let c = goethe_core::doctor::deep_jit_check(&home);
-            if c.status == "WARN" {
-                goethe_core::errcode::record(goethe_core::errcode::Code::DoctorJit, &c.hint);
-            }
-            let printed = if json {
-                serde_json::to_string_pretty(&c).map(|s| println!("{s}")).map_err(|e| e.to_string())
-            } else {
-                let mut table = goethe_core::term::Table::new(&["CHECK", "STATUS", "DETAIL"]);
-                table.row(vec![c.name.clone(), goethe_core::term::status(&c.status), c.hint.clone()]);
-                table.print();
-                Ok(())
-            };
-            printed.and_then(|()| goethe_core::doctor::run(json, public))
-        }
-        Commands::Doctor { public, hardware, json, .. } => match hardware {
+        Commands::Doctor { model: Some(model), deep, json, .. } => goethe_core::doctor::run_model(&model, deep, json),
+        Commands::Doctor { public, hardware, json, deep, .. } => match hardware {
             true => hw::run_profile(json),
-            false => goethe_core::doctor::run(json, public),
+            false => goethe_core::doctor::run(json, public, deep),
         },
         Commands::Update { flags, cmd } => match cmd {
             Some(UpdateCommands::Rollback) => goethe_core::pack_update::run_rollback(),
@@ -2391,7 +2350,7 @@ mod tests {
 
     #[test]
     fn every_top_level_command_has_a_feature_counter() {
-        // SPEC 6 3.1: cli.<command> for each top-level command and ask, and no counter for a command that is gone.
+        // cli.<command> for each top-level command and ask, and no counter for a command that is gone.
         let mut names: Vec<String> = Cli::command().get_subcommands().map(|c| c.get_name().to_string()).filter(|n| n != "help").collect();
         names.push("ask".into());
         names.sort();

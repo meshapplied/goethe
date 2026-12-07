@@ -155,16 +155,18 @@ pub fn render_prometheus() -> String {
 }
 
 fn write_cache(out: &mut String) {
-    // Prefix cache hit ratio per model, only for a model whose engine has reported at least one cache figure.
+    // Two counters per model whose engine reports prefix cache hits; rate(cached) / rate(prompt) gives the hit ratio over any window.
     let g = inner();
     if g.cache.is_empty() {
         return;
     }
-    write_metric_header(out, "goethe_prefix_cache_hit_ratio", "gauge", "Prefix cache hit ratio per model, from engines that report it");
+    write_metric_header(out, "goethe_prompt_cached_tokens_total", "counter", "Prompt tokens served from the prefix cache, for engines that report it");
     for (model, c) in &g.cache {
-        if c.total > 0 {
-            let _ = writeln!(out, "goethe_prefix_cache_hit_ratio{{model=\"{}\"}} {:.4}", esc(model), c.hits as f64 / c.total as f64);
-        }
+        let _ = writeln!(out, "goethe_prompt_cached_tokens_total{{model=\"{}\"}} {}", esc(model), c.hits);
+    }
+    write_metric_header(out, "goethe_prompt_cache_eligible_tokens_total", "counter", "Prompt tokens of the requests whose cache hits were reported");
+    for (model, c) in &g.cache {
+        let _ = writeln!(out, "goethe_prompt_cache_eligible_tokens_total{{model=\"{}\"}} {}", esc(model), c.total);
     }
 }
 
@@ -289,12 +291,13 @@ mod tests {
     }
 
     #[test]
-    fn cache_hit_ratio_shows_only_for_a_model_that_reported_it() {
+    fn cache_counters_show_only_for_a_model_that_reported_them() {
         let mut out = String::new();
         record_cache("reporting-model", 90, 100);
         record_cache("reporting-model", 10, 100);
         write_cache(&mut out);
-        assert!(out.contains("goethe_prefix_cache_hit_ratio{model=\"reporting-model\"} 0.5000"), "{out}");
+        assert!(out.contains("goethe_prompt_cached_tokens_total{model=\"reporting-model\"} 100"), "{out}");
+        assert!(out.contains("goethe_prompt_cache_eligible_tokens_total{model=\"reporting-model\"} 200"), "{out}");
         assert!(!out.contains("silent-model"), "a model that never reports cache has no series, not a zero one");
     }
 

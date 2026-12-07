@@ -58,7 +58,15 @@ check_sglang_snapshot() {
 }
 
 pub_fingerprint() {
-  openssl pkey -pubin -in "$1" -outform DER | sha256sum | awk '{print $1}'
+  # sha256 of each key's DER, space-separated in file order (one key: one fingerprint, as before).
+  local dir i n out=()
+  dir="$(mktemp -d)"
+  n="$(awk -v d="${dir}" '/-----BEGIN PUBLIC KEY-----/{n++} n{print > (d "/" n ".pem")} END{print n+0}' "$1")"
+  for ((i = 1; i <= n; i++)); do
+    out+=("$(openssl pkey -pubin -in "${dir}/${i}.pem" -outform DER | sha256sum | awk '{print $1}')")
+  done
+  rm -rf "${dir}"
+  echo "${out[*]}"
 }
 
 check_signing() {
@@ -74,7 +82,7 @@ check_signing() {
     exit 1
   fi
   if [[ "${RELEASE}" -eq 1 && -z "${GOETHE_RELEASE_PUB_FPR:-}" ]]; then
-    echo "--release needs GOETHE_RELEASE_PUB_FPR (expected sha256 of the DER public key)" >&2
+    echo "--release needs GOETHE_RELEASE_PUB_FPR (expected sha256 of each DER public key, space-separated)" >&2
     exit 1
   fi
   if [[ "${RELEASE}" -eq 1 && -z "${GOETHE_SIGN_KEY:-}" && "${GOETHE_ALLOW_UNSIGNED:-}" != "1" ]]; then

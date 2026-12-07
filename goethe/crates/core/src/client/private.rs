@@ -1,4 +1,4 @@
-// SPEC 6 on the node: GOETHE_HOME/workspace_key.json (the newest workspace key record accepted from a heartbeat reply) and sealing the snapshot's private fields to it.
+// End-to-end encryption on the node: GOETHE_HOME/workspace_key.json (the newest workspace key record accepted from a heartbeat reply) and sealing the snapshot's private fields to it.
 
 use crate::snapshot::StateSnapshot;
 use goethe_proto::{seal_private, WorkspaceKey};
