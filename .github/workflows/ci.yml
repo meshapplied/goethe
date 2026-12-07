@@ -90,6 +90,25 @@ jobs:
           assert len(p)>500
           "
 
+  advisories:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: goethe
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Rust toolchain from rust-toolchain.toml
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: cargo-deny@0.22.3
+      - name: Known vulnerabilities, yanked crates, licenses and crate sources (deny.toml; the nightly run catches new advisories)
+        run: cargo deny --locked check
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+      - name: Known vulnerabilities in the shipped Python environment locks (diskcache PYSEC-2026-2447 has no fix; its cache folder is goethe's own)
+        run: for f in pyenv/*.lock; do uvx pip-audit@2.10.0 -r "$f" --disable-pip --no-deps --progress-spinner off --ignore-vuln PYSEC-2026-2447 || exit 1; done
+
   attribution:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
