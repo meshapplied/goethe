@@ -296,6 +296,23 @@ mod tests {
     }
 
     #[test]
+    fn model_id_rejects_shell_and_argv_injection_payloads() {
+        // Hostile: a remote model id reaches process spawning further down the call chain; the allowlist, not escaping, is what stands between it and a child process argument.
+        for bad in [
+            "org/m; rm -rf /",
+            "org/m`id`",
+            "org/m$(id)",
+            "org/m && id",
+            "org/m|id",
+            "org/m\nrm -rf /",
+            "org/m\r\nrm -rf /",
+            "org/m\t",
+        ] {
+            assert!(validate_model_id(bad).is_err(), "should be refused as an injection attempt: {bad:?}");
+        }
+    }
+
+    #[test]
     fn remove_target_must_stay_inside_models() {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path();

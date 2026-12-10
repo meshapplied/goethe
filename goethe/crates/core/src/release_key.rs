@@ -224,6 +224,23 @@ mod tests {
     }
 
     #[test]
+    fn malformed_pem_before_a_valid_one_does_not_hide_or_smuggle_a_key() {
+        // A hostile multi-key file (garbage, a corrupted PEM, then a genuine key) must not let split_pems swallow or misparse the real block.
+        let dir = tempfile::tempdir().unwrap();
+        let (key, pem) = keypair(dir.path(), "real");
+        let sig = sign(dir.path(), &key, b"list");
+        let hostile = format!("NOT EVEN A KEY\n-----BEGIN PUBLIC KEY-----\nCORRUPTED===NOT=BASE64===\n-----END PUBLIC KEY-----\n{pem}");
+        let blocks = split_pems(&hostile);
+        assert_eq!(blocks.len(), 2, "garbage with no END is swallowed into the first block, not treated as its own key: {blocks:?}");
+        assert!(blocks[0].contains("CORRUPTED"), "the first block carries the corrupted key text");
+        let _held = test_key::set_many(&[&blocks[0], &blocks[1]]);
+        assert_eq!(verify("the package list", b"list", &sig), Ok(()), "the genuine trailing key still verifies past the corrupted leading block");
+        let (attacker_key, _) = keypair(dir.path(), "attacker");
+        let attacker_sig = sign(dir.path(), &attacker_key, b"list");
+        assert!(verify("the package list", b"list", &attacker_sig).is_err(), "a signature by neither block is still refused");
+    }
+
+    #[test]
     fn every_signature_check_goes_through_this_module() {
         fn rust_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
             for e in std::fs::read_dir(dir).unwrap().flatten() {

@@ -317,4 +317,34 @@ mod tests {
         assert_eq!(sets.len(), 1);
         assert_eq!(sets[0].gpus, vec![0]);
     }
+
+    use proptest::proptest;
+
+    proptest! {
+        #[test]
+        fn rank_sets_never_panics_and_stays_in_bounds(
+            tp in 0usize..6,
+            ccs in proptest::collection::vec(0u8..3, 0..8),
+            foreigns in proptest::collection::vec(proptest::bool::ANY, 0..8),
+            frees in proptest::collection::vec(0u64..100_000u64, 0..8),
+        ) {
+            // A hardware probe's counts can be racy or zero; rank_sets must never panic or return a wrong-sized or foreign set.
+            let n = ccs.len().min(foreigns.len()).min(frees.len());
+            let inputs: Vec<GpuPlacementInput> = (0..n)
+                .map(|i| GpuPlacementInput { index: i as u32, cc: format!("{}.0", ccs[i]), foreign_process: foreigns[i], free_vram_mb: frees[i] })
+                .collect();
+            let sets = rank_sets(&inputs, None, tp);
+            for s in &sets {
+                assert_eq!(s.gpus.len(), tp, "every returned set must have exactly tp GPUs");
+                let unique: std::collections::HashSet<u32> = s.gpus.iter().copied().collect();
+                assert_eq!(unique.len(), s.gpus.len(), "a set must never repeat a GPU");
+                for g in &s.gpus {
+                    assert!(inputs.iter().any(|i| i.index == *g), "a set must never contain a GPU outside its input");
+                }
+            }
+            if tp == 0 {
+                assert!(sets.is_empty(), "a tensor-parallel size of 0 must never produce a set");
+            }
+        }
+    }
 }

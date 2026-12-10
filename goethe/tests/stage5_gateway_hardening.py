@@ -284,9 +284,9 @@ def check_upstream_auth(home: Path, public: int, model_dir: Path, token: str) ->
 
 
 def check_ip_rate_limit(public: int) -> None:
-    """A burst from one address is limited per IP at the server level, /health included, with a JSON 429."""
+    """A burst clearing the default 2x-rate nodelay allowance is limited per IP, /health included, with a JSON 429."""
     with ThreadPoolExecutor(max_workers=16) as pool:
-        results = list(pool.map(lambda _: request(public, "GET", "/health"), range(120)))
+        results = list(pool.map(lambda _: request(public, "GET", "/health"), range(260)))
     limited = [r for r in results if r[0] == 429]
     check(bool(limited), "per-IP limit reached on /health")
     json_error(*limited[0], 429, "rate limited")

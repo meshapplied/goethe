@@ -27,7 +27,7 @@ fn entry_path(home: &Path, instance_id: &str) -> PathBuf {
 
 pub fn register(home: &Path, id: &Identity) -> Result<(), String> {
     // Write the entry atomically (a crash never leaves half an identity), then track the engine in memory.
-    fs::create_dir_all(run_dir(home)).map_err(|e| e.to_string())?;
+    crate::nginx::private_dir(&run_dir(home), false).map_err(|e| e.to_string())?;
     let path = entry_path(home, &id.instance_id);
     let data = serde_json::to_vec(id).map_err(|e| e.to_string())?;
     crate::paths::write_private(&path, &data).map_err(|e| e.to_string())?;

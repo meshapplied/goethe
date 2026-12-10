@@ -21,7 +21,7 @@ pub fn append_spawn_index(
     model_id: &str,
     log_path: &Path,
 ) -> Result<(), String> {
-    std::fs::create_dir_all(home.join("logs")).map_err(|e| e.to_string())?;
+    crate::nginx::private_dir(&home.join("logs"), false).map_err(|e| e.to_string())?;
     let index = home.join("logs/index.jsonl");
     let mut f = OpenOptions::new()
         .create(true)
