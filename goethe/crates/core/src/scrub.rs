@@ -46,7 +46,7 @@ fn scrub_as(text: &str, who: &Who) -> String {
         let after_bearer = out.last().is_some_and(|p| p.eq_ignore_ascii_case("bearer") || p.eq_ignore_ascii_case("bearer:"));
         out.push(if after_bearer { "<secret>".into() } else { redact(w) });
     }
-    out.join(" ").chars().filter(|c| !c.is_control()).take(MAX_CHARS).collect()
+    out.join(" ").chars().filter(|c| !c.is_control() && !crate::client::link::is_bidi_or_format(*c)).take(MAX_CHARS).collect()
 }
 
 fn replace_word(text: &str, name: &str, with: &str) -> String {
@@ -112,6 +112,14 @@ mod tests {
 
     fn who() -> Who {
         Who { host: "hostbox".into(), user: "user".into(), home: "/home/user".into() }
+    }
+
+    #[test]
+    fn an_engine_traceback_cannot_paint_or_hide_text_in_a_log_line() {
+        // A model-triggered engine exception can carry attacker-chosen text (a path, a header, a stray argument); scrub still strips what a terminal would act on.
+        let s = scrub_as("error \x1b[2J\x1b]0;pwn\x07 loading model\u{202e}txet-nedih on 10.1.2.3", &who());
+        assert!(!s.chars().any(|c| c.is_control() || crate::client::link::is_bidi_or_format(c)), "{s}");
+        assert!(s.contains("<ip>"), "{s}");
     }
 
     #[test]

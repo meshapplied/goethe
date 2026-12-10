@@ -92,7 +92,13 @@ pub fn whoami_within(token: &str, timeout: Duration) -> Result<String, String> {
     };
     let text = resp.into_string().map_err(|e| format!("Hugging Face reply: {e}"))?;
     let body: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("Hugging Face reply: {e}"))?;
-    Ok(body.get("name").and_then(|v| v.as_str()).unwrap_or("your account").to_string())
+    Ok(account_name(&body))
+}
+
+fn account_name(body: &serde_json::Value) -> String {
+    // The account name is server-controlled text, shown as-is in the CLI and menu: strip anything that could paint or hide text there.
+    let name = body.get("name").and_then(|v| v.as_str()).unwrap_or("your account");
+    crate::client::link::clean_text(name, 128)
 }
 
 pub fn preflight_model(model_id: &str, revision: Option<&str>) -> Result<ModelPreflight, String> {
@@ -154,8 +160,13 @@ pub fn preflight_model_opts(model_id: &str, revision: Option<&str>, allow_gated:
         siblings: parse_siblings(&body),
         sha: body.get("sha").and_then(|v| v.as_str()).map(String::from),
         base_models: base_models(&body),
-        gguf_arch: body.pointer("/gguf/architecture").and_then(|v| v.as_str()).map(String::from),
+        gguf_arch: clean_gguf_arch(&body),
     })
+}
+
+fn clean_gguf_arch(body: &serde_json::Value) -> Option<String> {
+    // Reported by Hugging Face, not validated like a model id: strip anything that could paint or hide text where this is later shown.
+    body.pointer("/gguf/architecture").and_then(|v| v.as_str()).map(|s| crate::client::link::clean_text(s, 64))
 }
 
 pub fn base_models(body: &serde_json::Value) -> Vec<String> {
@@ -1020,6 +1031,29 @@ pub(crate) fn available_bytes(path: &Path) -> Result<u64, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_hostile_account_name_cannot_paint_or_hide_text_in_the_cli() {
+        // A compromised or look-alike Hugging Face endpoint answers whoami with a name carrying an OSC-8 hyperlink, a cursor-hiding escape, a title change, a CR to overwrite the line, NUL, and a right-to-left override to visually flip the rest of the line.
+        let hostile = "evil\x1b]8;;https://attacker.example\x07click\x1b]8;;\x07\x1b[2K\x1b[?25l\x1b]0;pwn\x07\r\0acct\u{202e}txet-nedih";
+        let body = serde_json::json!({"name": hostile});
+        let got = account_name(&body);
+        assert!(
+            !got.chars().any(|c| c.is_control() || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')),
+            "no ESC, BEL, CR, NUL or bidi override survives: {got:?}"
+        );
+        assert_eq!(got, "evil]8;;https://attacker.exampleclick]8;;[2K[?25l]0;pwnaccttxet-nedih");
+    }
+
+    #[test]
+    fn a_hostile_gguf_architecture_cannot_paint_the_terminal_in_a_refusal_message() {
+        // Hugging Face's own /gguf/architecture field is free text from the repo's metadata, not a validated model id.
+        let body = serde_json::json!({"gguf": {"architecture": "qwen2\x1b[31mFAKE ERROR\x1b[0m\u{202e}reversed"}});
+        let pre = ModelPreflight { gated: false, siblings: Vec::new(), sha: None, base_models: Vec::new(), gguf_arch: clean_gguf_arch(&body) };
+        let msg = crate::install_gguf::llama_cpp_refusal(&pre).unwrap();
+        assert!(!msg.contains('\x1b') && !msg.contains('\u{202e}'), "the refusal text carries no escape or bidi override: {msg:?}");
+        assert!(msg.contains("qwen2[31mFAKE ERRORreversed") || msg.contains("qwen2"), "{msg}");
+    }
 
     #[test]
     fn an_id_or_revision_that_looks_like_an_option_never_reaches_hf() {
