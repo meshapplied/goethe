@@ -1,4 +1,4 @@
-// Error codes and ask's outcomes: stable labels (cdn/install.sh writes the INSTALL_ ones itself; a test keeps both equal), the log at <home>/errors.log (scrubbed by scrub.rs), and the rows a linked node sends.
+// Error codes and ask's outcomes: stable labels (the install script writes the INSTALL_ ones itself; a test keeps both equal), the log at <home>/errors.log (scrubbed by the log scrubber), and the rows a linked node sends.
 
 use serde::Serialize;
 use std::fs;
@@ -121,7 +121,7 @@ impl Code {
             Code::InstallGlibc => ("The C library is not glibc, or its version is too old.", "Use a newer glibc distribution, or the container image."),
             Code::InstallTools => ("A tool the installer needs (such as curl, tar or openssl) is missing.", "Install the tools the error names with the package manager, then run the installer again."),
             Code::InstallUrl => ("GOETHE_PKG_URL is not https://, file:// or a loopback http address.", "Unset GOETHE_PKG_URL, or point it at an https:// or file:// package."),
-            Code::InstallNoKey => ("This install.sh has no release key in it.", "Use the installer from https://goethe.sh/install."),
+            Code::InstallNoKey => ("This install script has no release key in it.", "Use the installer from https://goethe.sh/install."),
             Code::InstallDownload => ("A file of the package could not be downloaded.", "Check access to pkg.goethe.sh (proxy, firewall) and run the installer again."),
             Code::InstallSignature => ("The package list is not signed by a Goethe release key, or a file does not match it; nothing was installed.", "Do not run the files; install again from https://goethe.sh/install. Report it if it repeats."),
             Code::InstallNoBuild => ("This release has no goethe build for this platform.", "Install on a supported platform (Linux x86_64 or aarch64, macOS on Apple Silicon)."),
@@ -317,7 +317,7 @@ fn append(home: &Path, t: i64, code: &str, v: &str, detail: &str) -> std::io::Re
 }
 
 fn rows(text: &str) -> impl Iterator<Item = Event> + '_ {
-    // t, code, v, component, detail; a line with four fields (install.sh, or a goethe before components) takes its code's component. Lines that do not parse (a half-written one) are skipped.
+    // t, code, v, component, detail; a line with four fields (the install script, or a goethe before components) takes its code's component. Lines that do not parse (a half-written one) are skipped.
     text.lines().filter_map(|l| {
         let f: Vec<&str> = l.splitn(5, '\t').collect();
         let (component, detail) = match f.len() {

@@ -119,7 +119,7 @@ Supported [model families and quantization formats](docs/user-guide.md#supported
 |------|------------|
 | [`goethe/`](goethe/) | Goethe: the `goethe` command, the `goethed` service, the gateway, packaging and the installer |
 | [`docs/`](docs/) | User guide, command reference |
-| [`install.sh`](install.sh) | Builds Goethe from source; the normal install is `goethe.sh/install` above |
+| [the install script](install.sh) | Builds Goethe from source; the normal install is `goethe.sh/install` above |
 | [`AGENTS.md`](AGENTS.md) | Instructions for AI agents |
 
 ## License

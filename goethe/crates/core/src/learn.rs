@@ -363,7 +363,7 @@ fn squash(s: &str) -> String {
 }
 
 fn sentence_ends(s: &str) -> impl Iterator<Item = usize> + '_ {
-    // Punctuation followed by whitespace or the end, so the dot in run_server.sh does not end a sentence.
+    // Punctuation followed by whitespace or the end, so the dot in a filename like example.sh does not end a sentence.
     s.char_indices().filter(|(i, c)| matches!(c, '.' | '!' | '?') && s[i + 1..].chars().next().is_none_or(char::is_whitespace)).map(|(i, _)| i)
 }
 

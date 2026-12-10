@@ -602,7 +602,7 @@ pub fn last_serial(home: &Path) -> u64 {
 }
 
 pub(crate) fn accepted_serial(code: i32, serial: Option<u64>, last: u64) -> Result<u64, String> {
-    // The serial of an index goethe-engine verified (exit 0) against the pinned keys and `last`, the last one installed; refused without one or below `last`, so a rolled-back index is never taken even from an engine that let it pass. Kani proves it (trust_proofs.rs).
+    // The serial of an index goethe-engine verified (exit 0) against the pinned keys and `last`, the last one installed; refused without one or below `last`, so a rolled-back index is never taken even from an engine that let it pass. Kani proves it (the trust proofs module).
     match (code, serial) {
         (0, Some(serial)) if serial >= last => Ok(serial),
         (0, Some(_)) => Err("its serial is older than the one installed".to_string()),

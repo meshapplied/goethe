@@ -481,7 +481,7 @@ Goethe recognises the cloud provider or container it runs in, keeps its files on
 
 ## Supported models
 
-Goethe serves models in the Hugging Face format (`config.json` plus `.safetensors` weights), across more than 200 architectures:
+Goethe serves models in the Hugging Face format (the model config file plus `.safetensors` weights), across more than 200 architectures:
 
 | Family | Examples |
 |---|---|
@@ -512,7 +512,7 @@ The format is detected from the model files. `.bin` (PyTorch pickle) weights are
 
 ### goethe.toml
 
-The API port can be set by hand in `GOETHE_HOME/goethe.toml`. It is optional; without it Goethe keeps its built-in default, and `GOETHE_PUBLIC_PORT` wins over the file. An unknown key or a bad value is reported and ignored; Goethe starts with the defaults. `goethed` and `goethe` read the file at startup, so a change needs `goethe down && goethe up`. Network exposure is not a file setting: use `goethe api expose`.
+The API port can be set by hand in the goethe config file. It is optional; without it Goethe keeps its built-in default, and `GOETHE_PUBLIC_PORT` wins over the file. An unknown key or a bad value is reported and ignored; Goethe starts with the defaults. `goethed` and `goethe` read the file at startup, so a change needs `goethe down && goethe up`. Network exposure is not a file setting: use `goethe api expose`.
 
 ```toml
 [api]
@@ -521,7 +521,7 @@ port = 8443
 
 | Command | What it does |
 |---|---|
-| `goethe config path` | Print the path to `goethe.toml` |
+| `goethe config path` | Print the path to the goethe config file |
 | `goethe config status` | The effective API port and whether it comes from the environment variable, the file, or Goethe's default |
 | `goethe config edit` | Open it in `$EDITOR`, writing a commented template first if it does not exist |
 

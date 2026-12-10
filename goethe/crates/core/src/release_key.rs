@@ -10,12 +10,12 @@ const COMPILED: &str = include_str!("../../../packaging/release_pub.pem");
 pub const MISMATCH: &str = "the signature does not match this goethe's release key; update goethe with the installer (curl -fsSL https://goethe.sh/install | bash)";
 
 pub fn verify(what: &str, body: &[u8], sig: &[u8]) -> Result<(), String> {
-    // Ok when `sig` is the release key's signature of `body` (package list, registry), checked against every trusted key until one matches; goethe-engine pins and checks the pack keys itself, install.sh embeds this same key and still writes it to the home for old tools that nothing here reads.
+    // Ok when `sig` is the release key's signature of `body` (package list, registry), checked against every trusted key until one matches; goethe-engine pins and checks the pack keys itself, the install script embeds this same key and still writes it to the home for old tools that nothing here reads.
     first_match(what, &key_pems()?, |pem| matches(pem, body, sig))
 }
 
 pub(crate) fn first_match<K>(what: &str, keys: &[K], mut check: impl FnMut(&K) -> Result<bool, String>) -> Result<(), String> {
-    // The trust decision, free of crypto so Kani proves it (trust_proofs.rs): Ok only when the check of some trusted key answers true; no key, a mismatch or a failed check refuses.
+    // The trust decision, free of crypto so Kani proves it (the trust proofs module): Ok only when the check of some trusted key answers true; no key, a mismatch or a failed check refuses.
     if keys.is_empty() {
         return Err(refusal(what, "no trusted release key is compiled in"));
     }
