@@ -705,6 +705,47 @@ mod tests {
     }
 
     #[test]
+    fn two_concurrent_copies_of_the_same_load_never_both_run() {
+        // Hostile: a relay or dup delivery races the same signed command id on several threads at once.
+        let h = linked();
+        let pk = pinned(h.path(), Kind::Change);
+        let signed = std::sync::Arc::new(pk.sign(&[cmd("race1", "model.load", load("org/m"))]).remove(0));
+        let home = std::sync::Arc::new(h.path().to_path_buf());
+        let mut handles = Vec::new();
+        for _ in 0..8 {
+            let signed = signed.clone();
+            let home = home.clone();
+            handles.push(std::thread::spawn(move || send(home.as_path(), &signed, NOW)));
+        }
+        let results: Vec<_> = handles.into_iter().map(|t| t.join().unwrap()).collect();
+        let dones: Vec<_> = results.iter().filter(|r| matches!(r.last(), Some(CommandEvent::Done { .. }))).map(|r| done(r)).collect();
+        let busies = results.iter().filter(|r| refusal(r) == Some(Refusal::Busy)).count();
+        assert_eq!(dones.len() + busies, 8, "every racer is either a completion or a busy refusal, nothing else: {results:?}");
+        assert!(!dones.is_empty(), "at least one racer must see the command actually run");
+        let first = &dones[0];
+        assert!(dones.iter().all(|d| d == first), "every completion is the exact same single outcome, so the load ran once: {dones:?}");
+        assert_eq!(dones.iter().filter(|d| d.0).count(), dones.len(), "no racer sees a failed run of what should be one success");
+    }
+
+    #[test]
+    fn a_clock_moved_backward_does_not_resurrect_an_expired_or_replayed_command() {
+        // Hostile: the node's clock is set back after a command already ran and another already expired.
+        let h = linked();
+        let pk = pinned(h.path(), Kind::Change);
+        let signed = pk.sign(&[cmd("clk1", "model.load", load("org/m"))]).remove(0);
+        let first = send(h.path(), &signed, NOW);
+        assert!(matches!(first.first(), Some(CommandEvent::Accepted { .. })));
+        let replayed = send(h.path(), &signed, NOW - 86_400_000);
+        assert!(matches!(refusal(&replayed), Some(Refusal::Expired)) || replayed == first, "a backward clock neither resurrects nor re-runs the command: {replayed:?}");
+        assert_eq!(outcome(h.path(), "clk1"), Some(first), "the stored outcome stays exactly the one real run");
+        let mut stale = cmd("clk2", "model.load", load("org/m"));
+        stale.expires_ms = NOW - 1000;
+        let stale_signed = pk.sign(&[stale]).remove(0);
+        assert_eq!(refusal(&send(h.path(), &stale_signed, NOW)), Some(Refusal::Expired));
+        assert_eq!(refusal(&send(h.path(), &stale_signed, NOW - 2000)), Some(Refusal::Expired), "the clock moving back must not revive an expired window");
+    }
+
+    #[test]
     fn a_damaged_replay_record_refuses_instead_of_forgetting() {
         let h = linked();
         let pk = pinned(h.path(), Kind::Change);
