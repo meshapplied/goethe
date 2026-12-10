@@ -1,0 +1,1 @@
+{"schema": "gc-pack-index", "version": 1, "entries": [{"arch": "cuda12", "abi_major": 1, "runtime": {"kind": "vllm", "version": "1"}, "model": {"hf_repo": "org/m", "format": "safetensors"}, "file": "a.safetensors", "manifest_sha256": "0000000000000000000000000000000000000000000000000000000000000000", "size": 10, "min_engine": "0.1.0"}]}
