@@ -1020,7 +1020,7 @@ fn check_cuda_versions(home: &Path) -> Check {
 }
 
 fn torch_cuda(version_py: &str) -> Option<String> {
-    // torch/version.py's `cuda = '13.0'` (or `cuda: Optional[str] = '13.0'`); None for a CPU build.
+    // torch's own version module sets `cuda = '13.0'` (or `cuda: Optional[str] = '13.0'`); None for a CPU build.
     let line = version_py.lines().find(|l| l.starts_with("cuda") && l.contains('='))?;
     let v = line.split('=').nth(1)?.trim().trim_matches(|c| c == '\'' || c == '"');
     (!v.is_empty() && v != "None").then(|| v.to_string())
@@ -1292,7 +1292,7 @@ mod tests {
 
     #[test]
     fn ffmpeg_range_follows_the_pinned_torchcodec() {
-        // Keep doctor + doctor --fix aligned with the torchcodec pin (Levente Orban, #140).
+        // Keep doctor + doctor --fix aligned with the torchcodec pin (#140).
         let bumped = "torchcodec changed: set AVDEVICE to the FFmpeg it loads, then this pin";
         assert!(include_str!("../../../pyenv/requirements.in").contains("\ntorchcodec==0.17.0\n"), "{bumped}");
         assert!(include_str!("../../../pyenv/requirements.aarch64.in").contains("\ntorchcodec==0.17.0\n"), "{bumped}");

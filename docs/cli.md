@@ -431,7 +431,7 @@ The GPU table of the menu's Status page: per GPU the VRAM in use, a 10-block bar
 
 ### `goethe doctor`
 
-Checks the machine and the setup: GPU and driver, compiler, FFmpeg, Python environment, gateway, ports and keys. Each problem comes with its fix. With `--hardware` it prints the hardware profile instead: GPUs, CPU, memory, disk, OS, container and cloud provider. GPU links, NUMA nodes and processes are in `--json` and `hardware_state.json`; `goethe gpu` shows the processes. To see where `goethe load` would place a model right now, and the memory it needs, use `goethe load <model> --dry-run`. `goethe doctor MODEL` prints one block for a model instead: its kernel pack for this GPU architecture and tier, whether a login is needed, and whether it fits. `--deep` (alone or with a model) also runs one CUDA kernel (a tiny torch op) in the engine's Python environment, WARNs with `DOCTOR_CUDA_KERNEL` on failure, and shows INFO and skips it when there is no GPU or no engine layer with torch.
+Checks the machine and the setup: GPU and driver, compiler, FFmpeg, Python environment, gateway, ports and keys. Each problem comes with its fix. With `--hardware` it prints the hardware profile instead: GPUs, CPU, memory, disk, OS, container and cloud provider. GPU links, NUMA nodes and processes are in `--json` and the hardware state config file; `goethe gpu` shows the processes. To see where `goethe load` would place a model right now, and the memory it needs, use `goethe load <model> --dry-run`. `goethe doctor MODEL` prints one block for a model instead: its kernel pack for this GPU architecture and tier, whether a login is needed, and whether it fits. `--deep` (alone or with a model) also runs one CUDA kernel (a tiny torch op) in the engine's Python environment, WARNs with `DOCTOR_CUDA_KERNEL` on failure, and shows INFO and skips it when there is no GPU or no engine layer with torch.
 
 | Option | Description |
 |---|---|
@@ -449,7 +449,7 @@ Checks the machine and the setup: GPU and driver, compiler, FFmpeg, Python envir
 
 ### `goethe config`
 
-The API port can be set by hand in `GOETHE_HOME/goethe.toml`. It is optional; without it Goethe keeps its built-in default, and `GOETHE_PUBLIC_PORT` wins over the file. An unknown key or a bad value is reported and ignored; Goethe starts with the defaults. `goethed` and `goethe` read the file at startup, so a change needs `goethe down && goethe up`. Network exposure is not a file setting: use `goethe api expose`.
+The API port can be set by hand in the goethe config file. It is optional; without it Goethe keeps its built-in default, and `GOETHE_PUBLIC_PORT` wins over the file. An unknown key or a bad value is reported and ignored; Goethe starts with the defaults. `goethed` and `goethe` read the file at startup, so a change needs `goethe down && goethe up`. Network exposure is not a file setting: use `goethe api expose`.
 
 ```toml
 [api]
@@ -458,9 +458,9 @@ port = 8443
 
 | Command | Description |
 |---|---|
-| `goethe config path` | Print the path to `goethe.toml` (it need not exist yet) |
+| `goethe config path` | Print the path to the goethe config file (it need not exist yet) |
 | `goethe config status` | The effective API port, marked `env`, `file` or `default` |
-| `goethe config edit` | Open `goethe.toml` in `$EDITOR` (`vi` if unset), writing a commented template first if the file does not exist yet |
+| `goethe config edit` | Open the goethe config file in `$EDITOR` (`vi` if unset), writing a commented template first if the file does not exist yet |
 
 | Option | Description |
 |---|---|
@@ -537,7 +537,7 @@ A link pins one person's key, so the console's commands and workspace key are tr
 
 The credentials and the heartbeat state live in `GOETHE_HOME/platform/` (directory 0700, files 0600). Goethe refuses a credentials file or folder other users can read, a symlink, or one you do not own, and says how to fix it; it also refuses a `GOETHE_HOME` that every user can write to (a group-writable one is fine). When the console revokes the node (for example after it is removed there), heartbeats stop and `goethe status` says `Revoked` until the next `goethe login`.
 
-What the heartbeat sends in clear is analytics only: numbers, versions, ids, fixed names (such as `install_channel`: `stable`, `dev` or `local`), product names (OS, CPU, GPU, model ids; a model not from the catalog is marked `custom`), and scrubbed error rows. Counters of the CLI commands run, of API paths, and of the SDK each request came from (`openai-python`, `curl`, `other`...) go with it; the raw User-Agent never leaves the node. The hostname, API key names, network addresses, the gateway's URL, bind address and interface, and GPU UUIDs and PCI bus ids are sealed to the workspace key: only the workspace's members can read them in the console, never Goethe's servers. Linking does not send the hostname either. The node uses a workspace key only when a passkey pinned on it signed it for this workspace, and never goes back to an older version; it keeps the record in `GOETHE_HOME/workspace_key.json` (0600). Until it has one, it sends none of the sealed fields, and a refused key is logged once under `PRIVATE_KEY_UNTRUSTED`. `goethe status` and the other commands still show everything on the machine itself.
+What the heartbeat sends in clear is analytics only: numbers, versions, ids, fixed names (such as `install_channel`: `stable`, `dev` or `local`), product names (OS, CPU, GPU, model ids; a model not from the catalog is marked `custom`), and scrubbed error rows. Counters of the CLI commands run, of API paths, and of the SDK each request came from (`openai-python`, `curl`, `other`...) go with it; the raw User-Agent never leaves the node. The hostname, API key names, network addresses, the gateway's URL, bind address and interface, and GPU UUIDs and PCI bus ids are sealed to the workspace key: only the workspace's members can read them in the console, never Goethe's servers. Linking does not send the hostname either. The node uses a workspace key only when a passkey pinned on it signed it for this workspace, and never goes back to an older version; it keeps the record in the workspace key config file (0600). Until it has one, it sends none of the sealed fields, and a refused key is logged once under `PRIVATE_KEY_UNTRUSTED`. `goethe status` and the other commands still show everything on the machine itself.
 
 Error rows are `{t, code, v, component, detail}`: a fixed code (such as `MODEL_DOWNLOAD`, `ENGINE_EXIT` when an engine ends without being asked, `CRASH_PANIC` when goethe or goethed panics, `CRASH_RESTART` when goethed starts after an unclean stop, `DOCTOR_<CHECK>` for each failed or warned `goethe doctor` check), the Goethe version, the part that failed (`cli`, `daemon`, `engine`, `doctor`, `install`, `remote`, `link`...) and one detail line that Goethe can read to fix the product. The detail is scrubbed on the node before it is written to `GOETHE_HOME/errors.log`: IP and MAC addresses, the hostname, the user name and home directory, paths (only a goethe source file's name stays), URLs (scheme only), emails and anything shaped like a token or key become placeholders, and it is cut to 500 characters. The same row is written at most once an hour (a doctor finding once a day); the log keeps at most 64 KB, also when the node is not linked, and its rows are sent once the node is linked.
 

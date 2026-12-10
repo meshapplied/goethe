@@ -1,6 +1,6 @@
 # Error codes
 
-Generated from `crates/core/src/errcode.rs`; do not edit by hand. Regenerate with `cargo test -p goethe-core --lib errcode::tests::write_docs_errors_md -- --ignored` after changing a code, then commit the diff.
+Generated from the errcode module; do not edit by hand. Regenerate with `cargo test -p goethe-core --lib errcode::tests::write_docs_errors_md -- --ignored` after changing a code, then commit the diff.
 
 | Code | Meaning | Next step |
 | --- | --- | --- |

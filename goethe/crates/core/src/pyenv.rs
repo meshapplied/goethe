@@ -241,7 +241,7 @@ pub fn lock_file(path: &Path, waiting: &str) -> Result<Lock, String> {
 }
 
 fn lock_rel(layer: Layer, arch: &str) -> String {
-    // The CDN path of the layer's lock for this arch, named like bootstrap.sh expects it.
+    // The CDN path of the layer's lock for this arch, named like the bootstrap script expects it.
     let suffix = if arch == "aarch64" { ".aarch64" } else { "" };
     format!("pyenv/{}{suffix}.lock", layer.lock_stem())
 }
@@ -258,7 +258,7 @@ fn place(part: &Path, dest: &Path, mode: u32) -> Result<(), String> {
 }
 
 pub(crate) fn install_from(home: &Path, pkg: &str, sums: &Path, tmp: &Path, layer: Layer) -> Result<(), String> {
-    // Fetch what bootstrap.sh needs for the layer (verified against the signed SHA256SUMS), then run it.
+    // Fetch what the bootstrap script needs for the layer (verified against the signed SHA256SUMS), then run it.
     let arch = normalize_arch();
     let pyenv = home.join("pyenv");
     let fetch = |rel: &str| fetch_verified(pkg, sums, rel, tmp).map_err(|e| format!("downloading the Python environment from {pkg}: {e}"));

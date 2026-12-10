@@ -100,7 +100,7 @@ const SGLANG_LAYER_GB: f64 = 8.0;
 const GOETHE_ENGINE_LAYER_GB: f64 = 5.0;
 
 pub fn engine_layer_gb(home: &Path, runtime: &str) -> f64 {
-    // Sizes from pyenv.rs's own progress lines: SGLang about 8 GB, goethe-engine about 5 GB with PyTorch; llama.cpp ships a native binary, no Python layer.
+    // Sizes from the Python environment setup module's own progress lines: SGLang about 8 GB, goethe-engine about 5 GB with PyTorch; llama.cpp ships a native binary, no Python layer.
     let layer = match runtime {
         "llama.cpp" => return 0.0,
         PACK_RUNTIME => crate::pyenv::Layer::Engine,

@@ -1,4 +1,4 @@
-// Error codes and ask's outcomes: stable labels (cdn/install.sh writes the INSTALL_ ones itself; a test keeps both equal), the log at <home>/errors.log (scrubbed by scrub.rs), and the rows a linked node sends.
+// Error codes and ask's outcomes: stable labels (the install script writes the INSTALL_ ones itself; a test keeps both equal), the log at <home>/errors.log (scrubbed by the log scrubber), and the rows a linked node sends.
 
 use serde::Serialize;
 use std::fs;
@@ -317,7 +317,7 @@ fn append(home: &Path, t: i64, code: &str, v: &str, detail: &str) -> std::io::Re
 }
 
 fn rows(text: &str) -> impl Iterator<Item = Event> + '_ {
-    // t, code, v, component, detail; a line with four fields (install.sh, or a goethe before components) takes its code's component. Lines that do not parse (a half-written one) are skipped.
+    // t, code, v, component, detail; a line with four fields (the install script, or a goethe before components) takes its code's component. Lines that do not parse (a half-written one) are skipped.
     text.lines().filter_map(|l| {
         let f: Vec<&str> = l.splitn(5, '\t').collect();
         let (component, detail) = match f.len() {
@@ -363,7 +363,7 @@ pub fn mark_sent(home: &Path, last: &Event) {
 #[cfg(test)]
 fn docs_table() -> String {
     // docs/errors.md's body: one row per code, generated from Code::meaning so the table can never drift from the enum.
-    let mut out = String::from("# Error codes\n\nGenerated from `crates/core/src/errcode.rs`; do not edit by hand. Regenerate with `cargo test -p goethe-core --lib errcode::tests::write_docs_errors_md -- --ignored` after changing a code, then commit the diff.\n\n| Code | Meaning | Next step |\n| --- | --- | --- |\n");
+    let mut out = String::from("# Error codes\n\nGenerated from the errcode module; do not edit by hand. Regenerate with `cargo test -p goethe-core --lib errcode::tests::write_docs_errors_md -- --ignored` after changing a code, then commit the diff.\n\n| Code | Meaning | Next step |\n| --- | --- | --- |\n");
     for c in Code::ALL {
         let (meaning, next) = c.meaning();
         out.push_str(&format!("| `{}` | {meaning} | {next} |\n", c.label()));

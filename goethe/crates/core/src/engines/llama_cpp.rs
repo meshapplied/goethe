@@ -10,7 +10,7 @@ const PIN_FILE: &str = include_str!("../../../../llama-cpp/PIN");
 const ARCHS: &str = include_str!("../../../../llama-cpp/ARCHS");
 
 pub fn serves_arch(arch: &str) -> bool {
-    // A GGUF general.architecture the pinned llama.cpp build has a model for (llama-cpp/ARCHS, written by update_archs.sh).
+    // A GGUF general.architecture the pinned llama.cpp build has a model for (the pinned archs list, written by the arch-update script).
     ARCHS.lines().filter(|l| !l.starts_with('#')).any(|l| l == arch)
 }
 
