@@ -577,4 +577,50 @@ mod tests {
         }
         assert_eq!(parse_expires("2030-01-31").unwrap(), "2030-01-31");
     }
+
+    use proptest::{prop_assert, prop_assert_eq, proptest};
+
+    proptest! {
+        #[test]
+        fn model_allowed_never_panics_on_arbitrary_scope_and_model(scope in "[a-zA-Z0-9,/_.: -]{0,80}", model in "[a-zA-Z0-9,/_.: -]{0,40}") {
+            // The key-scope check runs on every request with attacker-chosen model ids; it must only ever answer, never panic.
+            let _ = model_allowed(&Some(scope), &model);
+        }
+
+        #[test]
+        fn model_allowed_is_exactly_membership_in_the_comma_list(a in "[a-z0-9]{1,10}", b in "[a-z0-9]{1,10}", c in "[a-z0-9]{1,10}") {
+            // An unscoped key (None or empty scope) allows everything; a scoped key allows exactly the listed models, nothing adjacent.
+            prop_assert!(model_allowed(&None, &a));
+            prop_assert!(model_allowed(&Some(String::new()), &a));
+            let scope = Some(format!("{a},{b}"));
+            prop_assert!(model_allowed(&scope, &a));
+            prop_assert!(model_allowed(&scope, &b));
+            if a != c && b != c {
+                prop_assert!(!model_allowed(&scope, &c), "a model outside the scoped list must never be allowed");
+            }
+        }
+
+        #[test]
+        fn canonical_cidr_never_panics_on_arbitrary_text(raw in ".{0,64}") {
+            // canonical_cidr never panics on any input string, including adversarial ones from a config file or an API request.
+            let _ = canonical_cidr(&raw);
+        }
+
+        #[test]
+        fn canonical_cidr_is_idempotent(a in 0u32..=255, b in 0u32..=255, c in 0u32..=255, d in 0u32..=255, prefix in 0u32..=32) {
+            // Any address accepted with a prefix in range canonicalizes to a fixed point: running it again changes nothing.
+            let raw = format!("{a}.{b}.{c}.{d}/{prefix}");
+            if let Ok(once) = canonical_cidr(&raw) {
+                let twice = canonical_cidr(&once).expect("a canonical form must re-parse");
+                prop_assert_eq!(once, twice);
+            }
+        }
+
+        #[test]
+        fn canonical_cidr_refuses_oversized_v4_prefix(a in 0u32..=255, b in 0u32..=255, c in 0u32..=255, d in 0u32..=255, prefix in 33u32..=999) {
+            // A prefix above the address family's width is always refused, never silently clamped to a wider (more permissive) network.
+            let raw = format!("{a}.{b}.{c}.{d}/{prefix}");
+            prop_assert!(canonical_cidr(&raw).is_err());
+        }
+    }
 }
