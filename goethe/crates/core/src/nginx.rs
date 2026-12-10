@@ -78,7 +78,7 @@ pub fn write_private(path: &Path, data: &[u8]) -> Result<(), String> {
     crate::paths::write_private(path, data).map_err(|e| format!("write {}: {e}", path.display()))
 }
 
-fn private_dir(path: &Path, worker_traversable: bool) -> Result<(), String> {
+pub(crate) fn private_dir(path: &Path, worker_traversable: bool) -> Result<(), String> {
     // Create or tighten a directory to 0700; 0711 under root so nginx workers can reach their temp dirs.
     fs::create_dir_all(path).map_err(|e| format!("mkdir {}: {e}", path.display()))?;
     let mode = if worker_traversable && unsafe { libc::geteuid() } == 0 { 0o711 } else { 0o700 };

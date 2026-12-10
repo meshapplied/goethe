@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-"""Fake nvidia-smi for test harnesses without a real GPU: one GPU, plenty of
-free memory, no compute processes. Not for production use."""
+"""Fake nvidia-smi for test harnesses without a real GPU; not for production use."""
 import sys
 
 FREE_MB = 80000
@@ -54,7 +53,7 @@ def main(argv):
         sys.stderr.write("No devices were found\n")
         return 6
     if query_compute_apps is not None:
-        return 0  # no compute processes on the fake GPU
+        return 0
     if query_gpu is not None:
         if not fmt_noheader:
             print(", ".join(query_gpu))

@@ -23,10 +23,13 @@ fn public_mux_socket(home: &Path) -> PathBuf {
 }
 
 pub fn bind_public_mux(home: &Path) -> Result<UnixListener, String> {
-    // Owner-only (0600); under root, 0660 for the nobody group nginx workers run as. A stale socket from an earlier goethed is replaced.
+    // Owner-only (0600); under root, 0660 for the nobody group nginx workers run as, and GOETHE_HOME itself gains the same group's traversal bit so the worker can reach the socket at all; a stale socket from an earlier goethed is replaced.
     let path = public_mux_socket(home);
     if path.as_os_str().len() > SUN_PATH_MAX {
         return Err(format!("{} is too long for a socket path; use a shorter GOETHE_HOME", path.display()));
+    }
+    if nginx::worker_gid().is_some() {
+        nginx::private_dir(home, true)?;
     }
     fs::create_dir_all(nginx::nginx_prefix(home)).map_err(|e| e.to_string())?;
     match fs::symlink_metadata(&path) {
@@ -673,6 +676,22 @@ mod tests {
         s.grants = grants.iter().map(|(k, u, a)| Grant { key: k.to_string(), until: *u, allow: a.iter().map(|c| c.to_string()).collect() }).collect();
         s.settle();
         s
+    }
+
+    #[test]
+    fn binding_the_public_mux_under_root_leaves_home_traversable_by_the_worker() {
+        // Under root the nginx worker walks GOETHE_HOME -> nginx/ -> the socket, so binding must add the traversal bit to the owner-only home a real install starts with, without making it readable or writable by anyone else.
+        if unsafe { libc::geteuid() } != 0 {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        fs::set_permissions(home, fs::Permissions::from_mode(0o700)).unwrap();
+        let _listener = bind_public_mux(home).unwrap();
+        let mode = fs::metadata(home).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o711, "home gains only the traversal bit, same as the nginx prefix");
+        let sock_meta = fs::metadata(public_mux_socket(home)).unwrap();
+        assert_eq!(sock_meta.permissions().mode() & 0o777, 0o660, "the socket itself is unchanged by this fix");
     }
 
     #[test]

@@ -484,6 +484,10 @@ struct RequestHead {
     model: Option<String>,
     #[serde(default)]
     stream: Option<Value>,
+    #[serde(default)]
+    max_tokens: Option<u64>,
+    #[serde(default)]
+    max_completion_tokens: Option<u64>,
 }
 
 struct Finish {
@@ -695,7 +699,7 @@ async fn route_post(
     };
     let head: RequestHead = if audio {
         match form_field(&content_type, &body, "model") {
-            Some(model) => RequestHead { model: Some(model), stream: None },
+            Some(model) => RequestHead { model: Some(model), stream: None, max_tokens: None, max_completion_tokens: None },
             None => return bad_request("a multipart/form-data body with a model field is required"),
         }
     } else {
@@ -712,6 +716,16 @@ async fn route_post(
         snap = m.cache.exact().await;
     }
     let model = snap.resolve_model(&raw_model).to_string();
+    if let Some(requested) = head.max_tokens.or(head.max_completion_tokens) {
+        let ceiling = snap.context_length(&model);
+        if requested > ceiling {
+            return unsupported(
+                "max_tokens_exceeds_context",
+                Some("max_tokens"),
+                format!("max_tokens {requested} exceeds this model's context window of {ceiling} tokens"),
+            );
+        }
+    }
     let label = if snap.is_known(&model) { model.clone() } else { metrics::UNKNOWN_MODEL.to_string() };
     let dims = Dims {
         model: label.clone(),
@@ -2375,6 +2389,34 @@ data: {\"error\":{\"message\":\"context too long\",\"type\":\"BadRequestError\",
 
     fn refused_as(resp: &Response<Incoming>) -> (u16, Option<&str>) {
         (resp.status().as_u16(), resp.headers().get(goethe_proto::REFUSAL_HEADER).and_then(|v| v.to_str().ok()))
+    }
+
+    #[tokio::test]
+    async fn max_tokens_above_the_loaded_models_context_is_refused_before_the_engine() {
+        let w = key_world("max-tokens-ceiling").await;
+        let (_, node_token) = &w.node_key;
+        let over = Request::post("http://node/v1/chat/completions")
+            .header(AUTHORIZATION, format!("Bearer {node_token}"))
+            .body(Full::new(Bytes::from(r#"{"model":"org/routed","messages":[],"max_tokens":10000000000}"#)))
+            .unwrap();
+        let resp = direct(w.m, over).await;
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        let body: Value = serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        assert_eq!(body["error"]["code"], "max_tokens_exceeds_context");
+        assert!(w.seen.lock().unwrap().is_empty(), "an oversized max_tokens never reaches the engine");
+
+        let mut ok = false;
+        for _ in 0..20 {
+            let within = Request::post("http://node/v1/chat/completions")
+                .header(AUTHORIZATION, format!("Bearer {node_token}"))
+                .body(Full::new(Bytes::from(r#"{"model":"org/routed","messages":[],"max_tokens":16,"stream":true}"#)))
+                .unwrap();
+            if direct(w.m, within).await.status() == StatusCode::OK {
+                ok = true;
+                break;
+            }
+        }
+        assert!(ok, "an ordinary max_tokens is unaffected and still reaches a live instance");
     }
 
     #[tokio::test]
