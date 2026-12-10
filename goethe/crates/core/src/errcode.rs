@@ -121,7 +121,7 @@ impl Code {
             Code::InstallGlibc => ("The C library is not glibc, or its version is too old.", "Use a newer glibc distribution, or the container image."),
             Code::InstallTools => ("A tool the installer needs (such as curl, tar or openssl) is missing.", "Install the tools the error names with the package manager, then run the installer again."),
             Code::InstallUrl => ("GOETHE_PKG_URL is not https://, file:// or a loopback http address.", "Unset GOETHE_PKG_URL, or point it at an https:// or file:// package."),
-            Code::InstallNoKey => ("This install script has no release key in it.", "Use the installer from https://goethe.sh/install."),
+            Code::InstallNoKey => ("This install.sh has no release key in it.", "Use the installer from https://goethe.sh/install."),
             Code::InstallDownload => ("A file of the package could not be downloaded.", "Check access to pkg.goethe.sh (proxy, firewall) and run the installer again."),
             Code::InstallSignature => ("The package list is not signed by a Goethe release key, or a file does not match it; nothing was installed.", "Do not run the files; install again from https://goethe.sh/install. Report it if it repeats."),
             Code::InstallNoBuild => ("This release has no goethe build for this platform.", "Install on a supported platform (Linux x86_64 or aarch64, macOS on Apple Silicon)."),
@@ -363,7 +363,7 @@ pub fn mark_sent(home: &Path, last: &Event) {
 #[cfg(test)]
 fn docs_table() -> String {
     // docs/errors.md's body: one row per code, generated from Code::meaning so the table can never drift from the enum.
-    let mut out = String::from("# Error codes\n\nGenerated from `crates/core/src/errcode.rs`; do not edit by hand. Regenerate with `cargo test -p goethe-core --lib errcode::tests::write_docs_errors_md -- --ignored` after changing a code, then commit the diff.\n\n| Code | Meaning | Next step |\n| --- | --- | --- |\n");
+    let mut out = String::from("# Error codes\n\nGenerated from the errcode module; do not edit by hand. Regenerate with `cargo test -p goethe-core --lib errcode::tests::write_docs_errors_md -- --ignored` after changing a code, then commit the diff.\n\n| Code | Meaning | Next step |\n| --- | --- | --- |\n");
     for c in Code::ALL {
         let (meaning, next) = c.meaning();
         out.push_str(&format!("| `{}` | {meaning} | {next} |\n", c.label()));
