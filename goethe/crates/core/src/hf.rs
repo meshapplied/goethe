@@ -1091,8 +1091,7 @@ mod tests {
 
     #[test]
     fn the_downloader_runs_in_its_own_group_and_its_traceback_becomes_one_line() {
-        // /proc, not `ps` (not guaranteed present on a minimal test host): field 5 of /proc/<pid>/stat is the process group.
-        let (status, tail) = run_guarded(&mut sh("echo \"$$ $(awk '{print $5}' /proc/$$/stat)\" >&2; echo Traceback \\(most recent call last\\): >&2; echo '  File \"x.py\", line 1' >&2; echo 'httpx.ConnectError: [Errno -3] Temporary failure in name resolution' >&2; exit 1")).unwrap();
+        let (status, tail) = run_guarded(&mut sh("ps -o pid=,pgid= -p $$ >&2; echo Traceback \\(most recent call last\\): >&2; echo '  File \"x.py\", line 1' >&2; echo 'httpx.ConnectError: [Errno -3] Temporary failure in name resolution' >&2; exit 1")).unwrap();
         assert!(!status.success());
         let text = String::from_utf8_lossy(&tail).to_string();
         let ids: Vec<i64> = text.lines().next().unwrap().split_whitespace().filter_map(|n| n.parse().ok()).collect();

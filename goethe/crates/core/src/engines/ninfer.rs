@@ -259,7 +259,7 @@ fn ninfer_command(spec: &EngineSpec) -> Result<Command, String> {
         return Err(format!("{}: {}", model.display(), ninfer_reject()));
     }
     let log_dir = spec.home.join("logs");
-    std::fs::create_dir_all(&log_dir).map_err(|e| format!("{}: {e}", log_dir.display()))?;
+    crate::nginx::private_dir(&log_dir, false)?;
     let request_log = log_dir.join(format!("{}.requests.jsonl", spec.instance_id));
     let mut cmd = Command::new(bin);
     cmd.arg(&model)
