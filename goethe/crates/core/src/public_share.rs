@@ -679,6 +679,37 @@ mod tests {
     }
 
     #[test]
+    fn binding_the_public_mux_under_root_does_not_loosen_logs_or_run() {
+        // Home gains a traversal bit so the worker reaches the socket, but logs/ and run/ must stay sealed to every other local user.
+        if unsafe { libc::geteuid() } != 0 {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        fs::set_permissions(home, fs::Permissions::from_mode(0o700)).unwrap();
+        crate::logs::append_spawn_index(home, "inst-1", "org/model", Path::new("/dev/null")).unwrap();
+        crate::run_registry::register(
+            home,
+            &crate::proc_ident::Identity {
+                instance_id: "inst-1".into(),
+                pid: std::process::id() as i32,
+                boot_id: "test-boot".into(),
+                start_ticks: 0,
+            },
+        )
+        .unwrap();
+        let logs = home.join("logs");
+        let run = home.join("run");
+        let _listener = bind_public_mux(home).unwrap();
+        let home_mode = fs::metadata(home).unwrap().permissions().mode() & 0o777;
+        assert_eq!(home_mode, 0o711, "home itself gains only the traversal bit");
+        let logs_mode = fs::metadata(&logs).unwrap().permissions().mode() & 0o777;
+        assert_eq!(logs_mode, 0o700, "logs/ must stay sealed even once home is traversable");
+        let run_mode = fs::metadata(&run).unwrap().permissions().mode() & 0o777;
+        assert_eq!(run_mode, 0o700, "run/ must stay sealed even once home is traversable");
+    }
+
+    #[test]
     fn binding_the_public_mux_under_root_leaves_home_traversable_by_the_worker() {
         // Under root the nginx worker walks GOETHE_HOME -> nginx/ -> the socket, so binding must add the traversal bit to the owner-only home a real install starts with, without making it readable or writable by anyone else.
         if unsafe { libc::geteuid() } != 0 {

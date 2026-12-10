@@ -662,7 +662,7 @@ fn gateway_listening(home: &Path) -> bool {
 }
 
 pub fn log_gateway(home: &Path, msg: &str) {
-    let _ = fs::create_dir_all(home.join("logs"));
+    let _ = private_dir(&home.join("logs"), false);
     let path = home.join("logs/gateway.log");
     let ts = chrono::Local::now().format("%Y-%m-%dT%H:%M:%S");
     let line = format!("[{ts}] {msg}\n");
@@ -892,7 +892,7 @@ fn spawn_private(home: &Path) -> Result<(), String> {
     let conf = prefix.join("nginx.conf");
     let _ = fs::remove_file(prefix.join("nginx.pid"));
     nginx_test(home, &bin, &prefix, &conf)?;
-    let _ = fs::create_dir_all(home.join("logs"));
+    let _ = private_dir(&home.join("logs"), false);
     let err_log = home.join("logs/nginx-stderr.log");
     let err_file = fs::OpenOptions::new()
         .create(true)

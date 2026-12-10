@@ -213,7 +213,7 @@ fn spawn(home: &Path, port_env: bool) -> Result<(), String> {
         .chain(beside_cli)
         .find(|p| p.is_file())
         .unwrap_or_else(|| home.join("bin/goethed"));
-    fs::create_dir_all(home.join("logs")).map_err(|e| e.to_string())?;
+    crate::nginx::private_dir(&home.join("logs"), false).map_err(|e| e.to_string())?;
     let log = fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -323,7 +323,7 @@ mod launchd {
         }
         let path = plist_path();
         fs::create_dir_all(path.parent().unwrap_or(Path::new("/"))).map_err(|e| e.to_string())?;
-        fs::create_dir_all(home.join("logs")).map_err(|e| e.to_string())?;
+        crate::nginx::private_dir(&home.join("logs"), false).map_err(|e| e.to_string())?;
         let fresh = fs::read_to_string(&path).ok().as_deref() != Some(plist_text(home).as_str());
         if fresh {
             fs::write(&path, plist_text(home)).map_err(|e| format!("write {}: {e}", path.display()))?;

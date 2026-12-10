@@ -225,8 +225,7 @@ mod tests {
 
     #[test]
     fn malformed_pem_before_a_valid_one_does_not_hide_or_smuggle_a_key() {
-        // A hostile multi-key release-key file: garbage with no END marker, a PEM with corrupted base64 body, then a genuine
-        // trailing key. split_pems must not let the garbage swallow the real block or let corruption parse as a different key.
+        // A hostile multi-key file (garbage, a corrupted PEM, then a genuine key) must not let split_pems swallow or misparse the real block.
         let dir = tempfile::tempdir().unwrap();
         let (key, pem) = keypair(dir.path(), "real");
         let sig = sign(dir.path(), &key, b"list");

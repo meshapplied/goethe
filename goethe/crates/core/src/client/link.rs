@@ -347,10 +347,10 @@ pub fn clean_text(s: &str, max: usize) -> String {
 }
 
 pub(crate) fn is_bidi_or_format(c: char) -> bool {
-    // Characters that render as nothing or reorder visible text on a terminal, menu or log view: bidi embeddings/overrides/isolates and zero-width marks.
+    // Explicit bidi embeddings/overrides and isolates plus invisible joiners/BOM; keeps ZWJ/ZWNJ/LRM/RLM, which normal emoji and RTL text need and which cannot reorder a visible run on their own.
     matches!(
         c,
-        '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}'
+        '\u{200b}' | '\u{2060}'..='\u{2064}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}'
     )
 }
 
