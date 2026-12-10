@@ -577,4 +577,31 @@ mod tests {
         }
         assert_eq!(parse_expires("2030-01-31").unwrap(), "2030-01-31");
     }
+
+    use proptest::{prop_assert, prop_assert_eq, proptest};
+
+    proptest! {
+        // canonical_cidr never panics on any input string, including adversarial ones from a config file or an API request.
+        #[test]
+        fn canonical_cidr_never_panics_on_arbitrary_text(raw in ".{0,64}") {
+            let _ = canonical_cidr(&raw);
+        }
+
+        // Any address accepted with a prefix in range canonicalizes to a fixed point: running it again changes nothing.
+        #[test]
+        fn canonical_cidr_is_idempotent(a in 0u32..=255, b in 0u32..=255, c in 0u32..=255, d in 0u32..=255, prefix in 0u32..=32) {
+            let raw = format!("{a}.{b}.{c}.{d}/{prefix}");
+            if let Ok(once) = canonical_cidr(&raw) {
+                let twice = canonical_cidr(&once).expect("a canonical form must re-parse");
+                prop_assert_eq!(once, twice);
+            }
+        }
+
+        // A prefix above the address family's width is always refused, never silently clamped to a wider (more permissive) network.
+        #[test]
+        fn canonical_cidr_refuses_oversized_v4_prefix(a in 0u32..=255, b in 0u32..=255, c in 0u32..=255, d in 0u32..=255, prefix in 33u32..=999) {
+            let raw = format!("{a}.{b}.{c}.{d}/{prefix}");
+            prop_assert!(canonical_cidr(&raw).is_err());
+        }
+    }
 }
