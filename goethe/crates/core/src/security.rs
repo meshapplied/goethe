@@ -582,6 +582,25 @@ mod tests {
 
     proptest! {
         #[test]
+        fn model_allowed_never_panics_on_arbitrary_scope_and_model(scope in "[a-zA-Z0-9,/_.: -]{0,80}", model in "[a-zA-Z0-9,/_.: -]{0,40}") {
+            // The key-scope check runs on every request with attacker-chosen model ids; it must only ever answer, never panic.
+            let _ = model_allowed(&Some(scope), &model);
+        }
+
+        #[test]
+        fn model_allowed_is_exactly_membership_in_the_comma_list(a in "[a-z0-9]{1,10}", b in "[a-z0-9]{1,10}", c in "[a-z0-9]{1,10}") {
+            // An unscoped key (None or empty scope) allows everything; a scoped key allows exactly the listed models, nothing adjacent.
+            prop_assert!(model_allowed(&None, &a));
+            prop_assert!(model_allowed(&Some(String::new()), &a));
+            let scope = Some(format!("{a},{b}"));
+            prop_assert!(model_allowed(&scope, &a));
+            prop_assert!(model_allowed(&scope, &b));
+            if a != c && b != c {
+                prop_assert!(!model_allowed(&scope, &c), "a model outside the scoped list must never be allowed");
+            }
+        }
+
+        #[test]
         fn canonical_cidr_never_panics_on_arbitrary_text(raw in ".{0,64}") {
             // canonical_cidr never panics on any input string, including adversarial ones from a config file or an API request.
             let _ = canonical_cidr(&raw);
