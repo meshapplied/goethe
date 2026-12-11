@@ -727,7 +727,7 @@ async fn route_post(
     let label = if snap.is_known(&model) { model.clone() } else { metrics::UNKNOWN_MODEL.to_string() };
     let dims = Dims {
         model: label.clone(),
-        engine: snap.engine(&model).map_or(if snap.routes(&model).iter().any(|r| r.upstream.is_some()) { "attached" } else { "" }, |e| e.id).into(),
+        engine: snap.engine(&model).map_or("", |e| e.id).into(),
         variant: snap.variant(&model).into(),
         api_key_id: key_id.clone(),
         modality: modality(path).into(),

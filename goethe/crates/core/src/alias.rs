@@ -38,15 +38,17 @@ pub fn best_pattern<'a>(patterns: impl IntoIterator<Item = (&'a str, &'a str)>, 
 pub fn set(alias: &str, model_id: &str) -> Result<(), String> {
     // Refuse a malformed alias or pattern, or one that would shadow an installed or attached model id, then store it.
     name_check(alias)?;
-    let home = goethe_home();
-    let con = db::open(&home).map_err(|e| e.to_string())?;
+    set_in(&db::open(&goethe_home()).map_err(|e| e.to_string())?, alias, model_id)
+}
+
+fn set_in(con: &Connection, alias: &str, model_id: &str) -> Result<(), String> {
     if alias.contains('*') {
         pattern_shape_ok(alias)?;
     } else {
         let shadows: i64 = con
             .query_row("SELECT COUNT(*) FROM installed_models WHERE model_id = ?1", [alias], |r| r.get(0))
             .map_err(|e| e.to_string())?;
-        if shadows > 0 || crate::attach::is_attached(&con, alias) {
+        if shadows > 0 || crate::attach::is_attached(con, alias) {
             return Err(format!("{alias} is a model id; pick another alias name"));
         }
         if alias.contains('/') && crate::paths::validate_model_id(alias).is_ok() {
@@ -62,7 +64,7 @@ pub fn set(alias: &str, model_id: &str) -> Result<(), String> {
             |r| r.get(0),
         )
         .map_err(|e| e.to_string())?;
-    if n == 0 && !crate::attach::is_attached(&con, model_id) {
+    if n == 0 && !crate::attach::is_attached(con, model_id) {
         return Err(format!("model {model_id} is not installed or attached"));
     }
     con.execute(
@@ -117,6 +119,17 @@ fn resolve_pattern(con: &Connection, name: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_attached_model_takes_an_alias_and_its_id_is_no_alias_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let con = db::open(dir.path()).unwrap();
+        con.execute("INSERT INTO attached (model_id, name, url, upstream, routes) VALUES ('ol/q', 'ol', 'http://127.0.0.1:1', 'q', '/chat/completions')", []).unwrap();
+        for (name, target, ok) in [("fast", "ol/q", true), ("ol/q", "ol/q", false), ("slow", "ol/missing", false)] {
+            assert_eq!(set_in(&con, name, target).is_ok(), ok, "{name} -> {target}");
+        }
+        assert_eq!(resolve(&con, "fast").as_deref(), Some("ol/q"));
+    }
 
     #[test]
     fn aliases_are_one_word_without_control_characters() {

@@ -1418,7 +1418,8 @@ fn do_alias(a: AliasArgs) -> Result<(), String> {
     // goethe models alias set ALIAS MODEL | remove ALIAS…: nothing lists them.
     match a.cmd {
         Some(AliasCommands::Set { alias, model }) => {
-            let model = installed_id(&model, true, false);
+            let attached = goethe_core::db::open(&goethe_home()).is_ok_and(|c| goethe_core::attach::is_attached(&c, &model));
+            let model = if attached { model } else { installed_id(&model, true, false) };
             alias::set(&alias, &model).map(|()| println!("Alias {alias} now points to {model}"))
         }
         Some(AliasCommands::Remove { aliases }) => each(aliases, |x| alias::remove(&x).map(|()| println!("Removed alias {x}"))),
