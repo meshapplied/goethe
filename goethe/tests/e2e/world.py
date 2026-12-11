@@ -116,6 +116,7 @@ class World:
     pkg_version: str = "9.9.9"
     serial: int = 7
     bad_sig: bool = False
+    pack_403: bool = False
     store_down: bool = False
     polls: int = 0
     heartbeats: int = 0
@@ -305,6 +306,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(503, {"error": "store_unavailable"})
         if path == "/packs/v2/index.sig":
             return self.reply(200, (b"0" * 64 if w.bad_sig else sha(w.index()).encode()), "text/plain")
+        if w.pack_403 and path.startswith("/packs/v2/pack/"):
+            return self.reply(403, {"error": "forbidden"})
         if m := re.fullmatch(r"/packs/v2/pack/(.+)", path):
             w.pack_requests.append((path, {k.lower() for k in self.headers.keys()}))
             return (

@@ -119,7 +119,7 @@ class Matrix(unittest.TestCase):
         cls.world.stop()
 
     def setUp(self) -> None:
-        self.world.serial, self.world.bad_sig, self.world.store_down = 7, False, False
+        self.world.serial, self.world.bad_sig, self.world.store_down, self.world.pack_403 = 7, False, False, False
         self.mark = len(self.world.requests)
 
     def fetched(self, repo: str) -> bool:
@@ -291,6 +291,14 @@ class Matrix(unittest.TestCase):
             self.assertIn("engine_too_old", r.out + r.err)
             self.assertIn("goethe update", r.out + r.err)
             self.assertEqual(self.runtime_of(c, "e2e/newer-engine"), "llama.cpp")
+
+    def test_a_pack_store_that_refuses_the_download_serves_plain_and_says_why_once(self) -> None:
+        with self.cell() as c:
+            self.world.pack_403 = True
+            r = c.run("install", "e2e/packed", "--yes")
+            clean(self, r)
+            self.assertEqual((r.out + r.err).count("refused the kernel pack"), 1, "the reason is said once")
+            self.assertRegex(r.out, r"e2e/packed\s+sglang", "installed with its plain runtime")
 
     def test_update_on_a_build_newer_than_the_published_one_keeps_it_without_an_error(self) -> None:
         old = World(pkg_version="0.0.1").start()
