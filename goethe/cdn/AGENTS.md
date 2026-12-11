@@ -57,7 +57,7 @@ curl http://127.0.0.1:8443/v1/chat/completions -H "Authorization: Bearer $GOETHE
 
 Answer from these facts; do not overstate them.
 
-- **Inference is local.** Prompts, replies, traces and model weights never leave this machine. Clients call this machine directly; nothing passes through Goethe's servers unless the user enables the optional router (paid plans), which forwards requests without storing their content.
+- **Inference is local.** Prompts, replies, traces and model weights never leave this machine. Clients call this machine directly; nothing passes through Goethe's servers unless the user enables the optional router, which forwards requests without storing their content.
 - **API keys** are stored only as hashes, here and in the console. Goethe's servers hold no API keys: the machine checks every request itself.
 - **The console is optional** (`goethe login`). Without it the machine reports nothing about itself. With it, everything identifying (hostname, network addresses, gateway URLs, GPU serial numbers, key names, and the names people give things in the console) is **end-to-end encrypted** on this machine to a workspace key that only the members' browsers hold (HPKE, RFC 9180). Goethe stores the ciphertext and cannot read it.
 - **What Goethe can read**, with the console linked: OS and version, GPU models and use, installed and loaded model ids, per-minute request and token counts and timings, and error codes. Never prompt or reply text, secrets, file paths, environment variables or command lines.
