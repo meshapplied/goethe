@@ -140,11 +140,11 @@ pub(crate) fn target(model: &str) -> Result<Target, String> {
     let home = goethe_home();
     let snap = crate::gateway_cache::load(&home);
     let r = snap.routes(model).iter().find(|r| !r.draining).ok_or_else(|| format!("{model} is not loaded: goethe load {model}"))?;
-    let api = Api { base: format!("http://127.0.0.1:{}/v1", r.port), key: r.engine_key.clone() };
+    let api = Api { base: format!("{}/v1", r.base), key: r.engine_key.clone() };
     let (card_kind, llama) = card_task(&crate::paths::model_dir(&home, model));
-    let kind = kind_of(&api.call("GET", "/models", None)?, model, card_kind);
+    let kind = kind_of(&api.call("GET", "/models", None)?, r.model(model), card_kind);
     let runtime = crate::engine_overhead::model_runtime(&home, model);
-    Ok(Target { model: model.to_string(), kind, runtime, llama, api })
+    Ok(Target { model: r.model(model).to_string(), kind, runtime, llama, api })
 }
 
 fn interactive(input: &Option<String>, plain: bool) -> bool {

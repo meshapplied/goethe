@@ -22,7 +22,7 @@ pub struct Engine {
 
 const ENGINES: &[&Engine] = &[&goethe_engine::ENGINE, &ninfer::ENGINE, &sglang::SGLANG, &llama_cpp::ENGINE];
 
-const TEXT_ROUTES: &[&str] = &["/chat/completions", "/completions", "/embeddings", "/responses", "/rerank", "/messages", "/messages/count_tokens"];
+pub const TEXT_ROUTES: &[&str] = &["/chat/completions", "/completions", "/embeddings", "/responses", "/rerank", "/messages", "/messages/count_tokens"];
 
 const ENVELOPE: &[&str] = &["model", "messages", "prompt", "input", "stream", "stream_options", "user"];
 

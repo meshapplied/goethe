@@ -116,6 +116,10 @@ pub fn run_list(json: bool, installed_only: bool, available_only: bool, all: boo
                 verdict,
             });
         }
+        for a in crate::attach::rows(&con).map_err(|e| e.to_string())? {
+            let runtime = Some("attached".to_string());
+            rows.push(ModelRow { id: a.model_id, status: "attached".into(), gb: 0.0, fit: NO_FIT.into(), custom: None, optimised: None, runtime, featured: false, verdict: Verdict::Unknown });
+        }
     }
     if let (false, Some(r)) = (installed_only, &reg) {
         for m in r.models.iter().filter(|m| !m.manual_download.unwrap_or(false)) {

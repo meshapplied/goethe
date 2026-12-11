@@ -13,6 +13,7 @@ Goethe turns a machine into your own API, compatible with OpenAI, Anthropic and 
 - [CLI](#cli)
 - [Add models](#add-models)
 - [Load and run](#load-and-run)
+- [Attach an engine you run](#attach-an-engine-you-run)
 - [Share the API](#share-the-api)
 - [Hardware requirements](#hardware-requirements)
 - [Software requirements](#software-requirements)
@@ -355,6 +356,21 @@ goethe unload zai-org/GLM-5.3-Flash --force   # stop now
 ```
 
 **Sharing a GPU with other software:** if a GPU is already used by other programs, Goethe lists them and asks before loading next to them. It never stops processes it did not start. Add `--yes` in scripts. To keep Goethe off a GPU, use `goethe gpu deny gpu0`: no new model goes on it, while a model already there keeps serving, also after a restart; `goethe gpu allow gpu0` allows it again.
+
+## Attach an engine you run
+
+An inference engine you started yourself (vLLM, SGLang, llama-server, Ollama or any OpenAI-compatible server) can sit behind the same gateway, so its models get Goethe's keys, model scopes, rate limits, metrics and aliases:
+
+```bash
+ollama serve                                         # listens on 127.0.0.1:11434
+goethe attach ollama --url http://127.0.0.1:11434
+goethe models alias set qwen ollama/qwen3:1.7b       # optional short name
+```
+
+- Each model the engine lists is served as `<name>/<model>`, only on the API routes the engine answers; another route is refused with `upstream_route`. The model list is read at attach: a model the engine serves later needs `goethe detach ollama` and `goethe attach` again.
+- The engine must answer plain http without an API key, on this machine or a private network. Bind it to 127.0.0.1, so clients reach it only through Goethe; `goethe attach` and `goethe doctor` warn when it also listens on a network address.
+- Goethe does not start, stop, size or update the engine. `goethe ps` shows it `UP` or `DOWN`; requests to an engine that stopped get `upstream_down` until it answers again. Attachments stay across `goethe down` and `up`.
+- `goethe detach ollama` takes it off the gateway again.
 
 ## Share the API
 
