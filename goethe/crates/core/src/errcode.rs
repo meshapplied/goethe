@@ -1,4 +1,4 @@
-// Error codes and ask's outcomes: stable labels (the install script writes the INSTALL_ ones itself; a test keeps both equal), the log at <home>/errors.log (scrubbed by the log scrubber), and the rows a linked node sends.
+// Error codes and ask's outcomes: stable labels (the install script writes the INSTALL_ ones itself; a test keeps both equal), the log at <home>/errors.log (scrubbed by the log scrubber), and the rows sent to Goethe: with the heartbeat on a linked node, to the public error endpoint on any other machine (GOETHE_NO_ERROR_REPORTS=1 turns that off).
 
 use serde::Serialize;
 use std::fs;
@@ -6,7 +6,8 @@ use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime};
 
 const FILE: &str = "errors.log";
 const MAX_BYTES: usize = 64 * 1024;
@@ -16,6 +17,11 @@ const PANIC_FRAMES: usize = 12;
 const SEND_MAX: usize = 20;
 const SENT_KEY: &str = "errors_sent_t";
 const RUNNING_MARK: &str = "goethed.running";
+pub const REPORTS_OFF: &str = "GOETHE_NO_ERROR_REPORTS";
+const REPORT_RETRY: Duration = Duration::from_secs(600);
+
+// errors.log as last sent from this process (its modified time), and when a send last failed.
+static REPORTED: Mutex<(Option<SystemTime>, Option<Instant>)> = Mutex::new((None, None));
 
 static RECORDED: AtomicBool = AtomicBool::new(false);
 static PROCESS: OnceLock<&'static str> = OnceLock::new();
@@ -130,7 +136,7 @@ impl Code {
             Code::ModelDownload => ("A model file could not be downloaded or failed its checksum.", "Check access to Hugging Face and retry; a gated repo needs a token from an account that was granted access (--hf-token or HF_TOKEN)."),
             Code::ModelFiles => ("The model has no usable files: no config.json, no weights, or a format goethe does not serve.", "Check the model id and that its repo has config.json and .safetensors or .gguf weights."),
             Code::ModelFit => ("The model does not fit this machine's GPU memory or the requested context.", "Pick a smaller model or quantization, or lower --ctx; goethe models recommend lists what fits."),
-            Code::ModelPack => ("No kernel pack or runtime serves this model on this GPU.", "Follow the error: goethe login for packs that need it, another --engine, or a model with a pack for this GPU."),
+            Code::ModelPack => ("No kernel pack or runtime serves this model on this GPU.", "Follow the error: another --engine, or a model with a pack for this GPU."),
             Code::ModelLoad => ("The engine did not load the model.", "Read the engine log the error names; lower --ctx or --max-conc if it ran out of memory."),
             Code::EnvDeps => ("A layer of goethe's Python environment could not be installed.", "Check disk space and access to pkg.goethe.sh, then run the install again."),
             Code::EnvFix => ("goethe doctor --fix could not apply a fix (driver, CUDA compatibility, compiler or ffmpeg).", "Run the command it printed by hand, then run goethe doctor again."),
@@ -360,6 +366,57 @@ pub fn mark_sent(home: &Path, last: &Event) {
     }
 }
 
+pub fn reports_off() -> bool {
+    crate::paths::setting(REPORTS_OFF).is_some_and(|v| v.trim() == "1")
+}
+
+pub fn report_unlinked(home: &Path) {
+    // A machine without a console login sends its unsent rows to the platform's public error endpoint (a linked node sends them with
+    // its heartbeat). Nothing names the machine: code, version, component and the scrubbed detail, with the OS and CPU arch. Cheap to
+    // call often: it reads the log only when it changed, and waits REPORT_RETRY after a failed send. Never fatal, never prints.
+    if cfg!(test) || reports_off() || crate::client::login::is_linked(home) {
+        return;
+    }
+    let Ok(modified) = fs::metadata(home.join(FILE)).and_then(|m| m.modified()) else { return };
+    let Ok(mut seen) = REPORTED.lock() else { return };
+    if seen.0 == Some(modified) || seen.1.is_some_and(|t| t.elapsed() < REPORT_RETRY) {
+        return;
+    }
+    let Ok(con) = crate::db::open(home) else { return };
+    let rows = pending(home, &sent_to(&con));
+    let Some(last) = rows.last().cloned() else {
+        seen.0 = Some(modified);
+        return;
+    };
+    let Ok(base) = crate::client::link::platform_url() else { return };
+    if send(&format!("{base}/api/errors"), &report_body(&rows)) {
+        mark_sent(home, &last);
+        *seen = (None, None);
+    } else {
+        seen.1 = Some(Instant::now());
+    }
+}
+
+fn report_body(rows: &[Event]) -> serde_json::Value {
+    let os = match std::env::consts::OS {
+        "linux" if crate::host::is_wsl(&crate::host::sysroot()) => "wsl",
+        o => o,
+    };
+    serde_json::json!({ "os": os, "arch": std::env::consts::ARCH, "errors": rows })
+}
+
+fn send(url: &str, body: &serde_json::Value) -> bool {
+    // One POST; a 307 or 308 to an https address (goethe.sh to www) is followed once, with the same body.
+    let agent = crate::net::agent_builder().redirects(0).timeout(Duration::from_secs(5)).build();
+    let text = body.to_string();
+    let post = |to: &str| agent.post(to).set("Content-Type", "application/json").send_string(&text).ok().map(|r| (r.status(), r.header("Location").map(String::from)));
+    match post(url) {
+        Some((307..=308, Some(to))) if to.starts_with("https://") => post(&to).is_some_and(|(s, _)| (200..300).contains(&s)),
+        Some((s, _)) => (200..300).contains(&s),
+        None => false,
+    }
+}
+
 #[cfg(test)]
 fn docs_table() -> String {
     // docs/errors.md's body: one row per code, generated from Code::meaning so the table can never drift from the enum.
@@ -554,5 +611,40 @@ mod tests {
         let bt = "   0: std::backtrace::Backtrace::force_capture\n             at /rustc/abc/library/std/src/backtrace.rs:312:13\n   1: goethe_core::errcode::install_panic_hook::{{closure}}\n   2: goethe_core::snapshot::Collector::build::h0123456789abcdef\n             at /home/u/goethe/crates/core/src/snapshot.rs:10:5\n   3: goethed::main\n   4: core::ops::function::FnOnce::call_once\n";
         assert_eq!(panic_detail("index out of bounds", bt), "index out of bounds | at goethe_core::snapshot::Collector::build < goethed::main");
         assert_eq!(panic_detail("boom", ""), "boom");
+    }
+
+    #[test]
+    fn a_report_names_no_machine_and_follows_one_redirect_to_https_only() {
+        use std::io::{BufRead, BufReader, Read};
+        fn serve(reply: &'static str) -> (String, std::thread::JoinHandle<String>) {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}", l.local_addr().unwrap());
+            let h = std::thread::spawn(move || {
+                let (s, _) = l.accept().unwrap();
+                let mut r = BufReader::new(s.try_clone().unwrap());
+                let (mut head, mut line, mut len) = (String::new(), String::new(), 0);
+                while r.read_line(&mut line).unwrap() > 2 {
+                    if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        len = v.trim().parse().unwrap();
+                    }
+                    head.push_str(&line);
+                    line.clear();
+                }
+                let mut body = vec![0; len];
+                r.read_exact(&mut body).unwrap();
+                (&s).write_all(reply.as_bytes()).unwrap();
+                head + &String::from_utf8(body).unwrap()
+            });
+            (url, h)
+        }
+        let rows = vec![Event { t: 1, code: "MODEL_PACK".into(), v: "1.0.0".into(), component: "cli".into(), detail: "no pack for <host>".into() }];
+        let body = report_body(&rows);
+        assert_eq!(body.as_object().unwrap().keys().collect::<Vec<_>>(), ["arch", "errors", "os"], "nothing else about the machine");
+        let (ok, seen) = serve("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
+        assert!(send(&format!("{ok}/api/errors"), &body));
+        let req = seen.join().unwrap();
+        assert!(req.starts_with("POST /api/errors") && req.contains("MODEL_PACK") && !req.to_ascii_lowercase().contains("authorization"), "{req}");
+        let (moved, _h) = serve("HTTP/1.1 308 Permanent Redirect\r\nLocation: http://127.0.0.1:1/api/errors\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        assert!(!send(&format!("{moved}/api/errors"), &body), "a redirect to plain http is not followed");
     }
 }

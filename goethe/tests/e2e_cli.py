@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+import json
 import re
+import socket
 import stat
 import subprocess
 import time
@@ -117,7 +119,7 @@ class Matrix(unittest.TestCase):
         cls.world.stop()
 
     def setUp(self) -> None:
-        self.world.serial, self.world.bad_sig, self.world.pack_401, self.world.store_down = 7, False, False, False
+        self.world.serial, self.world.bad_sig, self.world.store_down = 7, False, False
         self.mark = len(self.world.requests)
 
     def fetched(self, repo: str) -> bool:
@@ -170,14 +172,14 @@ class Matrix(unittest.TestCase):
         for gpu in ("5090", "pro6000"):
             with self.cell(gpu=gpu, login=True) as c:
                 self.lifecycle(c, "e2e/packed", "goethe-engine")
-
-    def test_not_logged_in_and_an_unsupported_card_are_refused_before_any_download(self) -> None:
+        self.world.pack_requests.clear()
         with self.cell() as c:
-            r = c.run("install", "e2e/packed-only", "--yes")
-            clean(self, r, ok=False)
-            self.assertIn("run goethe login first", r.out + r.err)
-            self.assertLessEqual(r.lines, 3)
-        with self.cell(gpu="gtx1080", login=True) as c:
+            self.lifecycle(c, "e2e/packed", "goethe-engine")
+        self.assertTrue(self.world.pack_requests, "the pack came from the store without a login")
+        self.assertFalse(any("authorization" in h for _, h in self.world.pack_requests), "no token without a login")
+
+    def test_an_unsupported_card_is_refused_before_any_download(self) -> None:
+        with self.cell(gpu="gtx1080") as c:
             r = c.run("install", "e2e/packed-only", "--yes")
             clean(self, r, ok=False)
             self.assertIn("no GPU here can run this model", r.out + r.err)
@@ -192,6 +194,15 @@ class Matrix(unittest.TestCase):
             clean(self, r, ok=False)
             self.assertEqual(r.lines, 1, r.err)
             self.assertIn("--hf-token", r.err)
+            sent = [e for b in self.world.error_reports for e in b["errors"]]
+            self.assertTrue(sent and all(e["code"] and e["v"] for e in sent), "a machine without a login reports its errors")
+            self.assertFalse(any(socket.gethostname() in json.dumps(b) or str(c.home) in json.dumps(b) for b in self.world.error_reports))
+            self.assertEqual({k for b in self.world.error_reports for k in b}, {"os", "arch", "errors"})
+            n = len(self.world.error_reports)
+            rows = len((c.home / "errors.log").read_text().splitlines())
+            c.run("doctor", env={"GOETHE_NO_ERROR_REPORTS": "1"})
+            self.assertGreater(len((c.home / "errors.log").read_text().splitlines()), rows, "doctor's findings are still logged")
+            self.assertEqual(len(self.world.error_reports), n, "GOETHE_NO_ERROR_REPORTS=1 sends nothing")
             dead = {"HTTPS_PROXY": "http://127.0.0.1:9", "HTTP_PROXY": "http://127.0.0.1:9", "NO_PROXY": ""}
             r = c.run("install", "e2e/plain-gguf", "--yes", env=dead)
             clean(self, r, ok=False)
@@ -241,12 +252,10 @@ class Matrix(unittest.TestCase):
             r = c.run("install", "e2e/packed", "--yes", "--engine", "sglang")
             clean(self, r)
             self.assertRegex(r.out, r"e2e/packed\s+sglang", "--engine sglang skips the pack")
-        self.mark = len(self.world.requests)
         with self.cell() as c:
             r = c.run("install", "e2e/packed", "--yes", "--engine", "goethe-engine")
-            clean(self, r, ok=False)
-            self.assertIn("needs its kernel pack: run goethe login first (--engine goethe-engine)", r.out + r.err)
-        self.assertFalse(self.fetched("e2e/packed"))
+            clean(self, r)
+            self.assertRegex(r.out, r"e2e/packed\s+goethe-engine", "--engine goethe-engine takes the pack without a login")
 
     def test_a_pack_index_with_a_bad_signature_is_refused_and_nothing_is_downloaded(self) -> None:
         with self.cell(login=True) as c:
@@ -280,14 +289,6 @@ class Matrix(unittest.TestCase):
             self.assertIn("goethe update", r.out + r.err)
             self.assertEqual(self.runtime_of(c, "e2e/newer-engine"), "llama.cpp")
 
-    def test_a_pack_store_that_refuses_the_login_serves_plain_and_says_to_log_in_again(self) -> None:
-        with self.cell(login=True) as c:
-            self.world.pack_401 = True
-            r = c.run("install", "e2e/packed", "--yes")
-            clean(self, r)
-            self.assertIn("goethe login", r.out + r.err)
-            self.assertEqual((r.out + r.err).count("goethe login"), 1, "the reason is said once")
-            self.assertRegex(r.out, r"e2e/packed\s+sglang", "installed with its plain runtime")
     def test_update_on_a_build_newer_than_the_published_one_keeps_it_without_an_error(self) -> None:
         old = World(pkg_version="0.0.1").start()
         try:

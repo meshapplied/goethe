@@ -121,8 +121,8 @@ pub fn report(home: &Path) -> String {
 }
 
 fn model(home: &Path, model_id: &str) -> Vec<Check> {
-    // One block for a model: its kernel pack for this GPU arch and tier, whether a login is needed, and whether it fits.
-    vec![model_pack_check(home, model_id), model_login_check(home), model_fit_check(home, model_id)]
+    // One block for a model: its kernel pack for this GPU arch and tier, and whether it fits.
+    vec![model_pack_check(home, model_id), model_fit_check(home, model_id)]
 }
 
 fn model_pack_check(home: &Path, model_id: &str) -> Check {
@@ -133,15 +133,6 @@ fn model_pack_check(home: &Path, model_id: &str) -> Check {
             Some(e) => Check { name: "model_pack".into(), status: "OK".into(), hint: format!("{} ({})", e.offer.arch, if e.untested { "untested" } else { "base" }) },
             None => Check { name: "model_pack".into(), status: "WARN".into(), hint: "no kernel pack for this machine's GPU architecture".into() },
         },
-    }
-}
-
-fn model_login_check(home: &Path) -> Check {
-    let linked = crate::client::link::load_credentials(home).ok().flatten().is_some();
-    Check {
-        name: "model_login".into(),
-        status: if linked { "OK".into() } else { "WARN".into() },
-        hint: if linked { "node is logged in to the console".into() } else { "node is not logged in; some kernel packs need goethe login".into() },
     }
 }
 
@@ -432,10 +423,10 @@ fn check_driver(home: &Path) -> Check {
 }
 
 fn platform_note(link: crate::client::login::Link) -> (&'static str, String) {
-    // Whether this node is linked to the Goethe platform, which also decides whether optimised kernels install.
+    // Whether this node is linked to the Goethe console (optional: kernel packs install either way).
     use crate::client::login::Link;
     match link {
-        Link::NotLinked => ("INFO", "not logged in: optional; goethe login links this node and unlocks optimised kernels".to_string()),
+        Link::NotLinked => ("INFO", "not logged in: optional; goethe login links this node to the console".to_string()),
         Link::Unreadable(e) => ("WARN", format!("login not usable ({e}); goethe login again")),
         Link::Linked { revoked: true, workspace, .. } => ("WARN", format!("revoked (workspace {workspace}); goethe login again")),
         Link::Linked { workspace, heartbeat, .. } => ("OK", format!("logged in, workspace {workspace}, heartbeat {heartbeat}")),
@@ -1376,11 +1367,5 @@ mod tests {
     fn model_pack_check_names_the_arch_or_says_there_is_none() {
         let home = tempfile::tempdir().unwrap();
         assert_eq!(model_pack_check(home.path(), "org/model").status, "WARN", "no catalog cached");
-    }
-
-    #[test]
-    fn model_login_check_follows_the_saved_credentials() {
-        let home = tempfile::tempdir().unwrap();
-        assert_eq!(model_login_check(home.path()).status, "WARN", "no node is linked yet");
     }
 }

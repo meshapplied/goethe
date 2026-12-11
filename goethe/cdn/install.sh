@@ -19,8 +19,23 @@ die() {
     ! GOETHE_ERR_DETAIL="${detail}" awk -F'\t' -v c="${code}" -v now="${now}" \
       '$2 == c && ($1 == now || ($4 == ENVIRON["GOETHE_ERR_DETAIL"] && now - $1 < 86400)) { f = 1 } END { exit !f }' "${log}" 2>/dev/null; then
     (umask 077 && printf '%s\t%s\t%s\t%s\n' "${now}" "${code}" "${v}" "${detail}" >>"${log}") 2>/dev/null || true
+    report_error "${now}" "${code}" "${v}" "${detail}"
   fi
   exit 1
+}
+
+report_error() {
+  # The row just logged, to Goethe's public error endpoint (as goethe does on a machine without a console login): code, version and
+  # the scrubbed detail, with the OS and CPU arch; nothing that names the machine. GOETHE_NO_ERROR_REPORTS=1 turns it off.
+  local url="${PLATFORM_URL:-https://goethe.sh}" os arch detail
+  [[ "${GOETHE_NO_ERROR_REPORTS:-0}" != 1 ]] && command -v curl >/dev/null 2>&1 || return 0
+  [[ "${url}" =~ ^https://[^/?#@]+$ || "${url}" =~ ^http://(localhost|127\.0\.0\.1)(:[0-9]+)?$ ]] || return 0
+  case "$(uname -s)" in Darwin) os=macos ;; *) if grep -qi microsoft /proc/version 2>/dev/null; then os=wsl; else os=linux; fi ;; esac
+  case "$(uname -m)" in arm64 | aarch64) arch=aarch64 ;; x86_64 | amd64) arch=x86_64 ;; *) arch="" ;; esac
+  detail="$(printf '%s' "$4" | tr -d '\000-\037' | sed 's/\\/\\\\/g; s/"/\\"/g')"
+  curl -fsS -m 5 -L --proto '=https,http' --proto-redir '=https' -H 'Content-Type: application/json' -o /dev/null \
+    --data-binary "{\"os\":\"${os}\",\"arch\":\"${arch}\",\"errors\":[{\"t\":$1,\"code\":\"$2\",\"v\":\"$3\",\"component\":\"install\",\"detail\":\"${detail}\"}]}" \
+    "${url%/}/api/errors" >/dev/null 2>&1 || true
 }
 
 default_home() {

@@ -270,7 +270,7 @@ fn login_step(home: &Path, platform_url: Option<&str>) {
     let Some(question) = login_question(&crate::client::login::link_state(home, false)) else {
         return;
     };
-    let later = "run goethe login any time to link this node to the Goethe console (logged-in nodes get optimised kernels for supported models)";
+    let later = "run goethe login any time to link this node to the Goethe console";
     if !ask(question, "GOETHE_LOGIN") {
         println!("Not logged in: {later}");
         return;
