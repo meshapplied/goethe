@@ -2,10 +2,25 @@
 
 ## Unreleased
 
+- `goethe attach NAME --url URL` serves an engine you run yourself (vLLM, SGLang, llama-server, Ollama) through the gateway, with its keys, limits, metrics and aliases; `goethe detach NAME` takes it off. Only plain http to this machine or a private network is accepted, the engine must not ask for a key, and client keys never reach it.
 - `goethe launch claude|codex|opencode [MODEL] [-- ARGS]` runs a coding agent on a loaded model, and `goethe launch [MODEL] -- COMMAND` any command, with an API key of its own (that model only, 24 hours, in the child's environment only, deleted when it exits) and the agent's telemetry and auto-update off.
 - Optimised kernel packs install on every machine, logged in or not; `goethe login` is no longer asked for. Models with a pack for this machine's GPUs are listed first under Featured models in `goethe models` and the install menu.
 - A machine without a console login sends its error rows (code, version, part, one scrubbed line, OS and CPU arch; nothing that names it) to goethe.sh, and so does the installer when it fails. `GOETHE_NO_ERROR_REPORTS=1` turns it off.
 - The goethe folder holds an `AGENTS.md` for AI agents: running goethe from a script, the API, troubleshooting and the privacy facts. Every install and update rewrites it.
+- A node checks the client's key on every request the console's router forwards, and says so in its connection hello (protocol 2). The router sends API traffic only to nodes that do, so nodes on 0.3.x keep their console connection but get no routed requests.
+- What a linked node tells the console about itself (hostname, addresses, gateway URLs, GPU serials, API key names) leaves the node only sealed to the workspace key; the console's servers cannot read it, and the public IP is no longer sent. Error rows stay readable and are scrubbed on the node.
+- Every API key is checked on the node, also for requests the console's router forwards; a refusal names its reason in the `goethe-refusal` header, and a routed `/v1/models` lists only what the key may use.
+- Commands and links can be approved with a browser key as well as a passkey; the person who approves a device link, or who made the auth key a node enrolled with, is trusted on that node without a separate pairing.
+- `goethe load --mem-fraction F` caps the share of each GPU's memory a load may use (0 < F <= 1); context and concurrency are sized to fit. Every engine honours it.
+- The local API is plain HTTP on loopback and TLS on every other address, so local tools need no certificate flags.
+- `goethe doctor MODEL` says whether a model has a pack for this GPU, its tier and whether it fits; `goethe doctor --deep` runs one small CUDA operation in the engine environment. Error codes are listed with their meaning and remedy in `docs/errors.md`.
+- First run shows one line with everything a model will download and checks the disk for all of it at once; `goethe load` and `goethe api share` print ready-to-paste snippets (curl, OpenAI SDK, LiteLLM, Open WebUI).
+- `goethe status` shows when an update is available (checked at most daily); `goethe metrics` and `/metrics` show the prefix cache hit rate per model, for engines that report it.
+- The installer, `goethe setup` and `goethe update` refuse to install an older version than the one installed (`INSTALL_DOWNGRADE`); `--version X` or `GOETHE_ALLOW_DOWNGRADE=1` allows it. goethe also refuses a pack index whose serial went backwards.
+- A denied GPU stays denied by its UUID when the driver renumbers GPUs, one GPU in an error state no longer fails every load, and `goethe uninstall` stops instead of deleting the whole home when it cannot list the installed models.
+- The system `goethed` service of a root install runs with `NoNewPrivileges`, `PrivateTmp` and `ProtectSystem=full`.
+- Security fixes from four audits, among them bounded reads of `remote.json` and the daemon socket, account names and model fields cleaned before they reach the terminal, and dependency updates (SQLite 3.54.1, pillow 13).
+- goethe-engine 0.3.28 (from 0.3.14).
 
 ## 0.3.9 (2026-11-29)
 
@@ -27,7 +42,7 @@
 
 ## 0.3.7 (2026-11-28)
 
-- Inkling-2-Mini (`thinkingmachines/Inkling-2-Mini`) runs on its goethe-engine kernel pack, with speculative decoding on by default. Measured on an RTX 5090, one request, 192 to 200 tokens:
+- Inkling-2-Mini (`thinkingmachines/Inkling-2-Mini`) runs on its goethe-engine and our kernel packs, with speculative decoding on by default. Measured on an RTX 5090, one request, 192 to 200 tokens:
   - Code at the model's default temperature: 397 to 442 tok/s.
   - Chat, greedy: 331 tok/s. Chat at temperature 1: 248 to 284 tok/s.
   - A follow-up turn starts from the previous one: first token after 50 ms instead of 1.1 s on an 8k-token conversation.

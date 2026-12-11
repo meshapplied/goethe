@@ -1,7 +1,7 @@
 // What the node reports on GET /state: hello, then the live load of its instances, which the platform routes on. Telemetry goes to the console on the heartbeat, not here.
 
 use super::serve::line;
-use goethe_proto::{Instance, StateEvent, STATE_SCHEMA};
+use goethe_proto::{Instance, StateEvent, STATE_PROTO_CHECKS_ROUTED_KEYS, STATE_SCHEMA};
 use hyper::body::Bytes;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -46,7 +46,7 @@ impl Node {
             node_id: node_id.into(),
             install_hash: install_hash.into(),
             goethe_version: env!("CARGO_PKG_VERSION").into(),
-            proto: 1,
+            proto: STATE_PROTO_CHECKS_ROUTED_KEYS,
         };
         Node { home, hello: line(&hello) }
     }

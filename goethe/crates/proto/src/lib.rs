@@ -27,7 +27,7 @@ pub use private::{
 pub use route::{Usage, DISPATCH_HEADER, INSTANCE_HEADER, KEY_ID_HEADER, REFUSALS, REFUSAL_HEADER, REQUEST_ID_HEADER, USAGE_TRAILER, WORKSPACE_MODELS_HEADER};
 pub use seal::{open_args, seal_args, Header as SealHeader, Opener, Purpose, SealKey, Sealed, Sealer, SEALED_SCHEMA};
 pub use v2::{prepare_v2, relay_passkey, relay_session, verify_session, Auth, CommandV2, Session, SessionCommand, COMMAND_V2_SCHEMA, SESSION_MAX_MS, SESSION_SCHEMA};
-pub use state::{Instance, Remote, StateEvent, STATE_SCHEMA};
+pub use state::{Instance, Remote, StateEvent, STATE_PROTO_CHECKS_ROUTED_KEYS, STATE_SCHEMA};
 pub use wskey::{wskey_challenge, WorkspaceApiKey, WSKEY_PREFIX};
 pub use webauthn::{key_fingerprint, link_challenge, pair_challenge, verify as verify_assertion, Assertion, KeyKind, Pairing};
 
