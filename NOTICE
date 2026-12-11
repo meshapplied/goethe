@@ -6,6 +6,7 @@ This product is licensed under the Apache License, Version 2.0 (see LICENSE).
 Goethe includes or uses the third-party software below, each under its own license.
 
   SGLang (modified build)          Apache License 2.0
+  llama.cpp                        MIT License
   PyTorch                          BSD 3-Clause License
   FlashInfer                       Apache License 2.0
   Triton                           MIT License

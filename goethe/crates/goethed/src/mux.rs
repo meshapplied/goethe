@@ -1,13 +1,16 @@
 // API multiplexer on 127.0.0.1 (persisted mux port): OpenAI, Anthropic and LiteLLM routes, key auth, metering, tracing, session notes and upstream auth.
 
 use crate::curator::{self, Gates};
+use goethe_core::attach;
 use goethe_core::db;
 use goethe_core::engines;
+use goethe_core::errcode::Code;
 use goethe_core::gateway_cache::{GatewayCache, Route, Snapshot};
 use goethe_core::hw;
 use goethe_core::inflight;
 use goethe_core::learn::{self, Store};
 use goethe_core::metrics;
+use goethe_core::netif;
 use goethe_core::nginx;
 use goethe_core::paths::goethe_home;
 use goethe_core::placement;
@@ -18,7 +21,7 @@ use goethe_core::trace_assemble::Api as TraceApi;
 use goethe_core::usage_log::{self, Dims, Sample};
 use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
 use hyper::body::{Body, Bytes, Frame, Incoming, SizeHint};
-use hyper::header::{HeaderMap, HeaderName, HeaderValue, ALLOW, AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE, RETRY_AFTER};
+use hyper::header::{HeaderMap, HeaderName, HeaderValue, ALLOW, AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE, HOST, RETRY_AFTER};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode};
@@ -30,7 +33,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::fmt::Write as _;
-use std::net::{IpAddr, SocketAddr};
+use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
@@ -130,6 +133,30 @@ fn upstream_client() -> Upstream {
         .pool_max_idle_per_host(64)
         .pool_timer(TokioTimer::new())
         .build(http)
+}
+
+pub(crate) type EngineAt = (String, Option<String>);
+
+pub(crate) async fn engine_at(route: &Route) -> std::io::Result<EngineAt> {
+    // Where the route's engine is reached: an engine goethe started at its loopback base; an attached one at the address its name resolves to now, held to the attach rule (attach::reach). Time: one resolve per request to an attached engine.
+    if route.upstream.is_none() {
+        return Ok((route.base.clone(), None));
+    }
+    let base = route.base.clone();
+    let (at, host) = tokio::task::spawn_blocking(move || attach::reach(&base)).await.map_err(std::io::Error::other)??;
+    Ok((at, Some(host)))
+}
+
+pub(crate) fn engine_request(route: &Route, at: &EngineAt, method: Method, path: &str) -> hyper::http::request::Builder {
+    // A request to the engine with its own key, never the client's.
+    let mut builder = Request::builder().method(method).uri(format!("{}{path}", at.0));
+    if let Some(h) = &at.1 {
+        builder = builder.header(HOST, h);
+    }
+    if let Some(k) = &route.engine_key {
+        builder = builder.header(AUTHORIZATION, format!("Bearer {k}"));
+    }
+    builder
 }
 
 async fn serve(m: MuxRef, listener: TcpListener) {
@@ -641,21 +668,6 @@ async fn metrics_allowed(m: MuxRef, headers: &HeaderMap) -> bool {
     key.is_some_and(|k| k.is_admin && !security::key_expired(&k.expires_at))
 }
 
-fn network_path(client: Option<IpAddr>) -> &'static str {
-    // Where a direct request came from, by nginx's X-Real-IP: this machine, a private network, a Tailscale or WireGuard overlay (100.64.0.0/10, fd7a:115c:a1e0::/48), or the internet.
-    let Some(ip) = client.map(|ip| ip.to_canonical()) else {
-        return "local";
-    };
-    match ip {
-        _ if ip.is_loopback() => "local",
-        IpAddr::V4(a) if a.octets()[0] == 100 && a.octets()[1] & 0xc0 == 64 => "tailscale_wireguard",
-        IpAddr::V6(a) if a.segments()[..3] == [0xfd7a, 0x115c, 0xa1e0] => "tailscale_wireguard",
-        IpAddr::V4(a) if a.is_private() || a.is_link_local() => "lan",
-        IpAddr::V6(a) if a.segments()[0] & 0xfe00 == 0xfc00 || a.segments()[0] & 0xffc0 == 0xfe80 => "lan",
-        _ => "public",
-    }
-}
-
 async fn route_post(
     m: MuxRef,
     req: Request<Incoming>,
@@ -669,7 +681,7 @@ async fn route_post(
     let wall = SystemTime::now();
     let network = match caller {
         Caller::Local { public: true, .. } => "public",
-        Caller::Local { .. } => network_path(req.headers().get("x-real-ip").and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse().ok())),
+        Caller::Local { .. } => req.headers().get("x-real-ip").and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse().ok()).map_or("local", netif::network_of),
         Caller::Routed { .. } => "routed",
     };
     let (key, routed) = match caller {
@@ -760,8 +772,13 @@ async fn route_post(
         drop(guard);
         return finish.now(unsupported("unsupported_parameter", Some(&param), format!("{param} is not supported by {}", e.id)));
     }
+    if let Some(u) = route.upstream.as_ref().filter(|u| !u.routes.iter().any(|r| r == api_tail(path))) {
+        drop(guard);
+        let why = format!("{path} is not answered by the attached engine {}; it answers {}", route.instance_id, u.routes.join(", "));
+        return finish.now(unsupported("upstream_route", None, why));
+    }
     let stream = matches!(head.stream, Some(Value::Bool(true)));
-    let body = prepare_body(path, body);
+    let body = upstream_model(prepare_body(path, body), &route);
     let (upstream_body, mode) = streamed(path, stream, &body);
     let (sent, retry, learn_note) = apply_note(m, &snap, path, &model, &key_id, hint.as_deref(), &upstream_body);
     let tap = snap.trace().records(&key_id).then(|| api_tail(path)).filter(|t| TraceApi::from_path(t).is_some()).map(|t| {
@@ -866,6 +883,14 @@ fn session_hint(headers: &HeaderMap) -> Option<String> {
         .map(str::to_string)
 }
 
+fn upstream_model(body: Bytes, route: &Route) -> Bytes {
+    // An attached engine gets its own name for the model; engines goethe starts serve goethe's id, and their bodies pass unchanged. Time: one parse of the body.
+    let Some(u) = &route.upstream else { return body };
+    let Ok(Value::Object(mut v)) = serde_json::from_slice::<Value>(&body) else { return body };
+    v.insert("model".into(), json!(u.model));
+    serde_json::to_vec(&v).map_or(body, Bytes::from)
+}
+
 fn prepare_body(path: &str, body: Bytes) -> Bytes {
     // Anthropic rejects thinking budgets under 1024. Raise only that field; every other body is unchanged.
     if !is_anthropic(path) {
@@ -890,14 +915,14 @@ fn prepare_body(path: &str, body: Bytes) -> Bytes {
 
 static UPSTREAM_LOGGED: AtomicU64 = AtomicU64::new(0);
 
-fn record_upstream_failure(detail: &'static str) {
-    // GATEWAY_UPSTREAM at most once a minute, on the blocking pool: a dead engine under load must not read errors.log once per request.
+fn record_upstream_failure(code: Code, detail: &'static str) {
+    // At most one row a minute, on the blocking pool: a dead engine under load must not read errors.log once per request.
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let last = UPSTREAM_LOGGED.load(Ordering::Relaxed);
     if now.saturating_sub(last) < 60 || UPSTREAM_LOGGED.compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed).is_err() {
         return;
     }
-    tokio::task::spawn_blocking(move || goethe_core::errcode::record_at(&goethe_home(), goethe_core::errcode::Code::GatewayUpstream, detail));
+    tokio::task::spawn_blocking(move || goethe_core::errcode::record_at(&goethe_home(), code, detail));
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -915,16 +940,20 @@ async fn proxy(
     content_type: &str,
 ) -> Response<MuxBody> {
     // Forward with the engine's own key (never the client's), meter and maybe trace the reply; a 400 with a note resends the client's own request once.
+    let down = || {
+        record_upstream_failure(Code::UpstreamDown, "attached engine unreachable");
+        let why = format!("The attached engine {} at {} is not answering; start it again (goethe ps shows UP once it answers)", route.instance_id, route.base);
+        error(StatusCode::BAD_GATEWAY, &why, "upstream_error", "upstream_down")
+    };
+    let Ok(at) = engine_at(route).await else {
+        return finish.now(down());
+    };
     let send = |payload: Bytes| {
-        let mut builder = Request::builder()
-            .method(Method::POST)
-            .uri(format!("http://127.0.0.1:{}{path}", route.port))
+        engine_request(route, &at, Method::POST, path)
             .header(CONTENT_TYPE, content_type)
-            .header(X_REQUEST_ID, rid);
-        if let Some(k) = &route.engine_key {
-            builder = builder.header(AUTHORIZATION, format!("Bearer {k}"));
-        }
-        builder.body(Full::new(payload)).map(|req| tokio::time::timeout(goethe_core::nginx::UPSTREAM_TIMEOUT, m.client.request(req)))
+            .header(X_REQUEST_ID, rid)
+            .body(Full::new(payload))
+            .map(|req| tokio::time::timeout(goethe_core::nginx::UPSTREAM_TIMEOUT, m.client.request(req)))
     };
     let Ok(call) = send(body) else {
         return finish.now(error(StatusCode::BAD_GATEWAY, "invalid upstream request", "upstream_error", "bad_gateway"));
@@ -944,13 +973,19 @@ async fn proxy(
         }
     }
     let resp = match answered {
+        Ok(Ok(r)) if route.upstream.is_some() && matches!(r.status(), StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) => {
+            record_upstream_failure(Code::UpstreamKey, "attached engine asks for a key");
+            let why = format!("The attached engine {} asks for an API key; bind it to 127.0.0.1 without a key, or wait for upstream-key support", route.instance_id);
+            return finish.now(error(StatusCode::BAD_GATEWAY, &why, "upstream_error", "upstream_key"));
+        }
         Ok(Ok(r)) => r,
+        Ok(Err(_)) if route.upstream.is_some() => return finish.now(down()),
         Ok(Err(_)) => {
-            record_upstream_failure("engine unreachable");
+            record_upstream_failure(Code::GatewayUpstream, "engine unreachable");
             return finish.now(error(StatusCode::BAD_GATEWAY, "engine unreachable", "upstream_error", "bad_gateway"));
         }
         Err(_) => {
-            record_upstream_failure("engine did not answer in time");
+            record_upstream_failure(Code::GatewayUpstream, "engine did not answer in time");
             return finish.now(error(
                 StatusCode::GATEWAY_TIMEOUT,
                 "engine did not answer in time",
@@ -1610,18 +1645,12 @@ async fn probe_ready(m: &Mux, model: &str, route: &Route) -> bool {
         }
         cache.insert(model.to_string(), (Instant::now(), last.is_some_and(|(_, ok)| ok)));
     }
-    let mut builder = Request::builder()
-        .method(Method::GET)
-        .uri(format!("http://127.0.0.1:{}/v1/models", route.port));
-    if let Some(k) = &route.engine_key {
-        builder = builder.header(AUTHORIZATION, format!("Bearer {k}"));
-    }
-    let ok = match builder.body(Full::new(Bytes::new())) {
-        Ok(req) => matches!(
+    let ok = match engine_at(route).await.map(|at| engine_request(route, &at, Method::GET, "/v1/models").body(Full::new(Bytes::new()))) {
+        Ok(Ok(req)) => matches!(
             tokio::time::timeout(PROBE_TIMEOUT, m.client.request(req)).await,
             Ok(Ok(r)) if r.status().is_success()
         ),
-        Err(_) => false,
+        _ => false,
     };
     lock(&m.ready).insert(model.to_string(), (Instant::now(), ok));
     ok
@@ -1961,8 +1990,7 @@ mod tests {
 
     #[test]
     fn requests_are_labelled_by_the_network_they_came_from() {
-        let p = |s: &str| network_path(s.parse().ok());
-        assert_eq!(network_path(None), "local");
+        let p = |s: &str| netif::network_of(s.parse().unwrap());
         assert_eq!(
             [p("127.0.0.1"), p("::1"), p("::ffff:192.168.1.4"), p("10.0.0.2"), p("fd12::1"), p("100.64.1.9"), p("fd7a:115c:a1e0::5"), p("100.200.0.1"), p("8.8.8.8")],
             ["local", "local", "lan", "lan", "lan", "tailscale_wireguard", "tailscale_wireguard", "public", "public"]
@@ -2234,7 +2262,7 @@ mod tests {
     }
 
     async fn proxied(mux: MuxRef, port: u16, body: &[u8], mode: Mode) -> Response<MuxBody> {
-        let route = Route { instance_id: "i".into(), port, engine_key: None, draining: false };
+        let route = Route { instance_id: "i".into(), base: format!("http://127.0.0.1:{port}"), engine_key: None, draining: false, upstream: None };
         let finish = Finish { m: mux, label: "m".into(), key_id: "k".into(), started: Instant::now(), dims: Dims::default(), router_ms: None, trailer: None };
         proxy(mux, "/v1/chat/completions", &route, Bytes::copy_from_slice(body), None, "req-1", mode, inflight::track("m"), finish, None, "application/json").await
     }
@@ -2456,6 +2484,72 @@ data: {\"error\":{\"message\":\"context too long\",\"type\":\"BadRequestError\",
         assert_eq!(ids(list(c.send_request(models(&w.node_key.1, Some(workspace))).await.unwrap()).await), ["org/routed"], "a node key: this node's own models");
         assert_eq!(c.send_request(models("goethe_ck_ck-here", Some("nope"))).await.unwrap().status(), StatusCode::BAD_REQUEST);
         assert_eq!(ids(list(direct(w.m, models("goethe_ck_ck-here", Some(workspace))).await).await), ["org/routed"], "the list header counts only on the node connection");
+    }
+
+    async fn fake_upstream(status: u16) -> (u16, Arc<Mutex<Vec<(Vec<String>, Value)>>>) {
+        // An engine goethe did not start: records each request's header names and JSON body, answers `status` with a one-chunk stream.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = seen.clone();
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let log = log.clone();
+                let svc = service_fn(move |req: Request<Incoming>| {
+                    let log = log.clone();
+                    async move {
+                        let names = req.headers().keys().map(|k| k.as_str().to_string()).collect();
+                        let body = serde_json::from_slice(&req.into_body().collect().await.unwrap().to_bytes()).unwrap_or(Value::Null);
+                        log.lock().unwrap().push((names, body));
+                        let sse = Bytes::from_static(b"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hi\"}}]}\n\ndata: [DONE]\n\n");
+                        Ok::<_, Infallible>(Response::builder().status(status).header(CONTENT_TYPE, "text/event-stream").body(Full::new(sse)).unwrap())
+                    }
+                });
+                tokio::spawn(http1::Builder::new().serve_connection(TokioIo::new(stream), svc));
+            }
+        });
+        (port, seen)
+    }
+
+    async fn error_code(resp: Response<Incoming>) -> (u16, String) {
+        let status = resp.status().as_u16();
+        let v: Value = serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        (status, v["error"]["code"].as_str().unwrap_or("").to_string())
+    }
+
+    #[tokio::test]
+    async fn an_attached_engine_gets_its_own_model_name_only_its_routes_and_never_a_client_key() {
+        let w = key_world("attached").await;
+        let (up, seen) = fake_upstream(200).await;
+        let (keyed, _) = fake_upstream(401).await;
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let con = db::open(&w.dir).unwrap();
+        for (name, port) in [("ol", up), ("locked", keyed), ("gone", closed)] {
+            con.execute("INSERT INTO attached (model_id, name, url, upstream, routes) VALUES (?1, ?2, ?3, 'qwen3:1.7b', '/chat/completions /completions')",
+                [format!("{name}/qwen3:1.7b"), name.to_string(), format!("http://127.0.0.1:{port}")]).unwrap();
+        }
+        let mut req = chat(&w.node_key.1, "ol/qwen3:1.7b");
+        req.headers_mut().insert("x-api-key", HeaderValue::from_static("sk-vendor"));
+        req.headers_mut().insert("api-key", HeaderValue::from_static("azure-vendor"));
+        let resp = direct(w.m, req).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert!(resp.into_body().collect().await.unwrap().to_bytes().windows(2).any(|w| w == b"Hi"));
+        let (names, body) = seen.lock().unwrap()[0].clone();
+        assert!(!names.iter().any(|n| ["authorization", "x-api-key", "api-key", "x-goethe-key"].contains(&n.as_str())), "{names:?}");
+        assert_eq!(body["model"], "qwen3:1.7b", "the engine gets the name it lists");
+        let embed = Request::post("http://node/v1/embeddings").header("x-api-key", w.node_key.1.as_str()).body(Full::new(Bytes::from_static(br#"{"model":"ol/qwen3:1.7b"}"#))).unwrap();
+        for (req, want) in [
+            (chat(&w.scoped_key, "ol/qwen3:1.7b"), (403, "model_not_allowed")),
+            (embed, (400, "upstream_route")),
+            (chat(&w.node_key.1, "gone/qwen3:1.7b"), (502, "upstream_down")),
+            (chat(&w.node_key.1, "locked/qwen3:1.7b"), (502, "upstream_key")),
+        ] {
+            let got = error_code(direct(w.m, req).await).await;
+            assert_eq!((got.0, got.1.as_str()), want);
+        }
+        assert_eq!(seen.lock().unwrap().len(), 1, "no refused request reached the engine");
+        let listed: Value = serde_json::from_slice(&direct(w.m, models(&w.node_key.1, None)).await.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        assert!(listed["data"].as_array().unwrap().iter().any(|m| m["id"] == "ol/qwen3:1.7b"));
     }
 
     #[test]

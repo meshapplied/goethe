@@ -50,6 +50,13 @@ Revoke one:
 
 \t→ goethe api keys revoke <key-id>";
 
+const ATTACH_HELP: &str = "Put an engine you run yourself behind the gateway:
+
+\t→ goethe attach ollama --url http://127.0.0.1:11434
+\t→ goethe attach vllm --url http://127.0.0.1:8000
+
+Each model it lists at /v1/models is served as NAME/model (ollama/qwen3:1.7b); an alias can shorten it. Only the API routes it answers are served. The engine must answer plain http without an API key, on this machine or a private network; bind it to 127.0.0.1 so clients reach it only through goethe. goethe ps shows whether it is up; goethe detach NAME takes it off again. The model list is read at attach: a model the engine serves later needs goethe detach NAME and goethe attach again.";
+
 const LEARN_HELP: &str = "A session keeps what compaction would drop: the user's rules and corrections, facts from chat, the goal, decisions and mistakes. A small note goes into the prompt after each compaction. Sessions are told apart by the client's X-Session-Id header.
 
 Every model:
@@ -245,6 +252,18 @@ enum Commands {
         #[arg(long, help = "Skip connection draining and tear down immediately.")]
         force: bool,
     },
+    #[command(add = CmdMeta::change(), display_order = 8, about = "Serve an engine goethe did not start (vLLM, SGLang, llama-server, Ollama) through the gateway, with goethe's keys, limits and metrics.", after_help = ATTACH_HELP)]
+    Attach {
+        #[arg(add = ArgMeta::of(spec::Value::Text), value_name = "NAME", help = "A name for the engine; its models are served as NAME/model.")]
+        name: String,
+        #[arg(add = ArgMeta::of(spec::Value::Text), long, value_name = "URL", help = "Its plain http address, on this machine or a private network: http://127.0.0.1:11434.")]
+        url: String,
+    },
+    #[command(add = CmdMeta::change(), display_order = 8, about = "Take an attached engine off the gateway; the engine itself keeps running.")]
+    Detach {
+        #[arg(add = ArgMeta::of(spec::Value::Text), value_name = "NAME", help = "The name it was attached under, as goethe ps lists it.")]
+        name: String,
+    },
     #[command(add = CmdMeta::change().needs(&[Daemon, Installed]).terminal().says(&["try", "chat"]), display_order = 9, about = "Try a model by hand: a chat screen on a terminal without INPUT, else one reply, an embedding summary or an audio file's transcript. Loads an installed model that is not loaded and unloads it again.")]
     Run {
         #[arg(add = ArgMeta::of(spec::Value::ModelInput), value_name = "MODEL", num_args = 0..=2, help = "[MODEL] [INPUT]: without either, on a terminal, a list of the installed models opens to pick from; with INPUT alone, MODEL may be left out when one model is loaded.")]
@@ -255,6 +274,21 @@ enum Commands {
         plain: bool,
         #[arg(long, help = "Show the model's reasoning (dimmed) with the answer.")]
         thinking: bool,
+    },
+    #[command(add = CmdMeta::change().needs(&[Daemon, Loaded]).terminal(), display_order = 9,
+        about = "Run a coding agent (claude, codex or opencode), or any command after --, on a loaded model.",
+        long_about = "Run a coding agent (claude, codex or opencode), or any command after --, on a loaded model.\n\n\
+Each launch makes an API key of its own: valid for this one model, expiring after 24 hours, given only to the child process through its environment (never printed or stored), and deleted when the child exits, by Ctrl-C or by crashing. If goethe launch itself is killed with SIGKILL the key stays until it expires; goethe api keys lists it as launch-AGENT-PID.\n\n\
+Settings go in environment variables and flags, never in your own agent config. Claude Code gets ANTHROPIC_BASE_URL, ANTHROPIC_AUTH_TOKEN, ANTHROPIC_MODEL, the haiku, sonnet, opus, small-fast and subagent model variables, CLAUDE_CODE_MAX_CONTEXT_TOKENS (the loaded context), CLAUDE_CODE_MAX_OUTPUT_TOKENS (a quarter of it, so a reply always fits) CLAUDE_CODE_ATTRIBUTION_HEADER=0 (keeps the prompt prefix cacheable) and, for a model without reasoning, CLAUDE_CODE_DISABLE_THINKING=1 (omits the thinking parameter, which SGLang refuses without a reasoning parser). Codex gets -c settings for a goethe provider on the Responses API plus GOETHE_API_KEY. OpenCode gets OPENCODE_CONFIG_CONTENT (an inline goethe provider) plus GOETHE_API_KEY. Telemetry, error reports, nonessential traffic and auto-update are turned off with each agent's own variables unless --keep-agent-traffic.\n\n\
+The generic form, goethe launch [MODEL] -- COMMAND, sets OPENAI_BASE_URL, OPENAI_API_BASE, OPENAI_API_KEY, ANTHROPIC_BASE_URL, ANTHROPIC_AUTH_TOKEN, ANTHROPIC_API_KEY and GOETHE_MODEL, plus SSL_CERT_FILE and the like when the gateway uses TLS.\n\n\
+Without MODEL: the one loaded model, a pick list on a terminal when several are loaded, else exit 2 naming them. The child's exit code is passed through. Agents are not installed by goethe.")]
+    Launch {
+        #[arg(add = ArgMeta::of(spec::Value::InstalledModel), value_name = "[AGENT] [MODEL]", num_args = 0..=2, help = "claude, codex or opencode, then the loaded model (alias or id); leave AGENT out to run a command after --.")]
+        words: Vec<String>,
+        #[arg(long = "keep-agent-traffic", help = "Leave the agent's own telemetry, error reports and update checks on.")]
+        keep_agent_traffic: bool,
+        #[arg(last = true, help = "Arguments for the agent, or the command to run when no agent is named.")]
+        rest: Vec<String>,
     },
     #[command(add = CmdMeta::read().shows(&[Installed]), display_order = 10,
         about = "Installed and catalog models; also recommend, scan and alias.",
@@ -906,11 +940,14 @@ const HELP_SECTIONS: &[(&str, &[(&str, &str)])] = &[
         ("goethe unload MODEL", "stop serving it (--all stops every model)"),
         ("goethe remove MODEL", "unload and delete it"),
         ("goethe run MODEL", "try it by hand: chat, one reply, embedding or transcript"),
+        ("goethe launch claude MODEL", "run a coding agent (or any command after --) on a loaded model"),
         ("goethe models", "installed and catalog models"),
         ("goethe models recommend", "catalog models that fit your GPUs"),
         ("goethe models scan FOLDER", "register a folder you put in GOETHE_HOME/models"),
         ("goethe models alias set fast MODEL", "a short name clients can use (remove fast drops it)"),
         ("goethe logs MODEL -f", "follow a model's log (also goethed or gateway)"),
+        ("goethe attach ollama --url http://127.0.0.1:11434", "serve an engine you started through the gateway"),
+        ("goethe detach ollama", "take an attached engine off the gateway"),
     ]),
     ("API and access", &[
         ("goethe api", "the address, the keys and a curl command to try it"),
@@ -1175,6 +1212,9 @@ fn main() {
             (true, _) => do_unload(None, force),
             _ => each(model, |id| do_unload(Some(&installed_id(&id, false, false)), force)),
         },
+        Commands::Attach { name, url } => goethe_core::attach::attach(&goethe_home(), &name, &url).map(|text| print!("{text}")),
+        Commands::Detach { name } => goethe_core::attach::detach(&goethe_home(), &name).map(|ids| println!("Detached {name}: {}", ids.join(", "))),
+        Commands::Launch { words, keep_agent_traffic, rest } => do_launch(words, keep_agent_traffic, rest),
         Commands::Run { args, keep, plain, thinking } => goethe_core::run::run(&args, goethe_core::run::Opts { keep, plain, thinking }),
         Commands::Models {
             json,
@@ -1395,7 +1435,8 @@ fn do_alias(a: AliasArgs) -> Result<(), String> {
     // goethe models alias set ALIAS MODEL | remove ALIAS…: nothing lists them.
     match a.cmd {
         Some(AliasCommands::Set { alias, model }) => {
-            let model = installed_id(&model, true, false);
+            let attached = goethe_core::db::open(&goethe_home()).is_ok_and(|c| goethe_core::attach::is_attached(&c, &model));
+            let model = if attached { model } else { installed_id(&model, true, false) };
             alias::set(&alias, &model).map(|()| println!("Alias {alias} now points to {model}"))
         }
         Some(AliasCommands::Remove { aliases }) => each(aliases, |x| alias::remove(&x).map(|()| println!("Removed alias {x}"))),
@@ -1968,23 +2009,55 @@ fn empty_allowlist_text() -> String {
     )
 }
 
+fn do_launch(words: Vec<String>, keep_traffic: bool, rest: Vec<String>) -> Result<(), String> {
+    // goethe launch [AGENT] [MODEL] [-- ARGS]: the shell around core::launch; every refusal is typed and exits 2.
+    use goethe_core::errcode::{coded, Code};
+    use goethe_core::launch;
+    let refuse = |code: Code, msg: String| -> ! { usage(coded(code, msg)) };
+    let (agent, asked) = match words.first().and_then(|w| launch::agent(w)) {
+        Some(a) => (a, words.get(1)),
+        None if rest.is_empty() && words.is_empty() => usage("name an agent (claude, codex or opencode), or a command after --: goethe launch claude"),
+        None if rest.is_empty() => usage(format!("{} is not an agent (claude, codex, opencode); to run a command on a model: goethe launch MODEL -- COMMAND", words[0])),
+        None if words.len() > 1 => usage("the generic form takes at most one MODEL before --"),
+        None => (&launch::GENERIC, words.first()),
+    };
+    let home = goethe_home();
+    rpc::call("ps", json!(null)).map_err(rpc_daemon_err)?;
+    let loaded = launch::loaded(&home);
+    let asked = asked.map(|m| installed_id(m, true, true));
+    let who = if agent.bin.is_empty() { "MODEL -- COMMAND".to_string() } else { format!("{} MODEL", agent.name) };
+    let terminal = std::io::IsTerminal::is_terminal(&std::io::stdin()) && std::io::IsTerminal::is_terminal(&std::io::stderr());
+    let asked = match (&asked, loaded.len() > 1 && terminal) {
+        (None, true) => {
+            let names: Vec<String> = loaded.iter().map(|s| s.model.clone()).collect();
+            Some(goethe_core::term::select(&names, 0)?.map(|i| names[i].clone()).ok_or("cancelled")?)
+        }
+        _ => asked,
+    };
+    let served = launch::pick(&loaded, asked.as_deref(), &who).unwrap_or_else(|e| refuse(Code::LaunchModel, e));
+    let root = format!("{}://{}", nginx::gateway_scheme(&home), nginx::gateway_connect_addr(&home));
+    let cert = (root.starts_with("https")).then(cert_path);
+    let gw = launch::Gateway { root: &root, cert: cert.as_deref() };
+    let code = launch::run(&home, agent, &rest, &gw, &served, keep_traffic).unwrap_or_else(|e| usage(e));
+    std::process::exit(code)
+}
+
 fn do_ps(json: bool) -> Result<(), String> {
     let reply = rpc::call("ps", json!(null)).map_err(rpc_daemon_err)?;
     if reply.code != 0 {
         eprintln!("{}", reply.stderr);
         std::process::exit(reply.code as i32);
     }
+    let Ok(Value::Array(mut rows)) = serde_json::from_str(reply.stdout.trim()) else {
+        return Err("goethed answered ps with something that is not a list of instances".to_string());
+    };
+    rows.extend(goethe_core::attach::ps_rows(&goethe_home()));
     if json {
-        println!("{}", reply.stdout.trim());
-        return Ok(());
+        println!("{}", Value::Array(rows));
+    } else {
+        print_ps_table(&rows);
     }
-    match serde_json::from_str(reply.stdout.trim()) {
-        Ok(Value::Array(rows)) => {
-            print_ps_table(&rows);
-            Ok(())
-        }
-        _ => Err("goethed answered ps with something that is not a list of instances; goethe ps --json shows it raw".to_string()),
-    }
+    Ok(())
 }
 
 fn do_gateway_bind(addr: &str) -> Result<(), String> {

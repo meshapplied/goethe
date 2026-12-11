@@ -95,12 +95,13 @@ pub fn floor(extra_args: &[String]) -> u64 {
     PROMPT_FLOOR + if extra_args.iter().any(|a| a.starts_with("--reasoning-parser")) { REASONING_OUTPUT } else { PLAIN_OUTPUT }
 }
 
-pub fn card_floor(card: &toml::Value) -> u64 {
+pub fn card_reasoning(card: &toml::Value) -> bool {
     // Any engine's card says `reasoning = true` (install writes it); an SGLang card's own parser flag counts too, since goethe load --save changes it.
-    match card.get("reasoning").and_then(|v| v.as_bool()) {
-        Some(true) => PROMPT_FLOOR + REASONING_OUTPUT,
-        _ => floor(&crate::engines::sglang::card_extra_args(card)),
-    }
+    card.get("reasoning").and_then(|v| v.as_bool()) == Some(true) || crate::engines::sglang::card_extra_args(card).iter().any(|a| a.starts_with("--reasoning-parser"))
+}
+
+pub fn card_floor(card: &toml::Value) -> u64 {
+    PROMPT_FLOOR + if card_reasoning(card) { REASONING_OUTPUT } else { PLAIN_OUTPUT }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

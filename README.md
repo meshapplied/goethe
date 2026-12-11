@@ -17,11 +17,11 @@
   <a href="https://discord.gg/fadnuFrm4"><img alt="Join us on Discord" src="https://img.shields.io/badge/Discord-join-5865F2?logo=discord&logoColor=white"></a>
 </p>
 
-<p align="center"><b>Run and share your models on your own infra in 3 steps, and run them fast.</b></p>
+<p align="center"><b>Run and share your models on your own infra in 3 steps.</b></p>
 
 <p align="center">If Goethe is useful to you, a ⭐ on <a href="https://github.com/meshapplied/goethe">GitHub</a> helps others find it.</p>
 
-Goethe turns a machine into your own API, compatible with OpenAI, Anthropic and LiteLLM clients. Install it, add a model, and point your apps, your team or your other machines at one address. Your prompts, your data and your models stay on hardware you control.
+Goethe turns a machine into your own API, compatible with OpenAI, Anthropic and LiteLLM clients. Install it, add a model, and point your apps, your team or your other machines at one address. Prompts, replies and weights stay on your machines; [what Goethe itself sends](docs/cli.md#console).
 
 For Linux and MacOS systems run this command in the terminal:
 
@@ -38,11 +38,11 @@ irm https://goethe.sh/install | iex
 Then:
 
 ```bash
-goethe          # launch interactive menu
+goethe          # interactive menu
 goethe start    # quick setup: install a model, serve it and open the gateway
 ```
 
-Anything that speaks the OpenAI, Anthropic or LiteLLM API can use it right away, all at the same address: the OpenAI and Anthropic SDKs, LiteLLM, LangChain, LlamaIndex, Open WebUI, coding assistants, or plain `curl`.
+Anything that speaks the OpenAI, Anthropic or LiteLLM API can use it right away, all at the same address: the OpenAI and Anthropic SDKs, LiteLLM, LangChain, LlamaIndex, Open WebUI, coding agents such as Claude Code, Codex and OpenCode (set a base URL and a key), or plain `curl`.
 
 ```python
 from openai import OpenAI
@@ -58,7 +58,8 @@ print(reply.choices[0].message.content)
 ## Why Goethe
 
 - **Easy to serve.** Every model you load is served at the same URL; a request picks its model by name.
-- **Fast.** Optimised kernel packs speed up supported models on supported GPUs, with the plain runtime for everything else.
+- **Kernel packs.** Optimized kernels per model and GPU, checked on the GPU before they ship: today 6 models on RTX 50-series ([coverage](docs/pack-coverage.md)), more added model by model. Every other model runs on SGLang or llama.cpp, chosen for you.
+- **Engines.** Goethe runs SGLang and llama.cpp and names the engine on every load; goethe-engine is the thin, general serving core we are building in the open for kernel packs.
 - **Private by default.** Nothing reaches the API until you allow it. Keys are stored only as hashes; rate-limit, expire, scope, renew or revoke them at any time.
 - **Measured.** `goethe metrics` shows requests, tokens, time to first token, decode speed and GPU use per model and key, kept on the machine.
 - **Fits your network.** This machine only, a VPN, or a public IP. `goethe api expose` sets it.
@@ -73,7 +74,7 @@ print(reply.choices[0].message.content)
 | Cloud GPU virtual machines | AWS, Google Cloud, Azure, Oracle Cloud, Lambda, CoreWeave, Paperspace |
 | GPU containers | RunPod, Vast.ai, and Docker with the NVIDIA Container Toolkit |
 
-Linux on x86_64 or ARM64 (glibc 2.30 or newer, for example Ubuntu 20.04+ or Debian 11+), macOS on Apple Silicon (macOS 14+), or Windows 10/11 via WSL2. Goethe recognises the cloud provider or container it runs in and shows the address to use from outside.
+Linux on x86_64 or ARM64 (glibc 2.30 or newer, for example Ubuntu 20.04+ or Debian 11+), macOS on Apple Silicon (macOS 14+), or Windows 10/11 via WSL2. Goethe recognizes the cloud provider or container it runs in and shows the address to use from outside.
 
 ## GPU and CUDA compatibility
 
@@ -97,14 +98,14 @@ Goethe ships its own CUDA 13 runtime and compiler, so no CUDA toolkit is needed 
 
 GeForce and TITAN cards need driver 580 or newer. Enough GPU memory for the model is the only other requirement; `goethe models recommend` lists the models that fit.
 
-The llama.cpp build goethe downloads for GGUF models uses CUDA 12.8 libraries; NVIDIA lists the minimum driver of each CUDA release in its [CUDA compatibility table](https://docs.nvidia.com/cuda/cuda-toolkit-release-notes/index.html). Drivers older than the 580 line above are unverified with goethe.
+The llama.cpp build Goethe downloads for GGUF models uses CUDA 12.8 libraries; NVIDIA lists the minimum driver of each CUDA release in its [CUDA compatibility table](https://docs.nvidia.com/cuda/cuda-toolkit-release-notes/index.html). Drivers older than the 580 line above are unverified with Goethe.
 
 Supported [model families and quantization formats](docs/user-guide.md#supported-models) are in the user guide. GGUF models (single GPU) and GGUF embedding models are served through llama.cpp.
 
 ## Known limits
 
 - Gated models need the license accepted on Hugging Face and a read token (install with `--hf-token`).
-- Optimised kernel packs install on every machine, logged in or not. If optimised kernels are not available for a given model, goethe defaults to SGLang, if SGlang does not support it either, it checks llama.cpp, displays model unsupported otherwise.
+- Optimized kernel packs install on every machine, logged in or not. If optimized kernels are not available for a given model, Goethe uses SGLang, otherwise llama.cpp; otherwise it says the model is not supported.
 - If a model's kernel pack cannot run on your GPU, or the pack store cannot be reached, install or load says why in one line and serves the model with its plain runtime instead; `GOETHE_ALLOW_FALLBACK=0` makes that an error, and `--fallback` overrides it for one command. A pack index that fails its signature check is always refused.
 
 ## Documentation
@@ -126,4 +127,4 @@ Supported [model families and quantization formats](docs/user-guide.md#supported
 
 Goethe is licensed under the [Apache License 2.0](LICENSE). The license of each model you serve still applies.
 
-Goethe is built on third-party software, among them SGLang, PyTorch, FlashInfer, Triton, Hugging Face Transformers, nginx and NVIDIA's CUDA libraries. [NOTICE](NOTICE) lists them with their licenses.
+Goethe is built on third-party software, among them SGLang, llama.cpp, PyTorch, FlashInfer, Triton, Hugging Face Transformers, nginx and NVIDIA's CUDA libraries. [NOTICE](NOTICE) lists them with their licenses.

@@ -50,11 +50,11 @@ fn status_color(status: &str) -> Option<Color> {
     // The color of a status word, judged by its first word so "RESTARTING (attempt 2)" still matches.
     let word = status.split_whitespace().next().unwrap_or("").trim_end_matches(':').to_ascii_uppercase();
     match word.as_str() {
-        "OK" | "PASS" | "RUNNING" | "ALLOWED" | "LOADED" | "READY" | "FITS" | "ENABLED" => Some(Color::Green),
+        "OK" | "PASS" | "RUNNING" | "UP" | "ALLOWED" | "LOADED" | "READY" | "FITS" | "ENABLED" => Some(Color::Green),
         "WARN" | "WARNING" | "SKIP" | "STARTING" | "RESTARTING" | "STOPPING" | "DRAINING" | "PENDING" => {
             Some(Color::Yellow)
         }
-        "FAIL" | "FAILED" | "DENIED" | "ERROR" | "CANCELLED" | "UNSUPPORTED" => Some(Color::Red),
+        "FAIL" | "FAILED" | "DOWN" | "DENIED" | "ERROR" | "CANCELLED" | "UNSUPPORTED" => Some(Color::Red),
         _ => None,
     }
 }

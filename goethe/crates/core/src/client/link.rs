@@ -116,7 +116,7 @@ pub fn check_dev_link(raw: &str) -> Result<String, String> {
     }
 }
 
-fn url_host(authority: &str) -> Option<String> {
+pub(crate) fn url_host(authority: &str) -> Option<String> {
     // The host of an authority (brackets kept off IPv6), with a numeric port if one is given.
     let (host, port) = if let Some(v6) = authority.strip_prefix('[') {
         let (h, tail) = v6.split_once(']')?;

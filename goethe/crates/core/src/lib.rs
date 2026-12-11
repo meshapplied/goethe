@@ -1,6 +1,7 @@
 // goethe-core shared library for the Goethe CLI and daemon.
 
 pub mod alias;
+pub mod attach;
 pub mod apple;
 pub mod calc;
 pub mod chooser;
@@ -12,6 +13,7 @@ pub mod hw;
 pub mod inflight;
 pub mod install;
 pub mod install_gguf;
+pub mod launch;
 pub mod load_wait;
 pub mod memory_spec;
 pub mod model_facts;

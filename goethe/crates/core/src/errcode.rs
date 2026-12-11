@@ -114,6 +114,15 @@ codes! {
     DoctorCuda = "DOCTOR_CUDA",
     DoctorCompletion = "DOCTOR_COMPLETION",
     DoctorCudaKernel = "DOCTOR_CUDA_KERNEL",
+    UpstreamUrl = "UPSTREAM_URL",
+    UpstreamDown = "UPSTREAM_DOWN",
+    UpstreamKey = "UPSTREAM_KEY",
+    UpstreamModels = "UPSTREAM_MODELS",
+    UpstreamRoute = "UPSTREAM_ROUTE",
+    UpstreamClash = "UPSTREAM_CLASH",
+    DoctorAttached = "DOCTOR_ATTACHED",
+    LaunchModel = "LAUNCH_MODEL",
+    LaunchAgent = "LAUNCH_AGENT",
 }
 
 impl Code {
@@ -194,7 +203,16 @@ impl Code {
             Code::GatewayUpstream => ("The gateway could not reach a model's engine.", "Check goethe status; read the engine log if the model is not running."),
             Code::UpdateFailed => ("goethe update did not finish; the binaries it replaced were rolled back.", "Read the error, then run goethe update again (goethe update --check shows what would change)."),
             Code::ShareOpen => ("Public sharing could not be opened.", "Read the error: a free port, a non-admin key and allowed addresses are needed."),
+            Code::UpstreamUrl => ("goethe attach got an address that is not plain http to this machine or a private network (loopback, 10/8, 172.16/12, 192.168/16, 100.64/10, fc00::/7).", "Use the engine's plain http address on this machine or a private network; https and public addresses are not supported."),
+            Code::UpstreamDown => ("An attached engine did not answer.", "Start the engine again; goethe ps shows UP once it answers, with no new attach."),
+            Code::UpstreamKey => ("An attached engine asks for an API key.", "Bind the engine to 127.0.0.1 without a key, or wait for upstream-key support."),
+            Code::UpstreamModels => ("An engine did not list its models at /v1/models in the OpenAI shape, or listed none.", "Load a model in the engine, then run goethe attach again."),
+            Code::UpstreamRoute => ("An attached engine does not answer this API route (or any of the gateway's).", "Use a route goethe attach listed for it, or serve the model with goethe install."),
+            Code::UpstreamClash => ("The attach name, or a model id it would register, is already taken.", "Attach under another name, or goethe detach the old one first."),
+            Code::DoctorAttached => ("An attached engine is down, or also listens on a network address without a key.", "Start it again; bind it to 127.0.0.1 so only goethe reaches it."),
             Code::DoctorCudaKernel => ("One small CUDA operation failed in the engines' Python environment (goethe doctor --deep).", "Run goethe doctor --fix if the driver row fails; otherwise install a model again (goethe install MODEL) to restore the engine layer."),
+            Code::LaunchModel => ("goethe launch found no single loaded model to run on: none is loaded, several are, or the one named is not.", "Load one with goethe load MODEL, or name a loaded model: goethe launch AGENT MODEL."),
+            Code::LaunchAgent => ("The agent or command goethe launch was asked to run is not on PATH or did not start.", "Install the agent yourself (goethe does not), then run goethe launch again."),
         }
     }
 
