@@ -58,7 +58,7 @@ print(reply.choices[0].message.content)
 ## Why Goethe
 
 - **Easy to serve.** Every model you load is served at the same URL; a request picks its model by name.
-- **Kernel packs.** Optimised kernels per model and GPU, checked on the GPU before they ship: today 6 models on RTX 50-series ([coverage](docs/pack-coverage.md)), more added model by model. Every other model runs on SGLang or llama.cpp, chosen for you.
+- **Kernel packs.** Optimized kernels per model and GPU, checked on the GPU before they ship: today 6 models on RTX 50-series ([coverage](docs/pack-coverage.md)), more added model by model. Every other model runs on SGLang or llama.cpp, chosen for you.
 - **Engines.** goethe runs SGLang and llama.cpp and names the engine on every load; goethe-engine is the thin, general serving core we are building in the open for kernel packs.
 - **Private by default.** Nothing reaches the API until you allow it. Keys are stored only as hashes; rate-limit, expire, scope, renew or revoke them at any time.
 - **Measured.** `goethe metrics` shows requests, tokens, time to first token, decode speed and GPU use per model and key, kept on the machine.
@@ -105,7 +105,7 @@ Supported [model families and quantization formats](docs/user-guide.md#supported
 ## Known limits
 
 - Gated models need the license accepted on Hugging Face and a read token (install with `--hf-token`).
-- Optimised kernel packs install on every machine, logged in or not. If optimised kernels are not available for a given model, goethe uses SGLang, otherwise llama.cpp; otherwise it says the model is not supported.
+- Optimized kernel packs install on every machine, logged in or not. If optimized kernels are not available for a given model, goethe uses SGLang, otherwise llama.cpp; otherwise it says the model is not supported.
 - If a model's kernel pack cannot run on your GPU, or the pack store cannot be reached, install or load says why in one line and serves the model with its plain runtime instead; `GOETHE_ALLOW_FALLBACK=0` makes that an error, and `--fallback` overrides it for one command. A pack index that fails its signature check is always refused.
 
 ## Documentation
