@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `goethe launch claude|codex|opencode [MODEL] [-- ARGS]` runs a coding agent on a loaded model, and `goethe launch [MODEL] -- COMMAND` any command, with an API key of its own (that model only, 24 hours, in the child's environment only, deleted when it exits) and the agent's telemetry and auto-update off.
 - Optimised kernel packs install on every machine, logged in or not; `goethe login` is no longer asked for. Models with a pack for this machine's GPUs are listed first under Featured models in `goethe models` and the install menu.
 - A machine without a console login sends its error rows (code, version, part, one scrubbed line, OS and CPU arch; nothing that names it) to goethe.sh, and so does the installer when it fails. `GOETHE_NO_ERROR_REPORTS=1` turns it off.
 - The goethe folder holds an `AGENTS.md` for AI agents: running goethe from a script, the API, troubleshooting and the privacy facts. Every install and update rewrites it.

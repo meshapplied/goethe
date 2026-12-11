@@ -80,3 +80,5 @@ Generated from the errcode module; do not edit by hand. Regenerate with `cargo t
 | `DOCTOR_CUDA` | The CUDA versions of the driver, the Python engines and llama.cpp could not be read. | Run goethe doctor --fix if the driver row fails; otherwise informational. |
 | `DOCTOR_COMPLETION` | A loaded model did not answer a one-token request. | Read the engine log (goethe logs), then unload and load the model again. |
 | `DOCTOR_CUDA_KERNEL` | One small CUDA operation failed in the engines' Python environment (goethe doctor --deep). | Run goethe doctor --fix if the driver row fails; otherwise install a model again (goethe install MODEL) to restore the engine layer. |
+| `LAUNCH_MODEL` | goethe launch found no single loaded model to run on: none is loaded, several are, or the one named is not. | Load one with goethe load MODEL, or name a loaded model: goethe launch AGENT MODEL. |
+| `LAUNCH_AGENT` | The agent or command goethe launch was asked to run is not on PATH or did not start. | Install the agent yourself (goethe does not), then run goethe launch again. |

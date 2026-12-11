@@ -570,6 +570,7 @@ mod tests {
             ("goethe load", Action("model.load")),
             ("goethe unload", Action("model.unload")),
             ("goethe run", Never(INTERACTIVE)),
+            ("goethe launch", Never(INTERACTIVE)),
             ("goethe models", Planned("models.read")),
             ("goethe models recommend", Planned("models.read")),
             ("goethe models scan", Planned("models.scan")),

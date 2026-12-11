@@ -256,6 +256,21 @@ enum Commands {
         #[arg(long, help = "Show the model's reasoning (dimmed) with the answer.")]
         thinking: bool,
     },
+    #[command(add = CmdMeta::change().needs(&[Daemon, Loaded]).terminal(), display_order = 9,
+        about = "Run a coding agent (claude, codex or opencode), or any command after --, on a loaded model.",
+        long_about = "Run a coding agent (claude, codex or opencode), or any command after --, on a loaded model.\n\n\
+Each launch makes an API key of its own: valid for this one model, expiring after 24 hours, given only to the child process through its environment (never printed or stored), and deleted when the child exits, by Ctrl-C or by crashing. If goethe launch itself is killed with SIGKILL the key stays until it expires; goethe api keys lists it as launch-AGENT-PID.\n\n\
+Settings go in environment variables and flags, never in your own agent config. Claude Code gets ANTHROPIC_BASE_URL, ANTHROPIC_AUTH_TOKEN, ANTHROPIC_MODEL, the haiku, sonnet, opus, small-fast and subagent model variables, CLAUDE_CODE_MAX_CONTEXT_TOKENS (the loaded context), CLAUDE_CODE_MAX_OUTPUT_TOKENS (a quarter of it, so a reply always fits) CLAUDE_CODE_ATTRIBUTION_HEADER=0 (keeps the prompt prefix cacheable) and CLAUDE_CODE_DISABLE_THINKING=1 (omits the thinking parameter, which SGLang refuses for a model without a reasoning parser). Codex gets -c settings for a goethe provider on the Responses API plus GOETHE_API_KEY. OpenCode gets OPENCODE_CONFIG_CONTENT (an inline goethe provider) plus GOETHE_API_KEY. Telemetry, error reports, nonessential traffic and auto-update are turned off with each agent's own variables unless --keep-agent-traffic.\n\n\
+The generic form, goethe launch [MODEL] -- COMMAND, sets OPENAI_BASE_URL, OPENAI_API_BASE, OPENAI_API_KEY, ANTHROPIC_BASE_URL, ANTHROPIC_AUTH_TOKEN, ANTHROPIC_API_KEY and GOETHE_MODEL, plus SSL_CERT_FILE and the like when the gateway uses TLS.\n\n\
+Without MODEL: the one loaded model, a pick list on a terminal when several are loaded, else exit 2 naming them. The child's exit code is passed through. Agents are not installed by goethe.")]
+    Launch {
+        #[arg(add = ArgMeta::of(spec::Value::InstalledModel), value_name = "[AGENT] [MODEL]", num_args = 0..=2, help = "claude, codex or opencode, then the loaded model (alias or id); leave AGENT out to run a command after --.")]
+        words: Vec<String>,
+        #[arg(long = "keep-agent-traffic", help = "Leave the agent's own telemetry, error reports and update checks on.")]
+        keep_agent_traffic: bool,
+        #[arg(last = true, help = "Arguments for the agent, or the command to run when no agent is named.")]
+        rest: Vec<String>,
+    },
     #[command(add = CmdMeta::read().shows(&[Installed]), display_order = 10,
         about = "Installed and catalog models; also recommend, scan and alias.",
         visible_alias = "list",
@@ -906,6 +921,7 @@ const HELP_SECTIONS: &[(&str, &[(&str, &str)])] = &[
         ("goethe unload MODEL", "stop serving it (--all stops every model)"),
         ("goethe remove MODEL", "unload and delete it"),
         ("goethe run MODEL", "try it by hand: chat, one reply, embedding or transcript"),
+        ("goethe launch claude MODEL", "run a coding agent (or any command after --) on a loaded model"),
         ("goethe models", "installed and catalog models"),
         ("goethe models recommend", "catalog models that fit your GPUs"),
         ("goethe models scan FOLDER", "register a folder you put in GOETHE_HOME/models"),
@@ -1175,6 +1191,7 @@ fn main() {
             (true, _) => do_unload(None, force),
             _ => each(model, |id| do_unload(Some(&installed_id(&id, false, false)), force)),
         },
+        Commands::Launch { words, keep_agent_traffic, rest } => do_launch(words, keep_agent_traffic, rest),
         Commands::Run { args, keep, plain, thinking } => goethe_core::run::run(&args, goethe_core::run::Opts { keep, plain, thinking }),
         Commands::Models {
             json,
@@ -1966,6 +1983,39 @@ fn empty_allowlist_text() -> String {
         "The allowlist is empty, so every client is refused. Allow one with:",
         &["goethe api allow add <client-ip>/32"],
     )
+}
+
+fn do_launch(words: Vec<String>, keep_traffic: bool, rest: Vec<String>) -> Result<(), String> {
+    // goethe launch [AGENT] [MODEL] [-- ARGS]: the shell around core::launch; every refusal is typed and exits 2.
+    use goethe_core::errcode::{coded, Code};
+    use goethe_core::launch;
+    let refuse = |code: Code, msg: String| -> ! { usage(coded(code, msg)) };
+    let (agent, asked) = match words.first().and_then(|w| launch::agent(w)) {
+        Some(a) => (a, words.get(1)),
+        None if rest.is_empty() && words.is_empty() => usage("name an agent (claude, codex or opencode), or a command after --: goethe launch claude"),
+        None if rest.is_empty() => usage(format!("{} is not an agent (claude, codex, opencode); to run a command on a model: goethe launch MODEL -- COMMAND", words[0])),
+        None if words.len() > 1 => usage("the generic form takes at most one MODEL before --"),
+        None => (&launch::GENERIC, words.first()),
+    };
+    let home = goethe_home();
+    rpc::call("ps", json!(null)).map_err(rpc_daemon_err)?;
+    let loaded = launch::loaded(&home);
+    let asked = asked.map(|m| installed_id(m, true, true));
+    let who = if agent.bin.is_empty() { "MODEL -- COMMAND".to_string() } else { format!("{} MODEL", agent.name) };
+    let terminal = std::io::IsTerminal::is_terminal(&std::io::stdin()) && std::io::IsTerminal::is_terminal(&std::io::stderr());
+    let asked = match (&asked, loaded.len() > 1 && terminal) {
+        (None, true) => {
+            let names: Vec<String> = loaded.iter().map(|(m, _)| m.clone()).collect();
+            Some(goethe_core::term::select(&names, 0)?.map(|i| names[i].clone()).ok_or("cancelled")?)
+        }
+        _ => asked,
+    };
+    let (model, ctx) = launch::pick(&loaded, asked.as_deref(), &who).unwrap_or_else(|e| refuse(Code::LaunchModel, e));
+    let root = format!("{}://{}", nginx::gateway_scheme(&home), nginx::gateway_connect_addr(&home));
+    let cert = (root.starts_with("https")).then(cert_path);
+    let gw = launch::Gateway { root: &root, cert: cert.as_deref() };
+    let code = launch::run(&home, agent, &rest, &gw, &model, ctx, keep_traffic).unwrap_or_else(|e| usage(e));
+    std::process::exit(code)
 }
 
 fn do_ps(json: bool) -> Result<(), String> {

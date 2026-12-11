@@ -605,6 +605,50 @@
       ]
     },
     {
+      "path": "goethe launch",
+      "about": "Run a coding agent (claude, codex or opencode), or any command after --, on a loaded model.",
+      "does": {
+        "risk": "change",
+        "needs": [
+          "daemon",
+          "loaded"
+        ],
+        "gives": [],
+        "confirms": false,
+        "terminal": true
+      },
+      "examples": [
+        "goethe launch claude MODEL"
+      ],
+      "args": [
+        {
+          "id": "words",
+          "kind": "positional",
+          "value_name": "[AGENT] [MODEL]",
+          "value": "installed_model",
+          "required": false,
+          "multiple": true,
+          "help": "claude, codex or opencode, then the loaded model (alias or id); leave AGENT out to run a command after --."
+        },
+        {
+          "id": "keep_agent_traffic",
+          "kind": "flag",
+          "long": "keep-agent-traffic",
+          "required": false,
+          "multiple": false,
+          "help": "Leave the agent's own telemetry, error reports and update checks on."
+        },
+        {
+          "id": "rest",
+          "kind": "trailing",
+          "value_name": "REST",
+          "required": false,
+          "multiple": true,
+          "help": "Arguments for the agent, or the command to run when no agent is named."
+        }
+      ]
+    },
+    {
       "path": "goethe models",
       "about": "Installed and catalog models; also recommend, scan and alias.",
       "aliases": [

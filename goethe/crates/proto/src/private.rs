@@ -14,7 +14,7 @@ pub const NAME_MAX_CHARS: usize = 200;
 
 pub const FEATURES: &[&str] = &[
     "cli.api", "cli.ask", "cli.completion", "cli.config", "cli.container", "cli.doctor", "cli.down", "cli.gpu", "cli.install",
-    "cli.learn", "cli.load", "cli.login", "cli.logout", "cli.logs", "cli.metrics", "cli.models", "cli.ps", "cli.remote",
+    "cli.launch", "cli.learn", "cli.load", "cli.login", "cli.logout", "cli.logs", "cli.metrics", "cli.models", "cli.ps", "cli.remote",
     "cli.remove", "cli.run", "cli.setup", "cli.start", "cli.status", "cli.trace", "cli.uninstall", "cli.unload", "cli.up",
     "cli.update", "sdk.openai-python", "sdk.openai-node", "sdk.anthropic-python", "sdk.anthropic-node", "sdk.curl", "sdk.other",
     "api.chat", "api.completions", "api.messages", "api.embeddings", "api.responses", "api.models", "api.other",

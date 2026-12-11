@@ -30,7 +30,7 @@ Exit codes:
 
 - [Start and stop](#start-and-stop): `goethe`, `start`, `up`, `status`, `down`
 - [Models](#models): `install`, `models`, `models recommend`, `models scan`, `models alias`, `remove`
-- [Running models](#running-models): `load`, `unload`, `run`, `ps`, `logs`
+- [Running models](#running-models): `load`, `unload`, `run`, `launch`, `ps`, `logs`
 - [API access](#api-access): `api`, `api keys`, `api expose`, `api allow`, `api domain`, `api share`
 - [Learning and traces](#learning-and-traces): `learn`, `trace`
 - [GPUs and system](#gpus-and-system): `gpu`, `doctor`, `update`, `uninstall`, `completion`, `--version`
@@ -211,6 +211,20 @@ Tries a model by hand. Without MODEL or INPUT on a terminal, a list of the insta
 | `--thinking` | Show the model's reasoning, dimmed, with the answer (hidden by default) |
 
 Chat screen: the model on the top line, the conversation from the top row down (it follows the reply as it streams), your line and the keys at the bottom. Each message starts with a `➤ User` or `➤ Model` line in the theme's colors. Once a reply is in, the keys line also shows this chat's generated tokens and average decode speed (tokens over the time from first to last token), with the last reply's when there is room; these chats are not in the usage log and the numbers go when it closes. Typing: Enter sends, Esc opens the command keys; you can type while a reply streams, and Enter then sends the line after it (Esc stops the reply). Commands: `m` pick another model (one that is not loaded loads on the list; Esc cancels; a new conversation starts), `i` or Enter back to typing, `q` quit at once (Ctrl-C asks first). Up and Down or `k` and `j` scroll a line, Page Up and Page Down (or Ctrl-U and Ctrl-D, also while typing) a page, `g` and `G` jump to the top and the end; the screen follows the stream again at the end or on the next send. `/audio PATH` sends an audio file to a speech model; an embedding model shows `dims=` and `norm=` for each line. Nothing is written.
+
+### `goethe launch [AGENT] [MODEL] [-- ARGS]`
+
+Runs a coding agent (`claude`, `codex` or `opencode`) on a loaded model, or any command with `goethe launch [MODEL] -- COMMAND`. One line on stderr names the agent, the model, its context and the run's key, then the agent runs as a child and its exit code is passed through. Agents are not installed by goethe; one that is not on PATH is refused.
+
+Without MODEL: the one loaded model; a pick list on a terminal when several are loaded; otherwise exit 2 naming them. With none loaded it exits 2 and says `goethe load MODEL`. MODEL is an id or an alias.
+
+Each launch makes an API key of its own, valid for that model only and for 24 hours, handed to the child through its environment (never printed or stored) and deleted when the child exits, whether it finished, was interrupted or crashed. If `goethe launch` is killed with SIGKILL the key stays until it expires; `goethe api keys` lists it as `launch-AGENT-PID` and `goethe api keys revoke` removes it.
+
+Settings go in environment variables, flags and an inline config; your own agent config is never written. Claude Code gets `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_MODEL`, the `ANTHROPIC_DEFAULT_{OPUS,SONNET,HAIKU}_MODEL`, `ANTHROPIC_SMALL_FAST_MODEL` and `CLAUDE_CODE_SUBAGENT_MODEL` model variables, `CLAUDE_CODE_MAX_CONTEXT_TOKENS` (the loaded context, so it compacts at the real window), `CLAUDE_CODE_MAX_OUTPUT_TOKENS` (a quarter of it, at most 32768, so a reply always fits) `CLAUDE_CODE_ATTRIBUTION_HEADER=0` (keeps the prompt prefix identical between requests so the cache hits) and `CLAUDE_CODE_DISABLE_THINKING=1` (omits the `thinking` parameter, which SGLang refuses for a model without a reasoning parser; a reasoning model still thinks on its own). Codex gets `-c` settings for a `goethe` provider on the Responses API, the model and its context window, and `GOETHE_API_KEY`. OpenCode gets an inline provider in `OPENCODE_CONFIG_CONTENT` (OpenAI-compatible, with the loaded context) and `GOETHE_API_KEY`. The generic form sets `OPENAI_BASE_URL`, `OPENAI_API_BASE`, `OPENAI_API_KEY`, `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_API_KEY` and `GOETHE_MODEL`; when the gateway uses TLS all forms also set `SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS`, `REQUESTS_CA_BUNDLE` and `CURL_CA_BUNDLE`.
+
+| Option | Description |
+|---|---|
+| `--keep-agent-traffic` | Leave the agent's own telemetry, error reports, update checks and other nonessential traffic on. By default each is turned off with the agent's documented variables (Claude Code `DISABLE_TELEMETRY`, `DISABLE_ERROR_REPORTING`, `DISABLE_AUTOUPDATER`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`; Codex `analytics.enabled` and `check_for_update_on_startup`; OpenCode `OPENCODE_DISABLE_AUTOUPDATE`, `OPENCODE_DISABLE_MODELS_FETCH`) |
 
 ### `goethe metrics`
 

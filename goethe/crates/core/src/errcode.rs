@@ -114,6 +114,8 @@ codes! {
     DoctorCuda = "DOCTOR_CUDA",
     DoctorCompletion = "DOCTOR_COMPLETION",
     DoctorCudaKernel = "DOCTOR_CUDA_KERNEL",
+    LaunchModel = "LAUNCH_MODEL",
+    LaunchAgent = "LAUNCH_AGENT",
 }
 
 impl Code {
@@ -195,6 +197,8 @@ impl Code {
             Code::UpdateFailed => ("goethe update did not finish; the binaries it replaced were rolled back.", "Read the error, then run goethe update again (goethe update --check shows what would change)."),
             Code::ShareOpen => ("Public sharing could not be opened.", "Read the error: a free port, a non-admin key and allowed addresses are needed."),
             Code::DoctorCudaKernel => ("One small CUDA operation failed in the engines' Python environment (goethe doctor --deep).", "Run goethe doctor --fix if the driver row fails; otherwise install a model again (goethe install MODEL) to restore the engine layer."),
+            Code::LaunchModel => ("goethe launch found no single loaded model to run on: none is loaded, several are, or the one named is not.", "Load one with goethe load MODEL, or name a loaded model: goethe launch AGENT MODEL."),
+            Code::LaunchAgent => ("The agent or command goethe launch was asked to run is not on PATH or did not start.", "Install the agent yourself (goethe does not), then run goethe launch again."),
         }
     }
 
