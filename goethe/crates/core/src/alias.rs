@@ -36,7 +36,7 @@ pub fn best_pattern<'a>(patterns: impl IntoIterator<Item = (&'a str, &'a str)>, 
 }
 
 pub fn set(alias: &str, model_id: &str) -> Result<(), String> {
-    // Refuse a malformed alias or pattern, or one that would shadow an installed model id, then store it.
+    // Refuse a malformed alias or pattern, or one that would shadow an installed or attached model id, then store it.
     name_check(alias)?;
     let home = goethe_home();
     let con = db::open(&home).map_err(|e| e.to_string())?;
@@ -46,8 +46,8 @@ pub fn set(alias: &str, model_id: &str) -> Result<(), String> {
         let shadows: i64 = con
             .query_row("SELECT COUNT(*) FROM installed_models WHERE model_id = ?1", [alias], |r| r.get(0))
             .map_err(|e| e.to_string())?;
-        if shadows > 0 {
-            return Err(format!("{alias} is an installed model id; pick another alias name"));
+        if shadows > 0 || crate::attach::is_attached(&con, alias) {
+            return Err(format!("{alias} is a model id; pick another alias name"));
         }
         if alias.contains('/') && crate::paths::validate_model_id(alias).is_ok() {
             eprintln!(
@@ -62,8 +62,8 @@ pub fn set(alias: &str, model_id: &str) -> Result<(), String> {
             |r| r.get(0),
         )
         .map_err(|e| e.to_string())?;
-    if n == 0 {
-        return Err(format!("model {model_id} is not installed"));
+    if n == 0 && !crate::attach::is_attached(&con, model_id) {
+        return Err(format!("model {model_id} is not installed or attached"));
     }
     con.execute(
         "INSERT OR REPLACE INTO model_aliases (alias, model_id) VALUES (?1, ?2)",

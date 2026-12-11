@@ -80,3 +80,10 @@ Generated from the errcode module; do not edit by hand. Regenerate with `cargo t
 | `DOCTOR_CUDA` | The CUDA versions of the driver, the Python engines and llama.cpp could not be read. | Run goethe doctor --fix if the driver row fails; otherwise informational. |
 | `DOCTOR_COMPLETION` | A loaded model did not answer a one-token request. | Read the engine log (goethe logs), then unload and load the model again. |
 | `DOCTOR_CUDA_KERNEL` | One small CUDA operation failed in the engines' Python environment (goethe doctor --deep). | Run goethe doctor --fix if the driver row fails; otherwise install a model again (goethe install MODEL) to restore the engine layer. |
+| `UPSTREAM_URL` | goethe attach got an address that is not plain http to this machine or a private network (loopback, 10/8, 172.16/12, 192.168/16, 100.64/10, fc00::/7). | Use the engine's plain http address on this machine or a private network; https and public addresses are not supported. |
+| `UPSTREAM_DOWN` | An attached engine did not answer. | Start the engine again; goethe ps shows UP once it answers, with no new attach. |
+| `UPSTREAM_KEY` | An attached engine asks for an API key. | Bind the engine to 127.0.0.1 without a key, or wait for upstream-key support. |
+| `UPSTREAM_MODELS` | An engine did not list its models at /v1/models in the OpenAI shape, or listed none. | Load a model in the engine, then run goethe attach again. |
+| `UPSTREAM_ROUTE` | An attached engine does not answer this API route (or any of the gateway's). | Use a route goethe attach listed for it, or serve the model with goethe install. |
+| `UPSTREAM_CLASH` | The attach name, or a model id it would register, is already taken. | Attach under another name, or goethe detach the old one first. |
+| `DOCTOR_ATTACHED` | An attached engine is down, or also listens on a network address without a key. | Start it again; bind it to 127.0.0.1 so only goethe reaches it. |

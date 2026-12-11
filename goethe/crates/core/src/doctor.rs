@@ -374,7 +374,7 @@ fn check_llama_cpp(home: &Path) -> Check {
 }
 
 fn collect_checks(home: &Path) -> Vec<Check> {
-    // Run every check, and one 1-token completion per loaded model, in parallel; each result carries the check's fixed name even on timeout.
+    // Run every check, one 1-token completion per loaded model and one probe per attached engine, in parallel; each result carries the check's fixed name even on timeout.
     let list = if cfg!(target_os = "macos") { MAC_CHECKS } else { CHECKS };
     let mut pending: Vec<_> = list
         .iter()
@@ -392,6 +392,7 @@ fn collect_checks(home: &Path) -> Vec<Check> {
         let name = format!("completion:{id}");
         pending.push((name, spawn_check(move || completion_check(&id, &probe_completion(port, &key, &id)))));
     }
+    let attached = crate::attach::health(home);
     pending
         .into_iter()
         .map(|(name, rx)| {
@@ -399,7 +400,18 @@ fn collect_checks(home: &Path) -> Vec<Check> {
             c.name = name;
             c
         })
+        .chain(attached.into_iter().map(|(name, url, up, warn)| attached_check(&name, &url, up, warn)))
         .collect()
+}
+
+fn attached_check(name: &str, url: &str, up: bool, open: Option<String>) -> Check {
+    // An attached engine: WARN when it does not answer or also listens on a network address without a key.
+    let row = |status: &str, hint: String| check(&format!("attached:{name}"), status, hint);
+    match (up, open) {
+        (false, _) => row("WARN", format!("{name} at {url} does not answer; start it again")),
+        (true, Some(w)) => row("WARN", w),
+        (true, None) => row("OK", format!("{name} at {url} answers")),
+    }
 }
 
 fn driver_note(driver: &str) -> (&'static str, String) {
@@ -1179,6 +1191,14 @@ mod tests {
         assert!(text.contains("MODEL_LOAD") && text.contains("DOCTOR_DISK"), "{text}");
         assert!(!text.contains("10.1.2.3") && !text.contains("/home/user/models") && !text.contains("hf_abcdefghijklmnopqrstuvwxyz"), "{text}");
         assert!(text.contains("<ip>") && text.contains("<path>") && text.contains("<secret>"), "{text}");
+    }
+
+    #[test]
+    fn an_attached_engine_row_warns_when_down_or_open() {
+        for (up, open, want) in [(true, None, "OK"), (false, None, "WARN"), (true, Some("listens beyond loopback".to_string()), "WARN")] {
+            let c = attached_check("ollama", "http://127.0.0.1:11434", up, open);
+            assert_eq!((c.status.as_str(), crate::errcode::Code::for_check(&c.name)), (want, Some(crate::errcode::Code::DoctorAttached)));
+        }
     }
 
     #[test]

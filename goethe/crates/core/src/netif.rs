@@ -1,7 +1,7 @@
 // Network interfaces and routes for choosing the gateway's network, with no knowledge of any VPN product.
 
 use std::fmt;
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv4Addr};
 #[cfg(target_os = "linux")]
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -70,6 +70,18 @@ impl fmt::Display for Net {
 fn private_block(ip: Ipv4Addr) -> Option<Net> {
     // The RFC 1918 or RFC 6598 block an address belongs to.
     PRIVATE_BLOCKS.iter().map(|&(a, p)| Net::new(a, p)).find(|n| n.contains(ip))
+}
+
+pub fn network_of(ip: IpAddr) -> &'static str {
+    // The network an address is on: this machine, a Tailscale or WireGuard overlay (100.64.0.0/10, fd7a:115c:a1e0::/48), a private network, or the internet.
+    match ip.to_canonical() {
+        ip if ip.is_loopback() => "local",
+        IpAddr::V4(a) if a.octets()[0] == 100 && a.octets()[1] & 0xc0 == 64 => "tailscale_wireguard",
+        IpAddr::V6(a) if a.segments()[..3] == [0xfd7a, 0x115c, 0xa1e0] => "tailscale_wireguard",
+        IpAddr::V4(a) if a.is_private() || a.is_link_local() => "lan",
+        IpAddr::V6(a) if a.segments()[0] & 0xfe00 == 0xfc00 || a.segments()[0] & 0xffc0 == 0xfe80 => "lan",
+        _ => "public",
+    }
 }
 
 pub fn valid_name(name: &str) -> bool {

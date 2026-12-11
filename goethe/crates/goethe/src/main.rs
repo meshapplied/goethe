@@ -50,6 +50,13 @@ Revoke one:
 
 \t→ goethe api keys revoke <key-id>";
 
+const ATTACH_HELP: &str = "Put an engine you run yourself behind the gateway:
+
+\t→ goethe attach ollama --url http://127.0.0.1:11434
+\t→ goethe attach vllm --url http://127.0.0.1:8000
+
+Each model it lists at /v1/models is served as NAME/model (ollama/qwen3:1.7b); an alias can shorten it. Only the API routes it answers are served. The engine must answer plain http without an API key, on this machine or a private network; bind it to 127.0.0.1 so clients reach it only through goethe. goethe ps shows whether it is up; goethe detach NAME takes it off again.";
+
 const LEARN_HELP: &str = "A session keeps what compaction would drop: the user's rules and corrections, facts from chat, the goal, decisions and mistakes. A small note goes into the prompt after each compaction. Sessions are told apart by the client's X-Session-Id header.
 
 Every model:
@@ -244,6 +251,18 @@ enum Commands {
         all: bool,
         #[arg(long, help = "Skip connection draining and tear down immediately.")]
         force: bool,
+    },
+    #[command(add = CmdMeta::change(), display_order = 8, about = "Serve an engine goethe did not start (vLLM, SGLang, llama-server, Ollama) through the gateway, with goethe's keys, limits and metrics.", after_help = ATTACH_HELP)]
+    Attach {
+        #[arg(add = ArgMeta::of(spec::Value::Text), value_name = "NAME", help = "A name for the engine; its models are served as NAME/model.")]
+        name: String,
+        #[arg(add = ArgMeta::of(spec::Value::Text), long, value_name = "URL", help = "Its plain http address, on this machine or a private network: http://127.0.0.1:11434.")]
+        url: String,
+    },
+    #[command(add = CmdMeta::change(), display_order = 8, about = "Take an attached engine off the gateway; the engine itself keeps running.")]
+    Detach {
+        #[arg(add = ArgMeta::of(spec::Value::Text), value_name = "NAME", help = "The name it was attached under, as goethe ps lists it.")]
+        name: String,
     },
     #[command(add = CmdMeta::change().needs(&[Daemon, Installed]).terminal().says(&["try", "chat"]), display_order = 9, about = "Try a model by hand: a chat screen on a terminal without INPUT, else one reply, an embedding summary or an audio file's transcript. Loads an installed model that is not loaded and unloads it again.")]
     Run {
@@ -911,6 +930,8 @@ const HELP_SECTIONS: &[(&str, &[(&str, &str)])] = &[
         ("goethe models scan FOLDER", "register a folder you put in GOETHE_HOME/models"),
         ("goethe models alias set fast MODEL", "a short name clients can use (remove fast drops it)"),
         ("goethe logs MODEL -f", "follow a model's log (also goethed or gateway)"),
+        ("goethe attach ollama --url http://127.0.0.1:11434", "serve an engine you started through the gateway"),
+        ("goethe detach ollama", "take an attached engine off the gateway"),
     ]),
     ("API and access", &[
         ("goethe api", "the address, the keys and a curl command to try it"),
@@ -1175,6 +1196,8 @@ fn main() {
             (true, _) => do_unload(None, force),
             _ => each(model, |id| do_unload(Some(&installed_id(&id, false, false)), force)),
         },
+        Commands::Attach { name, url } => goethe_core::attach::attach(&goethe_home(), &name, &url).map(|text| print!("{text}")),
+        Commands::Detach { name } => goethe_core::attach::detach(&goethe_home(), &name).map(|ids| println!("Detached {name}: {}", ids.join(", "))),
         Commands::Run { args, keep, plain, thinking } => goethe_core::run::run(&args, goethe_core::run::Opts { keep, plain, thinking }),
         Commands::Models {
             json,
@@ -1974,17 +1997,16 @@ fn do_ps(json: bool) -> Result<(), String> {
         eprintln!("{}", reply.stderr);
         std::process::exit(reply.code as i32);
     }
+    let Ok(Value::Array(mut rows)) = serde_json::from_str(reply.stdout.trim()) else {
+        return Err("goethed answered ps with something that is not a list of instances".to_string());
+    };
+    rows.extend(goethe_core::attach::ps_rows(&goethe_home()));
     if json {
-        println!("{}", reply.stdout.trim());
-        return Ok(());
+        println!("{}", Value::Array(rows));
+    } else {
+        print_ps_table(&rows);
     }
-    match serde_json::from_str(reply.stdout.trim()) {
-        Ok(Value::Array(rows)) => {
-            print_ps_table(&rows);
-            Ok(())
-        }
-        _ => Err("goethed answered ps with something that is not a list of instances; goethe ps --json shows it raw".to_string()),
-    }
+    Ok(())
 }
 
 fn do_gateway_bind(addr: &str) -> Result<(), String> {

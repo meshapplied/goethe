@@ -30,7 +30,7 @@ Exit codes:
 
 - [Start and stop](#start-and-stop): `goethe`, `start`, `up`, `status`, `down`
 - [Models](#models): `install`, `models`, `models recommend`, `models scan`, `models alias`, `remove`
-- [Running models](#running-models): `load`, `unload`, `run`, `ps`, `logs`
+- [Running models](#running-models): `load`, `unload`, `run`, `ps`, `logs`, `attach`, `detach`
 - [API access](#api-access): `api`, `api keys`, `api expose`, `api allow`, `api domain`, `api share`
 - [Learning and traces](#learning-and-traces): `learn`, `trace`
 - [GPUs and system](#gpus-and-system): `gpu`, `doctor`, `update`, `uninstall`, `completion`, `--version`
@@ -218,7 +218,7 @@ The menu's Metrics page as a command: model usage, API key usage per model, and 
 
 ### `goethe ps`
 
-Running models with the runtime serving each (goethe-engine runs a kernel pack; llama.cpp and sglang are the plain runtimes), their GPUs, port, memory, restarts, requests in progress and speed. `goethe models --json` gives installed models the same `runtime`.
+Running models with the runtime serving each (goethe-engine runs a kernel pack; llama.cpp and sglang are the plain runtimes), their GPUs, port, memory, restarts, requests in progress and speed. `goethe models --json` gives installed models the same `runtime`. Attached engines are listed too, with runtime `attached`, their URL in the SLOT column and `UP` or `DOWN` from a live probe of `/v1/models`.
 
 | Option | Description |
 |---|---|
@@ -233,6 +233,30 @@ Running models with the runtime serving each (goethe-engine runs a kernel pack; 
 | `-n`, `--lines <N>` | Number of lines (default 100) |
 
 Goethe rotates its logs every hour.
+
+### `goethe attach <name> --url <url>`
+
+Puts an engine you started yourself (vLLM, SGLang, llama-server, Ollama, any OpenAI-compatible server) behind the gateway. goethe asks the engine which models it lists at `/v1/models` and which API routes it answers, and serves each model as `<name>/<model>` (for example `ollama/qwen3:1.7b`) on only those routes, with goethe's keys, model scopes, rate limits, metrics and aliases. goethe never starts, stops or sizes the engine.
+
+```bash
+goethe attach ollama --url http://127.0.0.1:11434
+goethe models alias set qwen ollama/qwen3:1.7b
+```
+
+| Option | Description |
+|---|---|
+| `<name>` | A name for the engine (letters, digits, `.`, `_`, `-`) |
+| `--url <url>` | Where it listens: `http://` on this machine or a private network (10/8, 172.16/12, 192.168/16, 100.64/10, fc00::/7); a public address is refused |
+
+The engine must run without an API key: one that answers 401 or 403 is refused (`UPSTREAM_KEY`). Bind it to 127.0.0.1 so clients reach it only through goethe; attach and `goethe doctor` warn when it also listens on a network address. A name or model id already in use is refused. An engine that stops answering shows `DOWN` in `goethe ps` and requests get `upstream_down`; once it answers again it serves again, with no new attach. Attachments survive `goethe down` and `up`. To pick up models the engine gained later, detach and attach again.
+
+### `goethe detach <name>`
+
+Takes an attached engine off the gateway, with the aliases that pointed at its models. The engine keeps running.
+
+| Option | Description |
+|---|---|
+| `<name>` | The name it was attached under |
 
 ## API access
 

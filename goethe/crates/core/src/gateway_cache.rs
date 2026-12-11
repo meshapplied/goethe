@@ -21,9 +21,17 @@ const DEFAULT_CONTEXT: u64 = 32_768;
 #[derive(Clone, Debug, PartialEq)]
 pub struct Route {
     pub instance_id: String,
-    pub port: u16,
+    pub base: String,
     pub engine_key: Option<String>,
     pub draining: bool,
+    pub upstream: Option<Arc<crate::attach::Upstream>>,
+}
+
+impl Route {
+    pub fn model<'a>(&'a self, id: &'a str) -> &'a str {
+        // The name the engine knows the model by: an attached engine's own, else goethe's id (engines goethe starts serve it).
+        self.upstream.as_ref().map_or(id, |u| &u.model)
+    }
 }
 
 #[derive(Default)]
@@ -281,7 +289,7 @@ fn open_if_needed(slot: &mut Option<DbState>, home: &Path) {
 }
 
 fn load_snapshot(con: &Connection, home: &Path) -> rusqlite::Result<Snapshot> {
-    // Read node keys and the workspace keys usable here, RUNNING/DRAINING instances, aliases and installed models in one read transaction; served models' engines from their cards.
+    // Read node keys and the workspace keys usable here, RUNNING/DRAINING instances, aliases, installed and attached models in one read transaction; served models' engines from their cards. An installed id wins over an attached one, as over an alias.
     let tx = con.unchecked_transaction()?;
     let mut snap = Snapshot::default();
     let mut stmt = tx.prepare(
@@ -338,9 +346,10 @@ fn load_snapshot(con: &Connection, home: &Path) -> rusqlite::Result<Snapshot> {
         };
         snap.routes.entry(model_id).or_default().push(Route {
             instance_id,
-            port,
+            base: format!("http://127.0.0.1:{port}"),
             engine_key: engine_key.filter(|k| !k.is_empty()),
             draining: status == "DRAINING",
+            upstream: None,
         });
     }
     let mut stmt = tx.prepare("SELECT alias, model_id FROM model_aliases")?;
@@ -373,6 +382,12 @@ fn load_snapshot(con: &Connection, home: &Path) -> rusqlite::Result<Snapshot> {
             snap.contexts.insert(model_id.clone(), ctx);
         }
         snap.models.insert(model_id, created);
+    }
+    for a in crate::attach::rows(&tx)? {
+        if !snap.models.contains_key(&a.model_id) {
+            snap.models.insert(a.model_id.clone(), a.attached_at);
+            snap.routes.entry(a.model_id).or_default().push(a.route);
+        }
     }
     let mut stmt = tx.prepare("SELECT model_id, MIN(ctx_len) FROM loaded_instances WHERE ctx_len > 0 GROUP BY model_id")?;
     let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
@@ -588,6 +603,23 @@ mod tests {
         assert_eq!(snap.engine("org/abs").map(|e| e.id), Some("llama.cpp"), "an absolute local_path");
         assert!(snap.engine("org/gone").is_none() && snap.engine("org/bad").is_none(), "a missing or broken card only drops the check");
         assert_eq!(snap.routes("org/gone").len(), 1, "the snapshot still loads");
+    }
+
+    #[tokio::test]
+    async fn attached_models_route_to_their_engine_and_an_installed_id_wins() {
+        let dir = tempfile::tempdir().unwrap();
+        let other = db::open(dir.path()).unwrap();
+        for id in ["ol/a", "ol/b"] {
+            other.execute("INSERT INTO attached (model_id, name, url, upstream, routes) VALUES (?1, 'ol', 'http://127.0.0.1:11434', ?2, '/chat/completions')", [id, &id[3..]]).unwrap();
+        }
+        let cache = GatewayCache::open(dir.path());
+        let snap = cache.exact().await;
+        assert_eq!(snap.serving_models(), ["ol/a", "ol/b"]);
+        let r = &snap.routes("ol/b")[0];
+        assert_eq!((r.instance_id.as_str(), r.base.as_str(), r.model("ol/b")), ("ol", "http://127.0.0.1:11434", "b"));
+        assert!(snap.created("ol/a") > 0 && snap.engine("ol/a").is_none(), "no card: parameters pass through");
+        other.execute("INSERT INTO installed_models (model_id, local_path, architecture, static_vram_gb, kv_bytes_per_token, default_ctx, default_max_conc, default_tp) VALUES ('ol/a', 'models/a', 'dense', 1.0, 1, 512, 1, 1)", []).unwrap();
+        assert!(cache.exact().await.routes("ol/a").is_empty(), "an installed model of the same id takes the name, as from an alias");
     }
 
     #[tokio::test]
