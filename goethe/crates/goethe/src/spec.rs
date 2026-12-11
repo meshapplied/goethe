@@ -565,6 +565,8 @@ mod tests {
             ("goethe status", Action("status.read")),
             ("goethe metrics", Planned("metrics.read")),
             ("goethe ps", Planned("ps.read")),
+            ("goethe attach", Planned("engine.attach")),
+            ("goethe detach", Planned("engine.detach")),
             ("goethe install", Action("model.install")),
             ("goethe remove", Action("model.remove")),
             ("goethe load", Action("model.load")),

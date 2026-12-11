@@ -553,6 +553,67 @@
       ]
     },
     {
+      "path": "goethe attach",
+      "about": "Serve an engine goethe did not start (vLLM, SGLang, llama-server, Ollama) through the gateway, with goethe's keys, limits and metrics.",
+      "does": {
+        "risk": "change",
+        "needs": [],
+        "gives": [],
+        "confirms": false,
+        "terminal": false
+      },
+      "examples": [
+        "goethe attach ollama --url http://127.0.0.1:11434",
+        "goethe attach vllm --url http://127.0.0.1:8000"
+      ],
+      "args": [
+        {
+          "id": "name",
+          "kind": "positional",
+          "value_name": "NAME",
+          "value": "text",
+          "required": true,
+          "multiple": false,
+          "help": "A name for the engine; its models are served as NAME/model."
+        },
+        {
+          "id": "url",
+          "kind": "flag",
+          "long": "url",
+          "value_name": "URL",
+          "value": "text",
+          "required": true,
+          "multiple": false,
+          "help": "Its plain http address, on this machine or a private network: http://127.0.0.1:11434."
+        }
+      ]
+    },
+    {
+      "path": "goethe detach",
+      "about": "Take an attached engine off the gateway; the engine itself keeps running.",
+      "does": {
+        "risk": "change",
+        "needs": [],
+        "gives": [],
+        "confirms": false,
+        "terminal": false
+      },
+      "examples": [
+        "goethe detach ollama"
+      ],
+      "args": [
+        {
+          "id": "name",
+          "kind": "positional",
+          "value_name": "NAME",
+          "value": "text",
+          "required": true,
+          "multiple": false,
+          "help": "The name it was attached under, as goethe ps lists it."
+        }
+      ]
+    },
+    {
       "path": "goethe run",
       "about": "Try a model by hand: a chat screen on a terminal without INPUT, else one reply, an embedding summary or an audio file's transcript. Loads an installed model that is not loaded and unloads it again.",
       "does": {

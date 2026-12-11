@@ -236,6 +236,7 @@ fn ensure_columns(con: &Connection) -> rusqlite::Result<()> {
     crate::features::ensure_table(con)?;
     crate::gpu_policy::ensure_table(con)?;
     crate::client::wskeys::ensure_tables(con)?;
+    crate::attach::ensure_table(con)?;
     for (table, column, kind) in ADDED_COLUMNS {
         let has = || con.prepare(&format!("SELECT {column} FROM {table} LIMIT 0")).is_ok();
         if !has() {
