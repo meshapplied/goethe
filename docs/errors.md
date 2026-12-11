@@ -87,3 +87,5 @@ Generated from the errcode module; do not edit by hand. Regenerate with `cargo t
 | `UPSTREAM_ROUTE` | An attached engine does not answer this API route (or any of the gateway's). | Use a route goethe attach listed for it, or serve the model with goethe install. |
 | `UPSTREAM_CLASH` | The attach name, or a model id it would register, is already taken. | Attach under another name, or goethe detach the old one first. |
 | `DOCTOR_ATTACHED` | An attached engine is down, or also listens on a network address without a key. | Start it again; bind it to 127.0.0.1 so only goethe reaches it. |
+| `LAUNCH_MODEL` | goethe launch found no single loaded model to run on: none is loaded, several are, or the one named is not. | Load one with goethe load MODEL, or name a loaded model: goethe launch AGENT MODEL. |
+| `LAUNCH_AGENT` | The agent or command goethe launch was asked to run is not on PATH or did not start. | Install the agent yourself (goethe does not), then run goethe launch again. |

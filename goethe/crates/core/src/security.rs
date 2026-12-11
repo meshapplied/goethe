@@ -185,8 +185,11 @@ pub fn model_allowed(scope: &Option<String>, model: &str) -> bool {
 }
 
 pub fn parse_expires(raw: &str) -> Result<String, String> {
-    // "30d" (days from now) or a real calendar date YYYY-MM-DD.
+    // "30d" (days from now), a real calendar date YYYY-MM-DD, or an exact RFC 3339 instant.
     let s = raw.trim();
+    if let Ok(t) = chrono::DateTime::parse_from_rfc3339(s) {
+        return Ok(t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true));
+    }
     if let Some(days) = s.strip_suffix('d') {
         let dt = days
             .parse::<i64>()
@@ -315,6 +318,28 @@ pub fn key_set_limits(key_id: &str, rpm: i64, expires: Option<&str>) -> Result<(
         return Err(format!("key {key_id} not found"));
     }
     Ok(())
+}
+
+pub struct EphemeralKey {
+    home: std::path::PathBuf,
+    pub key_id: String,
+    pub token: String,
+}
+
+impl EphemeralKey {
+    pub fn create(home: &Path, name: &str, model: &str, ttl_hours: i64) -> Result<EphemeralKey, String> {
+        let until = (chrono::Utc::now() + chrono::Duration::hours(ttl_hours)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        let (key_id, token) = create_key(home, name, Some(0), Some(&until), Some(model), false)?;
+        Ok(EphemeralKey { home: home.to_path_buf(), key_id, token })
+    }
+}
+
+impl Drop for EphemeralKey {
+    fn drop(&mut self) {
+        if let Err(e) = revoke_key(&self.home, &self.key_id) {
+            eprintln!("warning: could not revoke key {}: {e} (goethe api keys revoke {})", self.key_id, self.key_id);
+        }
+    }
 }
 
 pub fn key_revoke(key_id: &str) -> Result<(), String> {

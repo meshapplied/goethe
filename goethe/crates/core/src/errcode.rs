@@ -121,6 +121,8 @@ codes! {
     UpstreamRoute = "UPSTREAM_ROUTE",
     UpstreamClash = "UPSTREAM_CLASH",
     DoctorAttached = "DOCTOR_ATTACHED",
+    LaunchModel = "LAUNCH_MODEL",
+    LaunchAgent = "LAUNCH_AGENT",
 }
 
 impl Code {
@@ -209,6 +211,8 @@ impl Code {
             Code::UpstreamClash => ("The attach name, or a model id it would register, is already taken.", "Attach under another name, or goethe detach the old one first."),
             Code::DoctorAttached => ("An attached engine is down, or also listens on a network address without a key.", "Start it again; bind it to 127.0.0.1 so only goethe reaches it."),
             Code::DoctorCudaKernel => ("One small CUDA operation failed in the engines' Python environment (goethe doctor --deep).", "Run goethe doctor --fix if the driver row fails; otherwise install a model again (goethe install MODEL) to restore the engine layer."),
+            Code::LaunchModel => ("goethe launch found no single loaded model to run on: none is loaded, several are, or the one named is not.", "Load one with goethe load MODEL, or name a loaded model: goethe launch AGENT MODEL."),
+            Code::LaunchAgent => ("The agent or command goethe launch was asked to run is not on PATH or did not start.", "Install the agent yourself (goethe does not), then run goethe launch again."),
         }
     }
 
