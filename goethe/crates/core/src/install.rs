@@ -67,7 +67,7 @@ fn allowed(flag: bool, env: Option<&str>) -> bool {
     flag || env != Some("0")
 }
 
-use crate::messages::{FALLBACK_HINT, LOGIN_FIRST, NOTHING_DOWNLOADED, ONLY_PACK};
+use crate::messages::{FALLBACK_HINT, NOTHING_DOWNLOADED, ONLY_PACK, SKIPPED_EARLIER};
 
 pub const PACK_SKIPPED: &str = "pack_skipped";
 
@@ -166,7 +166,7 @@ struct Target {
 
 pub(super) struct PackChoice {
     pub(super) offer: crate::packs::Offer,
-    pub(super) creds: crate::client::link::Credentials,
+    pub(super) src: crate::packs::Source,
     pub(super) plan: Option<crate::packs::Plan>,
 }
 
@@ -288,8 +288,7 @@ fn install_hub(home: &Path, opts: &InstallOpts) -> Result<Target, String> {
     let declined = match if pins_plain(opts) { PackDecision::None } else { pack_decision(home, opts)? } {
         PackDecision::Use(mut choice) => 'packed: {
             // Only the files the pack was built for, at its pinned revision; a pack this GPU runs no variant of is refused before a weight byte is downloaded.
-            let token = || Ok(choice.creds.token.expose().to_string());
-            let broker = crate::packs::HttpBroker::new(&choice.creds.platform_url, &token);
+            let broker = choice.src.broker();
             let refuse = |why: String| pack_only_refusal(&opts.model_id, entry.as_ref().is_some_and(|e| e.pack_only == Some(true)), &why, fallback_allowed(opts.fallback));
             pulling(GOETHE_KERNELS);
             crate::pyenv::ensure(home, crate::pyenv::Layer::Engine)?;
@@ -380,7 +379,7 @@ fn install_hub(home: &Path, opts: &InstallOpts) -> Result<Target, String> {
     if let Some(e) = opts.engine.as_deref().filter(|_| pack_only || (!pins_plain(opts) && (declined || packs_down || entry.is_some()))) {
         let why = match (pins_plain(opts), declined) {
             (true, _) => ONLY_PACK.to_string(),
-            (false, true) => format!("needs its kernel pack: {LOGIN_FIRST}"),
+            (false, true) => SKIPPED_EARLIER.to_string(),
             (false, false) => "has no kernel pack that runs here".to_string(),
         };
         return Err(crate::errcode::coded(crate::errcode::Code::ModelPack, format!("{} {why} (--engine {e}); {NOTHING_DOWNLOADED}", opts.model_id)));
@@ -950,13 +949,13 @@ fn drop_pack(dir: &Path) {
 }
 
 pub(crate) fn pack_refused_here(home: &Path, model_id: &str) -> Option<String> {
-    // Why no kernel pack of a pack-only model runs on this machine, from the index alone: none for these GPUs, or no login to fetch one; None otherwise (the engine checks the pack itself before a download).
+    // Why no kernel pack of a pack-only model runs on this machine, from the index alone: none for these GPUs; None otherwise (the engine checks the pack itself before a download).
     let index = crate::packs::catalog(home)?;
     let archs = crate::packs::local_archs(home);
     if crate::packs::offers_for(&index, model_id, &archs, &crate::packs::pack_engine_version(home)).is_empty() {
         return Some(format!("its kernel packs are built for {}, not for this machine's GPUs", crate::packs::pack_archs(&index, model_id).join(", ")));
     }
-    crate::client::link::load_credentials(home).ok().flatten().is_none().then(|| format!("its kernel pack needs a node logged in to the console: {LOGIN_FIRST}"))
+    None
 }
 
 fn refused_here(dir: &Path, run: crate::packs::Runner) -> Option<String> {
@@ -1002,13 +1001,13 @@ fn refused_before_download(home: &Path, plan: &crate::packs::Plan, run: crate::p
 }
 
 fn pack_only_gate(model_id: &str, pack_only: bool, declined: bool, no_pack_gpu: Option<&str>, built: &str) -> Result<(), String> {
-    // A pack-only model has no plain route: a node that is not logged in, or whose GPUs the packs are not built for, is refused before any download.
+    // A pack-only model has no plain route: one whose pack was skipped earlier, or whose GPUs the packs are not built for, is refused before any download.
     if !pack_only {
         return Ok(());
     }
     if declined {
         let cards = if built.is_empty() { String::new() } else { format!(" (packs are built for {built})") };
-        return Err(crate::errcode::coded(crate::errcode::Code::ModelPack, format!("{model_id} {ONLY_PACK}: {LOGIN_FIRST}{cards}; {NOTHING_DOWNLOADED}")));
+        return Err(crate::errcode::coded(crate::errcode::Code::ModelPack, format!("{model_id} {ONLY_PACK}: {SKIPPED_EARLIER}{cards}; {NOTHING_DOWNLOADED}")));
     }
     match no_pack_gpu {
         Some(why) => Err(format!("{model_id}: {why}")),
@@ -1134,9 +1133,8 @@ pub(crate) fn load_refusal(log: &str) -> Option<String> {
 }
 
 fn use_pack(home: &Path, p: &mut Planned, c: &PackChoice, (cli_ctx, cli_conc): (Option<u64>, Option<u64>)) -> Result<Option<String>, String> {
-    // Pull with this node's login (goethe-engine verifies index, identity, pack and arch), then point the card at it.
-    let token = || Ok(c.creds.token.expose().to_string());
-    let broker = crate::packs::HttpBroker::new(&c.creds.platform_url, &token);
+    // Pull the pack (goethe-engine verifies index, identity, pack and arch), then point the card at it.
+    let broker = c.src.broker();
     let run = crate::packs::python_runner(home);
     let plan = c.plan.as_ref().ok_or("no kernel pack plan")?;
     let started = std::time::Instant::now();
@@ -1915,15 +1913,15 @@ mod tests {
     }
 
     #[test]
-    fn a_pack_only_model_needs_a_login_and_a_card_its_pack_is_built_for() {
+    fn a_pack_only_model_needs_its_pack_and_a_card_the_pack_is_built_for() {
         let built = "sm_120a, Blackwell (RTX 5090, RTX PRO 6000)";
         let out = pack_only_gate("nvidia/Qwen3.8-27B-NVFP4", true, true, None, built).unwrap_err();
-        assert!(out.contains("goethe login first") && out.contains("sm_120a") && out.ends_with("nothing was downloaded"), "{out}");
+        assert!(out.contains("--force tries it again") && out.contains("sm_120a") && out.ends_with("nothing was downloaded"), "{out}");
         let card = pack_only_gate("nvidia/Qwen3.8-27B-NVFP4", true, false, Some("It runs only with its kernel pack, built for sm_120a; this machine has sm_89"), built).unwrap_err();
         assert!(card.starts_with("nvidia/Qwen3.8-27B-NVFP4: It runs only with its kernel pack") && card.contains("sm_89"), "{card}");
-        assert_eq!(pack_only_gate("nvidia/Qwen3.8-27B-NVFP4", true, false, None, built), Ok(()), "logged in with a pack for the card: on to the download plan");
+        assert_eq!(pack_only_gate("nvidia/Qwen3.8-27B-NVFP4", true, false, None, built), Ok(()), "a pack for the card: on to the download plan");
         for gguf in [(true, None), (false, Some("no variant"))] {
-            assert_eq!(pack_only_gate("ggml-org/embeddinggemma-2-GGUF", false, gguf.0, gguf.1, built), Ok(()), "a plain GGUF route keeps its own not-logged-in note");
+            assert_eq!(pack_only_gate("ggml-org/embeddinggemma-2-GGUF", false, gguf.0, gguf.1, built), Ok(()), "a plain GGUF route is not gated");
         }
     }
 
@@ -2062,7 +2060,7 @@ mod tests {
         let (home, _) = gguf_home(true);
         let opts = InstallOpts { model_id: src.path().display().to_string(), name: Some("me/orca".into()), ..Default::default() };
         let t = install_local(home.path(), &opts).unwrap();
-        assert!(t.pack.is_none(), "no login: no offer");
+        assert!(t.pack.is_none(), "no GPU a pack is built for: no offer");
         let names: Vec<String> = crate::engines::llama_cpp::gguf_paths(src.path()).iter().filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())).filter(|n| crate::engines::llama_cpp::is_model_gguf(n)).collect();
         assert_eq!(names, ["OrcaCyber-Q4_K_M.gguf"], "the metadata is made from the model file, never the projector");
     }
@@ -2100,14 +2098,8 @@ mod tests {
             "file": "m.gcpack", "manifest_sha256": "a".repeat(64), "size": 100, "sig": {"keyid": "k"}}]}).to_string().into_bytes()
     }
 
-    fn login() -> crate::client::link::Credentials {
-        crate::client::link::Credentials {
-            platform_url: "http://127.0.0.1:1".into(),
-            node_id: "n1".into(),
-            workspace: crate::client::link::Workspace::default(),
-            token: crate::client::link::Secret::new("t".repeat(24)),
-            linked_at: "t".into(),
-        }
+    fn src(token: Option<&str>) -> crate::packs::Source {
+        crate::packs::Source { platform_url: "http://127.0.0.1:1".into(), token: token.map(String::from) }
     }
 
     fn matched() -> Looked {
@@ -2115,12 +2107,12 @@ mod tests {
         Ok(Some(("sm_120a".into(), crate::packs::Plan { entry, prefix: Vec::new(), variants: Vec::new(), serial: 7 })))
     }
 
-    fn offered(opts: &InstallOpts, creds: Option<crate::client::link::Credentials>, archs: &[&str], look: Looked, engine: Result<(), String>) -> (Result<Option<PackChoice>, String>, Vec<&'static str>) {
+    fn offered(opts: &InstallOpts, token: Option<&str>, archs: &[&str], look: Looked, engine: Result<(), String>) -> (Result<Option<PackChoice>, String>, Vec<&'static str>) {
         let calls = std::cell::RefCell::new(Vec::new());
         let got = offer_for(
             opts,
             OfferDeps {
-                creds: Ok(creds),
+                src: Ok(src(token)),
                 archs: archs.iter().map(|a| a.to_string()).collect(),
                 index: &|| Some(offer_index()),
                 ensure_engine: &|| {
@@ -2147,7 +2139,7 @@ mod tests {
         let got = offer_for(
             &opts,
             OfferDeps {
-                creds: Ok(Some(login())),
+                src: Ok(src(Some("t"))),
                 archs: vec!["sm_120a".to_string()],
                 index: &|| Some(offer_index()),
                 ensure_engine: &|| {
@@ -2171,28 +2163,30 @@ mod tests {
     }
 
     #[test]
-    fn a_logged_in_fresh_home_installs_the_engine_first_and_then_takes_the_pack() {
+    fn a_fresh_home_installs_the_engine_first_and_then_takes_the_pack_logged_in_or_not() {
         let opts = InstallOpts { yes: true, ..Default::default() };
-        let (got, calls) = offered(&opts, Some(login()), &["sm_120a"], matched(), Ok(()));
-        assert_eq!(calls, ["engine", "lookup"], "the engine layer comes before the pack lookup");
-        assert_eq!(got.unwrap().unwrap().offer.hf_repo, "org/Orca-GGUF");
+        for token in [Some("t"), None] {
+            let (got, calls) = offered(&opts, token, &["sm_120a"], matched(), Ok(()));
+            assert_eq!(calls, ["engine", "lookup"], "the engine layer comes before the pack lookup");
+            assert_eq!(got.unwrap().unwrap().offer.hf_repo, "org/Orca-GGUF");
+        }
     }
 
     #[test]
     fn a_failed_pack_lookup_falls_back_to_the_plain_runtime() {
         let opts = InstallOpts { yes: true, ..Default::default() };
-        assert!(offered(&opts, Some(login()), &["sm_120a"], Err("the console answered 502".into()), Ok(())).0.unwrap().is_none(), "the next engine serves it, after saying why");
-        assert!(offered(&opts, Some(login()), &["sm_120a"], matched(), Err("no space left".into())).0.unwrap().is_none());
+        assert!(offered(&opts, None, &["sm_120a"], Err("the console answered 502".into()), Ok(())).0.unwrap().is_none(), "the next engine serves it, after saying why");
+        assert!(offered(&opts, None, &["sm_120a"], matched(), Err("no space left".into())).0.unwrap().is_none());
     }
 
     #[test]
-    fn logged_out_or_no_pack_for_these_gpus_changes_nothing_and_unmatched_weights_go_plain() {
+    fn no_gpu_or_no_pack_for_these_gpus_changes_nothing_and_unmatched_weights_go_plain() {
         let opts = InstallOpts { yes: true, ..Default::default() };
-        let (got, calls) = offered(&opts, None, &["sm_120a"], matched(), Ok(()));
-        assert!(got.unwrap().is_none() && calls.is_empty(), "logged out: nothing runs, nothing installs");
-        let (got, calls) = offered(&opts, Some(login()), &["sm_90a"], matched(), Ok(()));
+        let (got, calls) = offered(&opts, None, &[], matched(), Ok(()));
+        assert!(got.unwrap().is_none() && calls.is_empty(), "no GPU: nothing runs, nothing installs");
+        let (got, calls) = offered(&opts, None, &["sm_90a"], matched(), Ok(()));
         assert!(got.unwrap().is_none() && calls.is_empty(), "no pack for this GPU: the engine is not installed for it");
-        let (got, calls) = offered(&opts, Some(login()), &["sm_120a"], Ok(None), Ok(()));
+        let (got, calls) = offered(&opts, None, &["sm_120a"], Ok(None), Ok(()));
         assert!(got.unwrap().is_none() && calls == ["engine", "lookup"], "weights no pack matches: plain runtime");
     }
 

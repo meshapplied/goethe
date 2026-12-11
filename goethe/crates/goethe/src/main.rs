@@ -305,7 +305,7 @@ enum Commands {
     },
     #[command(add = CmdMeta::read().says(&["diagnose", "diagnostics", "health"]), display_order = 16, about = "Check the machine and the setup, with a fix for each problem.")]
     Doctor {
-        #[arg(add = ArgMeta::of(spec::Value::Text), value_name = "MODEL", help = "Print one block for this model: its kernel pack for this GPU, tier, login, and fit.")]
+        #[arg(add = ArgMeta::of(spec::Value::Text), value_name = "MODEL", help = "Print one block for this model: its kernel pack for this GPU, tier, and fit.")]
         model: Option<String>,
         #[arg(long, help = "Run one CUDA kernel in the engine's Python environment (skipped with no GPU or no engine layer).")]
         deep: bool,
@@ -1320,16 +1320,22 @@ fn main() {
             complete::run(action, shell.as_deref())
         }
     };
-    match result {
-        Ok(()) => {}
-        Err(msg) => {
-            // A failure no site coded itself still gets a row; it names the command only, because the message can hold what the user typed.
-            if !goethe_core::errcode::recorded() && !goethe_core::host::needs_yes(&msg) {
-                let cmd = args.iter().skip(1).find(|a| !a.starts_with('-')).map_or("goethe", String::as_str);
-                goethe_core::errcode::record(goethe_core::errcode::Code::CmdFailed, cmd);
-            }
-            fail(msg)
-        }
+    if let Err(msg) = &result {
+        record_uncoded(&args, msg);
+    }
+    if goethe_core::errcode::recorded() {
+        goethe_core::errcode::report_unlinked(&goethe_home());
+    }
+    if let Err(msg) = result {
+        fail(msg)
+    }
+}
+
+fn record_uncoded(args: &[String], msg: &str) {
+    // A failure no site coded itself still gets a row; it names the command only, because the message can hold what the user typed.
+    if !goethe_core::errcode::recorded() && !goethe_core::host::needs_yes(msg) {
+        let cmd = args.iter().skip(1).find(|a| !a.starts_with('-')).map_or("goethe", String::as_str);
+        goethe_core::errcode::record(goethe_core::errcode::Code::CmdFailed, cmd);
     }
 }
 

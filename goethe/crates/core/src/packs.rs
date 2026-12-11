@@ -1,4 +1,4 @@
-// Gated kernel-pack pull. goethe does network and auth; goethe-engine decides trust (signature, rollback, identity, arch).
+// Kernel-pack pull, for every machine (a logged-in node sends its token so the console counts its downloads); goethe does the network, goethe-engine decides trust (signature, rollback, identity, arch).
 
 use crate::engines::{goethe_engine::{PACK_FILE, PACK_VERIFY}, resolve_python};
 use crate::messages::{NOTHING_DOWNLOADED, ONLY_PACK};
@@ -15,10 +15,29 @@ pub trait Broker {
     fn range(&self, file: &str, off: u64, len: u64) -> Result<Vec<u8>, String>;
 }
 
-pub struct HttpBroker<'a> {
+pub struct HttpBroker {
     store: String,
-    token: &'a dyn Fn() -> Result<String, String>,
+    token: Option<String>,
     link: RefCell<Option<(String, String, Instant)>>,
+}
+
+pub struct Source {
+    pub platform_url: String,
+    pub(crate) token: Option<String>,
+}
+
+impl Source {
+    pub fn of(home: &Path) -> Result<Source, String> {
+        // Where packs come from: the platform this machine is linked to, with its node token, else the configured platform without one.
+        match crate::client::link::load_credentials(home) {
+            Ok(Some(c)) => Ok(Source { platform_url: c.platform_url, token: Some(c.token.expose().to_string()) }),
+            _ => Ok(Source { platform_url: crate::client::link::platform_url()?, token: None }),
+        }
+    }
+
+    pub fn broker(&self) -> HttpBroker {
+        HttpBroker::new(&self.platform_url, self.token.clone())
+    }
 }
 
 const LINK_REUSE: Duration = Duration::from_secs(240);
@@ -27,8 +46,8 @@ const MAX_MANIFEST: u64 = 16 << 20;
 const MAX_INDEX: u64 = 64 << 20;
 const MERGE_GAP: u64 = 1 << 20;
 
-impl<'a> HttpBroker<'a> {
-    pub fn new(store: &str, token: &'a dyn Fn() -> Result<String, String>) -> HttpBroker<'a> {
+impl HttpBroker {
+    pub fn new(store: &str, token: Option<String>) -> HttpBroker {
         HttpBroker { store: store.trim_end_matches('/').to_string(), token, link: RefCell::new(None) }
     }
 
@@ -37,14 +56,14 @@ impl<'a> HttpBroker<'a> {
     }
 
     fn platform(&self, path: &str) -> Result<ureq::Response, String> {
-        // One request to the platform with the node's token; a redirect comes back to the caller, which follows it without the token.
-        let token = (self.token)()?;
-        match Self::agent().get(&format!("{}{path}", self.store)).set("Authorization", &format!("Bearer {token}")).call() {
+        // One request to the platform, with the node's token when there is one; a redirect comes back to the caller, which follows it without the token.
+        let mut req = Self::agent().get(&format!("{}{path}", self.store));
+        if let Some(token) = &self.token {
+            req = req.set("Authorization", &format!("Bearer {token}"));
+        }
+        match req.call() {
             Ok(r) => Ok(r),
-            Err(ureq::Error::Status(401, _)) => {
-                Err("the console did not accept this node's login (logged out, removed, or its login expired); run goethe login".into())
-            }
-            Err(ureq::Error::Status(403, _)) => Err("the console refused the kernel pack for this workspace".into()),
+            Err(ureq::Error::Status(403, _)) => Err("the console refused the kernel pack".into()),
             Err(ureq::Error::Status(404, _)) => Err(format!("{path}: not in the pack store")),
             Err(ureq::Error::Status(429, _)) => Err("the console is rate limiting pack downloads; try again in a minute".into()),
             Err(ureq::Error::Status(c, _)) => Err(format!("{path}: HTTP {c}")),
@@ -87,7 +106,7 @@ impl<'a> HttpBroker<'a> {
     }
 }
 
-impl Broker for HttpBroker<'_> {
+impl Broker for HttpBroker {
     fn index(&self) -> Result<Vec<u8>, String> {
         self.bytes("/packs/v2/index.json")
     }
@@ -126,7 +145,7 @@ pub(crate) fn retry<T>(delays: &[Duration], sleep: &dyn Fn(Duration), say: &mut 
     })
 }
 
-impl HttpBroker<'_> {
+impl HttpBroker {
     fn range_once(&self, file: &str, off: u64, len: u64) -> Result<Vec<u8>, Attempt> {
         // One try of a byte range: a stale download link is renewed once; network trouble and 429 or 5xx are worth another try, other answers are not.
         let mut fresh = false;
@@ -250,13 +269,6 @@ pub struct Entry {
     pub lanes: Option<u64>,
 }
 
-fn platform_base(home: &Path) -> Result<String, String> {
-    // The platform this machine talks to for packs: the one it is linked to, else the configured default.
-    match crate::client::link::load_credentials(home) {
-        Ok(Some(c)) => Ok(c.platform_url),
-        _ => crate::client::link::platform_url(),
-    }
-}
 
 pub fn catalog(home: &Path) -> Option<Vec<u8>> {
     // The platform's public pack index (unverified bytes), revalidated with its ETag and cached under packs/catalog. Only decides what to offer: everything installed is verified by goethe-engine against the signed index again. None when the platform is unreachable and nothing is cached; a failure is remembered for a few minutes.
@@ -274,7 +286,7 @@ pub fn catalog(home: &Path) -> Option<Vec<u8>> {
     if recent_miss || crate::hf::offline_mode() {
         return cached();
     }
-    let base = platform_base(home).ok()?;
+    let base = Source::of(home).ok()?.platform_url;
     let mut req = crate::net::agent().get(&format!("{}/packs/v2/index.json", base.trim_end_matches('/'))).timeout(std::time::Duration::from_secs(10));
     if let (Some(tag), true) = (std::fs::read_to_string(&etag).ok(), body.is_file()) {
         req = req.set("If-None-Match", tag.trim());
@@ -1010,7 +1022,7 @@ mod tests {
         }
         fn range(&self, _: &str, off: u64, len: u64) -> Result<Vec<u8>, String> {
             if self.refuse {
-                return Err("the console did not accept this node's login".into());
+                return Err("the pack store refused the download".into());
             }
             self.ranges.borrow_mut().push((off, len));
             let mut b = self.pack.bytes[off as usize..(off + len) as usize].to_vec();
@@ -1365,7 +1377,7 @@ mod tests {
             std::fs::write(dir.path().join(f), b"old").unwrap();
         }
         b.refuse = true;
-        assert!(finish(home.path(), dir.path(), "sm_120a", &p, &b, &engine(&b.pack, &[])).unwrap_err().contains("login"));
+        assert!(finish(home.path(), dir.path(), "sm_120a", &p, &b, &engine(&b.pack, &[])).unwrap_err().contains("refused"));
         nothing_left(dir.path());
         assert!(!home.path().join("packs/serial").exists());
     }
@@ -1468,8 +1480,7 @@ mod tests {
     fn the_token_goes_to_the_platform_and_the_range_request_to_the_link_without_it() {
         let (target, target_seen) = serve("HTTP/1.1 206 Partial Content\r\nContent-Length: 4\r\nConnection: close\r\n\r\nabcd".into());
         let (store, store_seen) = serve(format!("HTTP/1.1 302 Found\r\nLocation: {target}/blob\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"));
-        let tok = || Ok("SECRET".into());
-        let b = HttpBroker::new(&store, &tok);
+        let b = HttpBroker::new(&store, Some("SECRET".into()));
         assert_eq!(b.range("m.gcpack", 10, 4).unwrap(), b"abcd");
         let (s, t) = (store_seen.join().unwrap(), target_seen.join().unwrap());
         assert!(s.contains("GET /packs/v2/pack/m.gcpack") && s.contains("Bearer SECRET"));
@@ -1477,11 +1488,9 @@ mod tests {
     }
 
     #[test]
-    fn http_401_and_a_missing_login_are_errors() {
-        let (store, _h) = serve("HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into());
-        let tok = || Ok("bad".into());
-        assert!(HttpBroker::new(&store, &tok).index().unwrap_err().contains("goethe login"));
-        let none = || Err("not logged in".into());
-        assert!(HttpBroker::new("http://127.0.0.1:1", &none).range("m.gcpack", 0, 16).unwrap_err().contains("not logged in"));
+    fn a_machine_without_a_login_asks_without_a_token() {
+        let (store, seen) = serve("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}".into());
+        assert_eq!(HttpBroker::new(&store, None).index().unwrap(), b"{}");
+        assert!(!seen.join().unwrap().to_ascii_lowercase().contains("authorization"));
     }
 }

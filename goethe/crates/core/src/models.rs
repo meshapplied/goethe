@@ -93,7 +93,7 @@ pub fn run_list(json: bool, installed_only: bool, available_only: bool, all: boo
     let archs = crate::packs::local_archs(&home);
     let index = (!installed_only).then(|| crate::packs::catalog(&home)).flatten();
     let packs = index.as_deref().map(|ix| crate::packs::offers_any(ix, &archs)).unwrap_or_default();
-    let linked = crate::client::link::load_credentials(&home).ok().flatten().is_some();
+    let has_pack = |id: &str| packs.iter().any(|o| o.hf_repo.eq_ignore_ascii_case(id));
     let mut rows = Vec::new();
     if !available_only {
         for m in &installed {
@@ -112,7 +112,7 @@ pub fn run_list(json: bool, installed_only: bool, available_only: bool, all: boo
                 custom: is_custom_model(&m.id, reg.as_ref()).then_some(true),
                 optimised: (m.runtime == "goethe-engine").then_some(true),
                 runtime: Some(m.runtime.clone()),
-                featured: is_featured(&m.id, reg.as_ref()),
+                featured: is_featured(&m.id, reg.as_ref()) || has_pack(&m.id),
                 verdict,
             });
         }
@@ -123,7 +123,7 @@ pub fn run_list(json: bool, installed_only: bool, available_only: bool, all: boo
                 continue;
             }
             let pinned = m.default_tp.filter(|t| *t > 0).map(|t| t as usize);
-            let (input, runtime) = catalog_input(m, index.as_deref().filter(|_| linked), &archs);
+            let (input, runtime) = catalog_input(m, index.as_deref(), &archs);
             let verdict = verdict(view.as_ref(), &m.id, &input, pinned, runtime);
             let gated = if m.gated.unwrap_or(false) { GATED_FIT } else { "" };
             rows.push(ModelRow {
@@ -132,9 +132,9 @@ pub fn run_list(json: bool, installed_only: bool, available_only: bool, all: boo
                 gb: m.download_gb.unwrap_or(m.static_vram_gb),
                 fit: format!("{}{gated}", verdict.label()),
                 custom: None,
-                optimised: packs.iter().any(|o| o.hf_repo.eq_ignore_ascii_case(&m.id)).then_some(true),
-                runtime: Some(if linked && packs.iter().any(|o| o.hf_repo.eq_ignore_ascii_case(&m.id)) { "goethe-engine" } else { m.effective_runtime() }.to_string()),
-                featured: m.featured.unwrap_or(false),
+                optimised: has_pack(&m.id).then_some(true),
+                runtime: Some(if has_pack(&m.id) { "goethe-engine" } else { m.effective_runtime() }.to_string()),
+                featured: m.featured.unwrap_or(false) || has_pack(&m.id),
                 verdict,
             });
         }
@@ -148,24 +148,23 @@ pub fn run_list(json: bool, installed_only: bool, available_only: bool, all: boo
             }
             v
         });
+    for o in &pack_only {
+        rows.push(ModelRow {
+            id: o.hf_repo.clone(),
+            status: "available".to_string(),
+            gb: crate::packs::model_gb(&home, o).unwrap_or(0.0),
+            fit: format!("kernel pack for {}", o.arch),
+            custom: None,
+            optimised: Some(true),
+            runtime: Some("goethe-engine".to_string()),
+            featured: true,
+            verdict: Verdict::Unknown,
+        });
+    }
     if json {
-        for o in &pack_only {
-            rows.push(ModelRow {
-                id: o.hf_repo.clone(),
-                status: "available".to_string(),
-                gb: crate::packs::model_gb(&home, o).unwrap_or(0.0),
-                fit: format!("kernel pack for {}", o.arch),
-                custom: None,
-                optimised: Some(true),
-                runtime: Some("goethe-engine".to_string()),
-                featured: false,
-                verdict: Verdict::Unknown,
-            });
-        }
         println!("{}", serde_json::to_string_pretty(&rows).map_err(|e| e.to_string())?);
     } else {
-        let sized: Vec<(&crate::packs::Offer, Option<f64>)> = pack_only.iter().map(|o| (*o, crate::packs::model_gb(&home, o))).collect();
-        let text = format!("{}{}", list_text(&rows, view.as_ref().map(View::free_text)), packs_text(&sized, linked));
+        let text = list_text(&rows, view.as_ref().map(View::free_text));
         print!("{}", if all { text } else { cap_screen(&text, SCREEN_LINES) });
     }
     Ok(())
@@ -250,26 +249,7 @@ fn least(view: &View, id: &str, input: &ChooserInput, pinned: Option<usize>, run
     }
 }
 
-const OPTIMISED: &str = " (optimised kernels available)";
 const GATED_FIT: &str = " (gated: needs your Hugging Face token or access)";
-
-fn packs_text(offers: &[(&crate::packs::Offer, Option<f64>)], linked: bool) -> String {
-    // Models that run on goethe-engine with optimised kernels on this machine's GPUs, and how to get them.
-    use crate::term::{paint, Color, Table};
-    if offers.is_empty() {
-        return String::new();
-    }
-    let mut table = Table::new(&["MODEL", "DISK"]);
-    for (o, gb) in offers {
-        table.row(vec![format!("{}{OPTIMISED}", o.hf_repo), gb.map_or("-".to_string(), |g| format!("{g:.1} GB"))]);
-    }
-    let how = if linked {
-        "goethe install MODEL downloads the model and its verified kernels".to_string()
-    } else {
-        "optimised kernels install on nodes logged in to the Goethe console: goethe login".to_string()
-    };
-    format!("\n{}\n{}\n{how}\n", paint("Optimised kernels for this machine", Color::Bold), table.render())
-}
 
 pub fn engine_label(runtime: Option<&str>) -> String {
     // What serves a model, in the words the docs use: goethe's kernel packs, SGLang, llama.cpp.
@@ -285,7 +265,7 @@ pub fn engine_label(runtime: Option<&str>) -> String {
 }
 
 fn catalog_input(m: &crate::registry::RegistryModel, index: Option<&[u8]>, archs: &[String]) -> (ChooserInput, Option<&'static str>) {
-    // A catalog model's budget input and runtime as install would size it: its kernel pack's when the signed index gives the pack's numbers (a linked node), else the catalog's estimate.
+    // A catalog model's budget input and runtime as install would size it: its kernel pack's when the signed index gives the pack's numbers, else the catalog's estimate.
     match index.and_then(|ix| crate::packs::sized(ix, &m.id, archs)) {
         Some(e) => (crate::recommend::pack_registry_input(m, &e), Some(crate::engine_overhead::PACK_RUNTIME)),
         None => (registry_input(m), None),
@@ -298,15 +278,14 @@ fn is_featured(id: &str, reg: Option<&Registry>) -> bool {
 }
 
 fn list_text(rows: &[ModelRow], free_gb: Option<String>) -> String {
-    // Featured models first, then installed ones, then the rest of the catalog: those that fit by the memory they take, then those that do not ("-").
+    // Featured models (the catalog's, and every model with a kernel pack for this machine's GPUs) first, then installed ones, then the rest of the catalog: those that fit by the memory they take, then those that do not ("-").
     use crate::term::{paint, Color, Table};
     let mut out = String::new();
     if let Some(free) = free_gb {
         out.push_str(&format!("{free}\n\n"));
     }
     let row = |r: &ModelRow| {
-        let tag = if r.optimised.is_some() && r.runtime.as_deref() != Some("goethe-engine") { OPTIMISED } else { "" };
-        vec![format!("{}{tag}", r.id), crate::term::status(&r.status), engine_label(r.runtime.as_deref()), format!("{:.1} GB", r.gb), r.fit.clone()]
+        vec![r.id.clone(), crate::term::status(&r.status), engine_label(r.runtime.as_deref()), format!("{:.1} GB", r.gb), r.fit.clone()]
     };
     let header = ["MODEL", "STATUS", "ENGINE", "DISK", "ON THIS CLUSTER"];
     let (featured, rest): (Vec<&ModelRow>, Vec<&ModelRow>) = rows.iter().partition(|r| r.featured);
@@ -376,8 +355,8 @@ pub fn picker_data(home: &Path) -> Result<PickData, String> {
     let reg = fetch(&registry_url()).ok();
     let archs = crate::packs::local_archs(home);
     let index = crate::packs::catalog(home);
-    let linked = crate::client::link::load_credentials(home).ok().flatten().is_some();
     let packs = index.as_deref().map(|ix| crate::packs::offers_any(ix, &archs)).unwrap_or_default();
+    let has_pack = |id: &str| packs.iter().any(|o| o.hf_repo.eq_ignore_ascii_case(id));
     let need = |id: &str, input: &ChooserInput, pinned: Option<usize>, runtime: Option<&str>| least(&whole, id, input, pinned, runtime);
     let mut rows = Vec::new();
     for m in &installed {
@@ -391,7 +370,7 @@ pub fn picker_data(home: &Path) -> Result<PickData, String> {
             installed: true,
             gated: false,
             optimised: m.runtime == "goethe-engine",
-            featured: is_featured(&m.id, reg.as_ref()),
+            featured: is_featured(&m.id, reg.as_ref()) || has_pack(&m.id),
         });
     }
     for m in reg.iter().flat_map(|r| r.models.iter()).filter(|m| !m.manual_download.unwrap_or(false)) {
@@ -399,8 +378,8 @@ pub fn picker_data(home: &Path) -> Result<PickData, String> {
             continue;
         }
         let pinned = m.default_tp.filter(|t| *t > 0).map(|t| t as usize);
-        let optimised = packs.iter().any(|o| o.hf_repo.eq_ignore_ascii_case(&m.id));
-        let (input, runtime) = catalog_input(m, index.as_deref().filter(|_| linked), &archs);
+        let optimised = has_pack(&m.id);
+        let (input, runtime) = catalog_input(m, index.as_deref(), &archs);
         if let Some((vram, gpus)) = need(&m.id, &input, pinned, runtime).or_else(|| optimised.then_some((m.static_vram_gb, 1))) {
             rows.push(PickRow {
                 id: m.id.clone(),
@@ -410,9 +389,16 @@ pub fn picker_data(home: &Path) -> Result<PickData, String> {
                 installed: false,
                 gated: m.gated.unwrap_or(false),
                 optimised,
-                featured: m.featured.unwrap_or(false),
+                featured: m.featured.unwrap_or(false) || optimised,
             });
         }
+    }
+    for o in &packs {
+        if rows.iter().any(|r| r.id.eq_ignore_ascii_case(&o.hf_repo)) {
+            continue;
+        }
+        let gb = crate::packs::model_gb(home, o).unwrap_or(0.0);
+        rows.push(PickRow { id: o.hf_repo.clone(), size_gb: gb, vram_gb: gb, gpus: 1, installed: false, gated: false, optimised: true, featured: true });
     }
     rows.sort_by(|a, b| b.featured.cmp(&a.featured).then_with(|| a.vram_gb.total_cmp(&b.vram_gb)).then_with(|| a.id.cmp(&b.id)));
     let space = disk_space_gb(&home.join("models")).or_else(|| disk_space_gb(home));

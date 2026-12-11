@@ -1788,7 +1788,7 @@
           "value": "text",
           "required": false,
           "multiple": false,
-          "help": "Print one block for this model: its kernel pack for this GPU, tier, login, and fit."
+          "help": "Print one block for this model: its kernel pack for this GPU, tier, and fit."
         },
         {
           "id": "deep",

@@ -63,6 +63,7 @@ impl Worker {
             Ok(Some(c)) => c,
             Ok(None) => {
                 self.forget();
+                crate::errcode::report_unlinked(&self.home);
                 return (Outcome::Unlinked, INTERVAL);
             }
             Err(e) => {

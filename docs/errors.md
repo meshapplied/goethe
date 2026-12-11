@@ -19,7 +19,7 @@ Generated from the errcode module; do not edit by hand. Regenerate with `cargo t
 | `MODEL_DOWNLOAD` | A model file could not be downloaded or failed its checksum. | Check access to Hugging Face and retry; a gated repo needs a token from an account that was granted access (--hf-token or HF_TOKEN). |
 | `MODEL_FILES` | The model has no usable files: no config.json, no weights, or a format goethe does not serve. | Check the model id and that its repo has config.json and .safetensors or .gguf weights. |
 | `MODEL_FIT` | The model does not fit this machine's GPU memory or the requested context. | Pick a smaller model or quantization, or lower --ctx; goethe models recommend lists what fits. |
-| `MODEL_PACK` | No kernel pack or runtime serves this model on this GPU. | Follow the error: goethe login for packs that need it, another --engine, or a model with a pack for this GPU. |
+| `MODEL_PACK` | No kernel pack or runtime serves this model on this GPU. | Follow the error: another --engine, or a model with a pack for this GPU. |
 | `MODEL_LOAD` | The engine did not load the model. | Read the engine log the error names; lower --ctx or --max-conc if it ran out of memory. |
 | `ENV_DEPS` | A layer of goethe's Python environment could not be installed. | Check disk space and access to pkg.goethe.sh, then run the install again. |
 | `ENV_FIX` | goethe doctor --fix could not apply a fix (driver, CUDA compatibility, compiler or ffmpeg). | Run the command it printed by hand, then run goethe doctor again. |

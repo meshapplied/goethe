@@ -243,12 +243,7 @@ pub fn run_all(check_only: bool) -> Result<(), String> {
     if packs.is_empty() {
         return Ok(());
     }
-    let Some(creds) = crate::client::link::load_credentials(&home).ok().flatten() else {
-        println!("kernel packs: not checked, this node is not logged in (goethe login)");
-        return Ok(());
-    };
-    let token = || Ok(creds.token.expose().to_string());
-    let broker = crate::packs::HttpBroker::new(&creds.platform_url, &token);
+    let broker = crate::packs::Source::of(&home)?.broker();
     let run = crate::packs::python_runner(&home);
     let mut failed = Vec::new();
     for (id, dir, arch) in packs {

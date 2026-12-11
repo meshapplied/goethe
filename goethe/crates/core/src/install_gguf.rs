@@ -116,7 +116,7 @@ pub(crate) fn engine_check(
     let rev = revision.unwrap_or("main");
     let pre = hf::preflight_model(model_id, Some(rev))?;
     let hint = match (declined, no_pack_gpu) {
-        (true, _) => " Optimised kernels exist for it on this GPU: run goethe login, then goethe install again.".to_string(),
+        (true, _) => " Optimised kernels exist for it on this GPU and were skipped earlier: goethe install again with --force takes them.".to_string(),
         (_, Some(n)) => format!(" {n}."),
         _ => String::new(),
     };

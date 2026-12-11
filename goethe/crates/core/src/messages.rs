@@ -5,7 +5,7 @@ pub const NOT_FOUND: &str = "not found on Hugging Face, or private";
 pub const FALLBACK_HINT: &str = "GOETHE_ALLOW_FALLBACK=0 is set; pass --fallback (or unset it) to serve it with the plain runtime instead";
 pub const NOTHING_DOWNLOADED: &str = "nothing was downloaded";
 pub const ONLY_PACK: &str = "runs only with its kernel pack";
-pub const LOGIN_FIRST: &str = "run goethe login first";
+pub const SKIPPED_EARLIER: &str = "its kernel pack was skipped earlier (--force tries it again)";
 
 #[cfg(test)]
 mod tests {
@@ -18,7 +18,7 @@ mod tests {
         ("FALLBACK_HINT", FALLBACK_HINT),
         ("NOTHING_DOWNLOADED", NOTHING_DOWNLOADED),
         ("ONLY_PACK", ONLY_PACK),
-        ("LOGIN_FIRST", LOGIN_FIRST),
+        ("SKIPPED_EARLIER", SKIPPED_EARLIER),
     ];
 
     fn sources(dir: &Path, out: &mut Vec<PathBuf>) {

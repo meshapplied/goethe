@@ -34,7 +34,7 @@ Goethe turns a machine into your own API, compatible with OpenAI, Anthropic and 
 
 ```bash
 curl -fsSL https://goethe.sh/install | bash
-goethe login   # optional, but unlocks optimised kernel packs for this GPU
+goethe login   # optional: links this machine to the Goethe console
 goethe
 ```
 
@@ -51,7 +51,7 @@ WSL limits to know:
 - In WSL: `goethe up` and `goethe api expose local`. From Windows, loopback is plain HTTP: `curl.exe http://127.0.0.1:8443/`.
 - Some WSL GPUs lack full NVML topology. If doctor or GPU placement looks thin, that is a WSL limit, not a broken install.
 
-`goethe login` links the machine to the Goethe console, which also unlocks optimised kernels; it is optional. `goethe` on its own starts Goethe and, while nothing is installed, walks you through three steps: install a model, serve it through the API, and configure who can reach it. You can stop after any step and continue later with `goethe`. If you prefer plain commands:
+`goethe login` links the machine to the Goethe console; it is optional, and optimised kernels install without it. `goethe` on its own starts Goethe and, while nothing is installed, walks you through three steps: install a model, serve it through the API, and configure who can reach it. You can stop after any step and continue later with `goethe`. If you prefer plain commands:
 
 ```bash
 # 1. Start Goethe and load a model
@@ -195,6 +195,8 @@ Or add Goethe to a LiteLLM proxy's `config.yaml` as an OpenAI-compatible backend
 
 Open WebUI, LangChain, LlamaIndex, coding assistants and any tool that takes a custom OpenAI or Anthropic endpoint work the same way: set the base URL to `http://127.0.0.1:<port>/v1` on the same machine (no certificate setup needed), or `https://<address>:<port>/v1` for any other address (Anthropic clients: without `/v1`), your Goethe key, and a model name from `goethe api`. For a remote HTTPS address, if a tool can't skip certificate checks, add Goethe's certificate to the system's trusted certificates.
 
+**AI agents:** the goethe folder holds an `AGENTS.md` for coding agents (Claude Code, Codex, Cursor and similar): how to run goethe from a script, call the API, troubleshoot, and answer questions about privacy. Goethe rewrites it on every install and update, so it matches the installed version; point your agent at it, or copy it into your project.
+
 ### Limits
 
 - Each client address can send up to 20 requests per second.
@@ -288,11 +290,11 @@ goethe install zai-org/GLM-5.3-Flash --load     # download and load in one step
 
 The model id is the Hugging Face repo name. Any [supported model](#supported-models) on Hugging Face works, not only the catalog. Useful flags: `--load`, `--ctx`, `--max-conc`, `--trust-remote-code` (only for models you trust) and `--hf-token`.
 
-**Optimised kernels:** some models have a kernel pack: the optimised kernels for every supported GPU microarchitecture, with the model's quantizations and configs (NVIDIA CUDA for now; other platforms such as AMD ROCm later). Packs are available to nodes logged in to the Goethe console (`goethe login`), and `goethe install` uses them automatically. A node that is not logged in is asked to log in, or continues with SGLang. `goethe models` marks the models that have optimised kernels for your machine.
+**Optimised kernels:** some models have a kernel pack: the optimised kernels for every supported GPU microarchitecture, with the model's quantizations and configs (NVIDIA CUDA for now; other platforms such as AMD ROCm later). Packs are available to every machine, logged in or not, and `goethe install` uses them automatically. `goethe models` and the install menu list the models that have optimised kernels for your GPU first, under Featured models.
 
 **GGUF models:** a Hugging Face GGUF repo (`org/model-GGUF`, or `org/model-GGUF:Q8_0` for one quant) is served by llama.cpp on one GPU; a GGUF with a mean, cls or last pooling type is served as an embedding model (`goethe run <model> "text"`). If a model's kernel pack cannot open or does not run on your GPU, goethe says why in one line and serves the model with its plain runtime instead (`GOETHE_ALLOW_FALLBACK=0` makes that an error). A model that has only a pack, and none for your GPU, is refused before anything is downloaded.
 
-**Which engine serves a model:** goethe decides before downloading anything. On a node logged in to the console, a goethe kernel pack for the model and your GPU is used automatically. Otherwise SGLang serves it when SGLang supports its architecture and quantization; else llama.cpp serves the repo's GGUF files, or the GGUF build Hugging Face lists for the model (the publisher's own `<model>-GGUF` repo first), and the name you typed becomes an alias of it. A model none of them serves is refused with each engine's reason. On a Mac llama.cpp serves every model. `goethe models` shows the engine of each model in its ENGINE column.
+**Which engine serves a model:** goethe decides before downloading anything. A goethe kernel pack for the model and your GPU is used automatically. Otherwise SGLang serves it when SGLang supports its architecture and quantization; else llama.cpp serves the repo's GGUF files, or the GGUF build Hugging Face lists for the model (the publisher's own `<model>-GGUF` repo first), and the name you typed becomes an alias of it. A model none of them serves is refused with each engine's reason. On a Mac llama.cpp serves every model. `goethe models` shows the engine of each model in its ENGINE column.
 
 **Gated or private models:** accept the license on the model's Hugging Face page, create a read token at huggingface.co/settings/tokens, then run `goethe install <org>/<model> --hf-token` and type the token when asked. It is used for that download only and never stored. In the guided `goethe` setup, choose "A private or gated model".
 
@@ -506,7 +508,7 @@ Dense, mixture-of-experts, hybrid (linear attention and Mamba) and vision-langua
 | INT8 (W8A8) | 8-bit integer |
 | Mixed precision | NVFP4 and FP8 in one model |
 
-The format is detected from the model files. `.bin` (PyTorch pickle) weights are not supported; use the safetensors release of the model. GGUF models run with [optimised kernels](#add-models) (goethe-engine, logged-in nodes), or otherwise with llama.cpp, which goethe downloads on first use (the pinned release, verified against its sha256) into `engines/llama.cpp/bin` inside Goethe's folder, unless `LLAMA_SERVER` names one already installed: `goethe install` fetches one quantization (Q4_K_M, else Q8_0) and runs it on one GPU. `goethe install` says before downloading anything when a model is not supported.
+The format is detected from the model files. `.bin` (PyTorch pickle) weights are not supported; use the safetensors release of the model. GGUF models run with [optimised kernels](#add-models) (goethe-engine) when a pack exists for them, or otherwise with llama.cpp, which goethe downloads on first use (the pinned release, verified against its sha256) into `engines/llama.cpp/bin` inside Goethe's folder, unless `LLAMA_SERVER` names one already installed: `goethe install` fetches one quantization (Q4_K_M, else Q8_0) and runs it on one GPU. `goethe install` says before downloading anything when a model is not supported.
 
 ## Settings
 
