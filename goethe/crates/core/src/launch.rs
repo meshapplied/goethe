@@ -13,6 +13,7 @@ pub struct Agent {
     env: &'static [(&'static str, &'static str)],
     unset: &'static [&'static str],
     quiet_env: &'static [(&'static str, &'static str)],
+    plain_env: &'static [(&'static str, &'static str)],
     args: &'static [&'static str],
     quiet_args: &'static [&'static str],
 }
@@ -37,9 +38,9 @@ pub const AGENTS: &[Agent] = &[
             ("CLAUDE_CODE_MAX_CONTEXT_TOKENS", "@ctx@"),
             ("CLAUDE_CODE_MAX_OUTPUT_TOKENS", "@out@"),
             ("CLAUDE_CODE_ATTRIBUTION_HEADER", "0"),
-            ("CLAUDE_CODE_DISABLE_THINKING", "1"),
         ],
         unset: &["ANTHROPIC_API_KEY"],
+        plain_env: &[("CLAUDE_CODE_DISABLE_THINKING", "1")],
         quiet_env: &[("DISABLE_TELEMETRY", "1"), ("DISABLE_ERROR_REPORTING", "1"), ("DISABLE_AUTOUPDATER", "1"), ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")],
         args: &[],
         quiet_args: &[],
@@ -52,6 +53,7 @@ pub const AGENTS: &[Agent] = &[
         env: &[("GOETHE_API_KEY", "@key@")],
         unset: &[],
         quiet_env: &[],
+        plain_env: &[],
         args: &[
             "-c", "model_provider=\"goethe\"",
             "-c", "model_providers.goethe={name=\"goethe\",base_url=\"@v1@\",env_key=\"GOETHE_API_KEY\",wire_api=\"responses\"}",
@@ -68,6 +70,7 @@ pub const AGENTS: &[Agent] = &[
         env: &[("GOETHE_API_KEY", "@key@"), ("OPENCODE_CONFIG_CONTENT", OPENCODE_CONFIG)],
         unset: &[],
         quiet_env: &[("OPENCODE_DISABLE_AUTOUPDATE", "1"), ("OPENCODE_DISABLE_MODELS_FETCH", "1")],
+        plain_env: &[],
         args: &[],
         quiet_args: &[],
     },
@@ -89,6 +92,7 @@ pub const GENERIC: Agent = Agent {
     ],
     unset: &[],
     quiet_env: &[],
+    plain_env: &[],
     args: &[],
     quiet_args: &[],
 };
@@ -102,6 +106,13 @@ pub struct Gateway<'a> {
     pub cert: Option<&'a str>,
 }
 
+#[derive(Clone, Debug)]
+pub struct Served {
+    pub model: String,
+    pub ctx: u64,
+    pub reasoning: bool,
+}
+
 pub struct Plan {
     pub args: Vec<String>,
     pub env: Vec<(String, String)>,
@@ -110,33 +121,41 @@ pub struct Plan {
 
 const CERT_ENV: [&str; 4] = ["SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE"];
 
-pub fn plan(a: &Agent, gw: &Gateway, key: &str, model: &str, ctx: u64, keep_traffic: bool) -> Plan {
+pub fn plan(a: &Agent, gw: &Gateway, key: &str, m: &Served, keep_traffic: bool) -> Plan {
+    let (model, ctx) = (m.model.as_str(), m.ctx);
     let out = (ctx / 4).clamp(256, 32768);
     let fill = |s: &str| {
         s.replace("@root@", gw.root).replace("@v1@", &format!("{}/v1", gw.root)).replace("@key@", key).replace("@model@", model).replace("@ctx@", &ctx.to_string()).replace("@out@", &out.to_string())
     };
     let quiet = !keep_traffic;
-    let env = a.env.iter().chain(a.quiet_env.iter().filter(|_| quiet)).map(|(k, v)| (k.to_string(), fill(v)));
+    let env = a.env.iter().chain(a.quiet_env.iter().filter(|_| quiet)).chain(a.plain_env.iter().filter(|_| !m.reasoning)).map(|(k, v)| (k.to_string(), fill(v)));
     let certs = gw.cert.into_iter().flat_map(|c| CERT_ENV.iter().map(move |k| (k.to_string(), c.to_string())));
     let args = a.args.iter().chain(a.quiet_args.iter().filter(|_| quiet)).map(|s| fill(s));
     Plan { args: args.collect(), env: env.chain(certs).collect(), unset: a.unset.to_vec() }
 }
 
-pub fn loaded(home: &Path) -> Vec<(String, u64)> {
-    // Serving models with the context their fit settled on, by id.
+pub fn loaded(home: &Path) -> Vec<Served> {
+    // Serving models with the context their fit settled on and whether their card says reasoning, by id.
     let Ok(con) = crate::db::open(home) else { return Vec::new() };
-    con.prepare("SELECT model_id, MAX(ctx_len) FROM loaded_instances WHERE status = 'RUNNING' GROUP BY model_id ORDER BY model_id")
-        .and_then(|mut s| s.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?.max(0) as u64)))?.collect())
-        .unwrap_or_default()
+    let rows: Vec<(String, i64, Option<String>)> = con
+        .prepare("SELECT model_id, MAX(ctx_len), (SELECT local_path FROM installed_models i WHERE i.model_id = l.model_id) FROM loaded_instances l WHERE status = 'RUNNING' GROUP BY model_id ORDER BY model_id")
+        .and_then(|mut s| s.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect())
+        .unwrap_or_default();
+    rows.into_iter()
+        .map(|(model, ctx, path)| {
+            let card = path.and_then(|p| std::fs::read_to_string(home.join(p).join(crate::install::CARD_FILE)).ok()).and_then(|t| toml::from_str::<toml::Value>(&t).ok());
+            Served { model, ctx: ctx.max(0) as u64, reasoning: card.is_some_and(|c| crate::chooser::card_reasoning(&c)) }
+        })
+        .collect()
 }
 
-pub fn pick(loaded: &[(String, u64)], asked: Option<&str>, who: &str) -> Result<(String, u64), String> {
+pub fn pick(loaded: &[Served], asked: Option<&str>, who: &str) -> Result<Served, String> {
     // The model to run on: the one asked for if it serves, the only one that serves, else a refusal that says what to type.
     match (asked, loaded) {
-        (Some(m), _) => loaded.iter().find(|(id, _)| id == m).cloned().ok_or(format!("{m} is not loaded: run goethe load {m}")),
+        (Some(m), _) => loaded.iter().find(|s| s.model == m).cloned().ok_or(format!("{m} is not loaded: run goethe load {m}")),
         (None, []) => Err("no model is loaded: run goethe load MODEL (goethe models lists them)".to_string()),
         (None, [one]) => Ok(one.clone()),
-        (None, many) => Err(format!("several models are loaded ({}): name one: goethe launch {who}", many.iter().map(|(m, _)| m.as_str()).collect::<Vec<_>>().join(", "))),
+        (None, many) => Err(format!("several models are loaded ({}): name one: goethe launch {who}", many.iter().map(|s| s.model.as_str()).collect::<Vec<_>>().join(", "))),
     }
 }
 
@@ -156,15 +175,16 @@ fn on_path(bin: &str) -> bool {
     bin.contains('/') && runnable(Path::new(bin)) || !bin.contains('/') && std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).any(|d| runnable(&d.join(bin)))
 }
 
-pub fn run(home: &Path, a: &Agent, command: &[String], gw: &Gateway, model: &str, ctx: u64, keep_traffic: bool) -> Result<i32, String> {
+pub fn run(home: &Path, a: &Agent, command: &[String], gw: &Gateway, m: &Served, keep_traffic: bool) -> Result<i32, String> {
     // Mints the run's key, runs the child with it in its environment only, and revokes the key when the child is gone (the key outlives a SIGKILLed launch until its 24 h expiry).
+    let (model, ctx) = (m.model.as_str(), m.ctx);
     let bin = if a.bin.is_empty() { command.first().cloned().unwrap_or_default() } else { a.bin.to_string() };
     let rest = if a.bin.is_empty() { command.get(1..).unwrap_or_default() } else { command };
     if !on_path(&bin) {
         return Err(coded(Code::LaunchAgent, format!("{bin} is not on PATH: install it and run again (goethe does not install agents)")));
     }
     let key = EphemeralKey::create(home, &format!("launch-{}-{}", a.name, std::process::id()), model, 24)?;
-    let p = plan(a, gw, &key.token, model, ctx, keep_traffic);
+    let p = plan(a, gw, &key.token, m, keep_traffic);
     eprintln!("launch: {} on {model}, context {ctx} (key launch-{}-{}, removed when it exits)", if a.bin.is_empty() { bin.as_str() } else { a.name }, a.name, std::process::id());
     let mut cmd = std::process::Command::new(&bin);
     cmd.args(&p.args).args(rest).envs(p.env).stdin(std::process::Stdio::inherit());
@@ -186,6 +206,10 @@ pub fn run(home: &Path, a: &Agent, command: &[String], gw: &Gateway, model: &str
 mod tests {
     use super::*;
 
+    fn served(model: &str, ctx: u64, reasoning: bool) -> Served {
+        Served { model: model.into(), ctx, reasoning }
+    }
+
     fn env_of(p: &Plan, k: &str) -> Option<String> {
         p.env.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone())
     }
@@ -202,16 +226,16 @@ mod tests {
         ];
         for (name, env, args, quiet_names) in cases {
             let a = agent(name).unwrap();
-            let p = plan(a, &gw, "k", "org/m", 40000, false);
+            let p = plan(a, &gw, "k", &served("org/m", 40000, true), false);
             env.iter().for_each(|(k, v)| assert_eq!(env_of(&p, k).as_deref(), Some(*v), "{name} {k}"));
             args.iter().for_each(|w| assert!(p.args.iter().any(|x| x.contains(w)), "{name} {w}"));
             quiet_names.iter().for_each(|k| assert!(env_of(&p, k).is_some(), "{name} {k}"));
-            let kept = plan(a, &gw, "k", "org/m", 40000, true);
+            let kept = plan(a, &gw, "k", &served("org/m", 40000, true), true);
             quiet_names.iter().for_each(|k| assert!(env_of(&kept, k).is_none(), "{name} {k} kept"));
             assert!(!kept.args.iter().any(|x| x.contains("analytics") || x.contains("check_for_update")), "{name}");
             assert!(p.args.iter().chain(kept.args.iter()).all(|x| !x.contains('@')), "{name} unfilled placeholder");
         }
-        let p = plan(agent("opencode").unwrap(), &gw, "k", "org/m", 40000, false);
+        let p = plan(agent("opencode").unwrap(), &gw, "k", &served("org/m", 40000, true), false);
         let cfg: serde_json::Value = serde_json::from_str(&env_of(&p, "OPENCODE_CONFIG_CONTENT").unwrap()).unwrap();
         assert_eq!(cfg["provider"]["goethe"]["options"]["baseURL"], "http://127.0.0.1:8443/v1");
         assert_eq!(cfg["provider"]["goethe"]["models"]["org/m"]["limit"]["context"], 40000);
@@ -219,9 +243,19 @@ mod tests {
     }
 
     #[test]
+    fn claude_code_omits_thinking_only_for_a_model_without_reasoning() {
+        let gw = Gateway { root: "http://127.0.0.1:8443", cert: None };
+        let claude = agent("claude").unwrap();
+        for (reasoning, keep, want) in [(true, false, None), (false, false, Some("1")), (false, true, Some("1")), (true, true, None)] {
+            let p = plan(claude, &gw, "k", &served("org/m", 40000, reasoning), keep);
+            assert_eq!(env_of(&p, "CLAUDE_CODE_DISABLE_THINKING").as_deref(), want, "reasoning {reasoning} keep {keep}");
+        }
+    }
+
+    #[test]
     fn the_generic_form_sets_the_standard_client_variables_and_trusts_a_tls_gateway() {
         let gw = Gateway { root: "https://10.0.0.2:8443", cert: Some("/c.crt") };
-        let p = plan(&GENERIC, &gw, "k", "org/m", 8192, false);
+        let p = plan(&GENERIC, &gw, "k", &served("org/m", 8192, true), false);
         for (k, v) in [("OPENAI_BASE_URL", "https://10.0.0.2:8443/v1"), ("OPENAI_API_KEY", "k"), ("ANTHROPIC_BASE_URL", "https://10.0.0.2:8443"), ("ANTHROPIC_AUTH_TOKEN", "k"), ("SSL_CERT_FILE", "/c.crt")] {
             assert_eq!(env_of(&p, k).as_deref(), Some(v), "{k}");
         }
@@ -229,14 +263,29 @@ mod tests {
 
     #[test]
     fn the_model_is_the_asked_one_the_only_one_or_a_refusal_with_the_next_step() {
-        let one = vec![("a/x".to_string(), 4096)];
-        let two = vec![("a/x".to_string(), 4096), ("b/y".to_string(), 8192)];
-        assert_eq!(pick(&one, None, "claude MODEL").unwrap().1, 4096);
-        assert_eq!(pick(&two, Some("b/y"), "claude MODEL").unwrap().1, 8192);
+        let one = vec![served("a/x", 4096, false)];
+        let two = vec![served("a/x", 4096, false), served("b/y", 8192, false)];
+        assert_eq!(pick(&one, None, "claude MODEL").unwrap().ctx, 4096);
+        assert_eq!(pick(&two, Some("b/y"), "claude MODEL").unwrap().ctx, 8192);
         assert!(pick(&[], None, "claude MODEL").unwrap_err().contains("goethe load"));
         assert!(pick(&one, Some("b/y"), "claude MODEL").unwrap_err().contains("goethe load b/y"));
         let e = pick(&two, None, "codex MODEL").unwrap_err();
         assert!(e.contains("a/x") && e.contains("b/y") && e.contains("goethe launch codex MODEL"), "{e}");
+    }
+
+    #[test]
+    fn a_served_model_is_reasoning_as_its_card_says() {
+        let home = tempfile::tempdir().unwrap();
+        let con = crate::db::open(home.path()).unwrap();
+        for (i, (id, card)) in [("a/think", "reasoning = true"), ("b/plain", "reasoning = false"), ("c/flag", "extra_sglang_args = [\"--reasoning-parser\", \"qwen3\"]")].into_iter().enumerate() {
+            let dir = home.path().join(format!("models/m{i}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(crate::install::CARD_FILE), card).unwrap();
+            con.execute("INSERT INTO installed_models (model_id, local_path, architecture, static_vram_gb, kv_bytes_per_token, default_ctx, default_max_conc, default_tp) VALUES (?1, ?2, 'x', 1, 1, 1, 1, 1)", rusqlite::params![id, format!("models/m{i}")]).unwrap();
+            con.execute("INSERT INTO loaded_instances (instance_id, model_id, pid, pgid, internal_port, gpu_indices, allocated_vram_gb_per_gpu, mem_fraction_static, ctx_len, max_conc, status) VALUES (?1, ?2, 1, 1, ?3, '0', 1, 1, 4096, 1, 'RUNNING')", rusqlite::params![format!("i{i}"), id, 30000 + i as i64]).unwrap();
+        }
+        let got: Vec<(String, bool)> = loaded(home.path()).into_iter().map(|s| (s.model, s.reasoning)).collect();
+        assert_eq!(got, [("a/think".into(), true), ("b/plain".into(), false), ("c/flag".into(), true)]);
     }
 
     #[test]
