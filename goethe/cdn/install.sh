@@ -25,8 +25,7 @@ die() {
 }
 
 report_error() {
-  # The row just logged, to Goethe's public error endpoint (as goethe does on a machine without a console login): code, version and
-  # the scrubbed detail, with the OS and CPU arch; nothing that names the machine. GOETHE_NO_ERROR_REPORTS=1 turns it off.
+  # The row just logged, to Goethe's public error endpoint as goethe does without a console login: code, version, scrubbed detail, OS and CPU arch; nothing that names the machine. GOETHE_NO_ERROR_REPORTS=1 turns it off.
   local url="${PLATFORM_URL:-https://goethe.sh}" os arch detail
   [[ "${GOETHE_NO_ERROR_REPORTS:-0}" != 1 ]] && command -v curl >/dev/null 2>&1 || return 0
   [[ "${url}" =~ ^https://[^/?#@]+$ || "${url}" =~ ^http://(localhost|127\.0\.0\.1)(:[0-9]+)?$ ]] || return 0

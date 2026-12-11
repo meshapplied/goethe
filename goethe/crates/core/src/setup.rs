@@ -242,7 +242,7 @@ fn login_question(link: &crate::client::login::Link) -> Option<&'static str> {
     match link {
         Link::Linked { revoked: false, .. } | Link::Unreadable(_) => None,
         Link::Linked { revoked: true, .. } => Some("\nThis node's console login was revoked or has expired. Log in again now?"),
-        Link::NotLinked => Some("\nLog in to the Goethe console now? Logged-in nodes get optimised kernels for supported models."),
+        Link::NotLinked => Some("\nLog in to the Goethe console now? It shows this node's health and usage in your browser; optional, everything else works without it."),
     }
 }
 

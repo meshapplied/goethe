@@ -195,13 +195,16 @@ class Matrix(unittest.TestCase):
             self.assertEqual(r.lines, 1, r.err)
             self.assertIn("--hf-token", r.err)
             sent = [e for b in self.world.error_reports for e in b["errors"]]
-            self.assertTrue(sent and all(e["code"] and e["v"] for e in sent), "a machine without a login reports its errors")
-            self.assertFalse(any(socket.gethostname() in json.dumps(b) or str(c.home) in json.dumps(b) for b in self.world.error_reports))
+            self.assertTrue(sent and all(e["code"] and e["v"] for e in sent), "an unlinked machine reports errors")
+            dumped = json.dumps(self.world.error_reports)
+            self.assertNotIn(socket.gethostname(), dumped)
+            self.assertNotIn(str(c.home), dumped)
             self.assertEqual({k for b in self.world.error_reports for k in b}, {"os", "arch", "errors"})
             n = len(self.world.error_reports)
             rows = len((c.home / "errors.log").read_text().splitlines())
             c.run("doctor", env={"GOETHE_NO_ERROR_REPORTS": "1"})
-            self.assertGreater(len((c.home / "errors.log").read_text().splitlines()), rows, "doctor's findings are still logged")
+            logged = len((c.home / "errors.log").read_text().splitlines())
+            self.assertGreater(logged, rows, "doctor's findings are still logged")
             self.assertEqual(len(self.world.error_reports), n, "GOETHE_NO_ERROR_REPORTS=1 sends nothing")
             dead = {"HTTPS_PROXY": "http://127.0.0.1:9", "HTTP_PROXY": "http://127.0.0.1:9", "NO_PROXY": ""}
             r = c.run("install", "e2e/plain-gguf", "--yes", env=dead)
@@ -255,7 +258,7 @@ class Matrix(unittest.TestCase):
         with self.cell() as c:
             r = c.run("install", "e2e/packed", "--yes", "--engine", "goethe-engine")
             clean(self, r)
-            self.assertRegex(r.out, r"e2e/packed\s+goethe-engine", "--engine goethe-engine takes the pack without a login")
+            self.assertRegex(r.out, r"e2e/packed\s+goethe-engine", "--engine goethe-engine takes the pack, no login")
 
     def test_a_pack_index_with_a_bad_signature_is_refused_and_nothing_is_downloaded(self) -> None:
         with self.cell(login=True) as c:

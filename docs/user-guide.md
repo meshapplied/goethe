@@ -195,6 +195,8 @@ Or add Goethe to a LiteLLM proxy's `config.yaml` as an OpenAI-compatible backend
 
 Open WebUI, LangChain, LlamaIndex, coding assistants and any tool that takes a custom OpenAI or Anthropic endpoint work the same way: set the base URL to `http://127.0.0.1:<port>/v1` on the same machine (no certificate setup needed), or `https://<address>:<port>/v1` for any other address (Anthropic clients: without `/v1`), your Goethe key, and a model name from `goethe api`. For a remote HTTPS address, if a tool can't skip certificate checks, add Goethe's certificate to the system's trusted certificates.
 
+**AI agents:** the goethe folder holds an `AGENTS.md` for coding agents (Claude Code, Codex, Cursor and similar): how to run goethe from a script, call the API, troubleshoot, and answer questions about privacy. Goethe rewrites it on every install and update, so it matches the installed version; point your agent at it, or copy it into your project.
+
 ### Limits
 
 - Each client address can send up to 20 requests per second.

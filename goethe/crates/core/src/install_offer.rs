@@ -1,4 +1,4 @@
-// Pack offer and login decision before download.
+// Pack offer and decision before download, for every machine, logged in or not.
 
 use super::{fallback_allowed, model_dir, read_card_table, InstallOpts, PackChoice, PackDecision, PACK_SKIPPED};
 use crate::hf;

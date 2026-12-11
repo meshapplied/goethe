@@ -394,7 +394,6 @@ pub fn picker_data(home: &Path) -> Result<PickData, String> {
         }
     }
     for o in &packs {
-        // A model with a kernel pack for these GPUs that the catalog does not list: featured too, sized by its pack.
         if rows.iter().any(|r| r.id.eq_ignore_ascii_case(&o.hf_repo)) {
             continue;
         }

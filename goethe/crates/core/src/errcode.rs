@@ -20,7 +20,6 @@ const RUNNING_MARK: &str = "goethed.running";
 pub const REPORTS_OFF: &str = "GOETHE_NO_ERROR_REPORTS";
 const REPORT_RETRY: Duration = Duration::from_secs(600);
 
-// errors.log as last sent from this process (its modified time), and when a send last failed.
 static REPORTED: Mutex<(Option<SystemTime>, Option<Instant>)> = Mutex::new((None, None));
 
 static RECORDED: AtomicBool = AtomicBool::new(false);
@@ -371,9 +370,7 @@ pub fn reports_off() -> bool {
 }
 
 pub fn report_unlinked(home: &Path) {
-    // A machine without a console login sends its unsent rows to the platform's public error endpoint (a linked node sends them with
-    // its heartbeat). Nothing names the machine: code, version, component and the scrubbed detail, with the OS and CPU arch. Cheap to
-    // call often: it reads the log only when it changed, and waits REPORT_RETRY after a failed send. Never fatal, never prints.
+    // A machine without a console login sends its unsent rows (code, version, component, scrubbed detail, OS and CPU arch; nothing that names it) to the platform's public error endpoint; a linked node sends them with its heartbeat. REPORTED keeps errors.log's modified time as last sent and the last failed send, so a call reads the log only when it changed and waits REPORT_RETRY after a failure. Never fatal, never prints.
     if cfg!(test) || reports_off() || crate::client::login::is_linked(home) {
         return;
     }
@@ -391,7 +388,8 @@ pub fn report_unlinked(home: &Path) {
     let Ok(base) = crate::client::link::platform_url() else { return };
     if send(&format!("{base}/api/errors"), &report_body(&rows)) {
         mark_sent(home, &last);
-        *seen = (None, None);
+        seen.0 = None;
+        seen.1 = None;
     } else {
         seen.1 = Some(Instant::now());
     }

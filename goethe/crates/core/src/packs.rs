@@ -1,5 +1,4 @@
-// Kernel-pack pull, for every machine (a logged-in node sends its token so the console counts its downloads). goethe does the network;
-// goethe-engine decides trust (signature, rollback, identity, arch).
+// Kernel-pack pull, for every machine (a logged-in node sends its token so the console counts its downloads); goethe does the network, goethe-engine decides trust (signature, rollback, identity, arch).
 
 use crate::engines::{goethe_engine::{PACK_FILE, PACK_VERIFY}, resolve_python};
 use crate::messages::{NOTHING_DOWNLOADED, ONLY_PACK};
@@ -23,13 +22,13 @@ pub struct HttpBroker {
 }
 
 pub struct Source {
-    // Where packs come from: the platform this machine is linked to, with its node token, else the configured platform without one.
     pub platform_url: String,
     pub(crate) token: Option<String>,
 }
 
 impl Source {
     pub fn of(home: &Path) -> Result<Source, String> {
+        // Where packs come from: the platform this machine is linked to, with its node token, else the configured platform without one.
         match crate::client::link::load_credentials(home) {
             Ok(Some(c)) => Ok(Source { platform_url: c.platform_url, token: Some(c.token.expose().to_string()) }),
             _ => Ok(Source { platform_url: crate::client::link::platform_url()?, token: None }),
@@ -57,8 +56,7 @@ impl HttpBroker {
     }
 
     fn platform(&self, path: &str) -> Result<ureq::Response, String> {
-        // One request to the platform, with the node's token when there is one; a redirect comes back to the caller, which follows it
-        // without the token.
+        // One request to the platform, with the node's token when there is one; a redirect comes back to the caller, which follows it without the token.
         let mut req = Self::agent().get(&format!("{}{path}", self.store));
         if let Some(token) = &self.token {
             req = req.set("Authorization", &format!("Bearer {token}"));

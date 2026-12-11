@@ -1321,17 +1321,21 @@ fn main() {
         }
     };
     if let Err(msg) = &result {
-        // A failure no site coded itself still gets a row; it names the command only, because the message can hold what the user typed.
-        if !goethe_core::errcode::recorded() && !goethe_core::host::needs_yes(msg) {
-            let cmd = args.iter().skip(1).find(|a| !a.starts_with('-')).map_or("goethe", String::as_str);
-            goethe_core::errcode::record(goethe_core::errcode::Code::CmdFailed, cmd);
-        }
+        record_uncoded(&args, msg);
     }
     if goethe_core::errcode::recorded() {
         goethe_core::errcode::report_unlinked(&goethe_home());
     }
     if let Err(msg) = result {
         fail(msg)
+    }
+}
+
+fn record_uncoded(args: &[String], msg: &str) {
+    // A failure no site coded itself still gets a row; it names the command only, because the message can hold what the user typed.
+    if !goethe_core::errcode::recorded() && !goethe_core::host::needs_yes(msg) {
+        let cmd = args.iter().skip(1).find(|a| !a.starts_with('-')).map_or("goethe", String::as_str);
+        goethe_core::errcode::record(goethe_core::errcode::Code::CmdFailed, cmd);
     }
 }
 

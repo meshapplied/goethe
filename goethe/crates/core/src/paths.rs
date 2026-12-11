@@ -160,7 +160,18 @@ pub fn ensure_layout(home: &Path) -> std::io::Result<()> {
     if !marker.exists() {
         std::fs::write(&marker, "goethe home\n")?;
     }
+    write_agents_md(home);
     Ok(())
+}
+
+pub const AGENTS_MD: &str = include_str!("../../../cdn/AGENTS.md");
+
+fn write_agents_md(home: &Path) {
+    // <home>/AGENTS.md: how an AI agent operates goethe, from this build, so install, update and goethed's start keep it current; best effort, a read-only or full disk never fails the caller.
+    let path = home.join("AGENTS.md");
+    if std::fs::read_to_string(&path).ok().as_deref() != Some(AGENTS_MD) {
+        let _ = std::fs::write(&path, AGENTS_MD);
+    }
 }
 
 pub fn validate_model_id(model_id: &str) -> Result<(), String> {
@@ -371,5 +382,16 @@ mod tests {
     #[test]
     fn shell_quote_escapes_single_quotes() {
         assert_eq!(shell_quote("/a b/it's"), r"'/a b/it'\''s'");
+    }
+
+    #[test]
+    fn the_layout_writes_agents_md_and_brings_a_stale_one_up_to_date() {
+        let h = tempfile::tempdir().unwrap();
+        super::ensure_layout(h.path()).unwrap();
+        assert_eq!(std::fs::read_to_string(h.path().join("AGENTS.md")).unwrap(), super::AGENTS_MD);
+        std::fs::write(h.path().join("AGENTS.md"), "old").unwrap();
+        super::ensure_layout(h.path()).unwrap();
+        assert_eq!(std::fs::read_to_string(h.path().join("AGENTS.md")).unwrap(), super::AGENTS_MD);
+        assert!(super::AGENTS_MD.contains("GOETHE_NO_ERROR_REPORTS") && AGENTS_MD.contains("end-to-end encrypted"));
     }
 }
