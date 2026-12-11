@@ -32,7 +32,12 @@ pub(crate) fn ensure_table(con: &Connection) -> rusqlite::Result<()> {
 }
 
 fn allowed(ip: IpAddr) -> bool {
-    crate::netif::network_of(ip) != "public"
+    // Loopback or a private network; public and link-local (169.254/16, fe80::/10, which the gateway's labels count as lan) are refused.
+    let link_local = match ip.to_canonical() {
+        IpAddr::V4(a) => a.is_link_local(),
+        IpAddr::V6(a) => a.segments()[0] & 0xffc0 == 0xfe80,
+    };
+    !link_local && crate::netif::network_of(ip) != "public"
 }
 
 pub fn addrs(netloc: &str) -> io::Result<Vec<SocketAddr>> {
@@ -302,7 +307,8 @@ mod tests {
         }
         assert!(reach("http://203.0.113.7:8000").is_err());
         for (netloc, ok) in [("127.0.0.1:1", true), ("10.1.2.3:1", true), ("172.16.0.9:1", true), ("192.168.0.1:1", true), ("100.64.1.2:1", true), ("[fd12::1]:1", true),
-            ("[::1]:1", true), ("localhost:1", true), ("203.0.113.7:1", false), ("8.8.8.8:1", false), ("0.0.0.0:1", false), ("[2001:db8::1]:1", false)] {
+            ("[::1]:1", true), ("localhost:1", true), ("203.0.113.7:1", false), ("8.8.8.8:1", false), ("0.0.0.0:1", false), ("[2001:db8::1]:1", false), ("169.254.1.1:1", false), ("[fe80::1]:1", false),
+            ("[::ffff:169.254.1.1]:1", false)] {
             assert_eq!(addrs(netloc).is_ok(), ok, "{netloc}");
         }
     }

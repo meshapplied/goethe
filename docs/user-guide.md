@@ -367,7 +367,7 @@ goethe attach ollama --url http://127.0.0.1:11434
 goethe models alias set qwen ollama/qwen3:1.7b       # optional short name
 ```
 
-- Each model the engine lists is served as `<name>/<model>`, only on the API routes the engine answers; another route is refused with `upstream_route`.
+- Each model the engine lists is served as `<name>/<model>`, only on the API routes the engine answers; another route is refused with `upstream_route`. The model list is read at attach: a model the engine serves later needs `goethe detach ollama` and `goethe attach` again.
 - The engine must answer plain http without an API key, on this machine or a private network. Bind it to 127.0.0.1, so clients reach it only through Goethe; `goethe attach` and `goethe doctor` warn when it also listens on a network address.
 - Goethe does not start, stop, size or update the engine. `goethe ps` shows it `UP` or `DOWN`; requests to an engine that stopped get `upstream_down` until it answers again. Attachments stay across `goethe down` and `up`.
 - `goethe detach ollama` takes it off the gateway again.

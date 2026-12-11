@@ -246,9 +246,9 @@ goethe models alias set qwen ollama/qwen3:1.7b
 | Option | Description |
 |---|---|
 | `<name>` | A name for the engine (letters, digits, `.`, `_`, `-`) |
-| `--url <url>` | Where it listens: `http://` on this machine or a private network (10/8, 172.16/12, 192.168/16, 100.64/10, fc00::/7); a public address is refused |
+| `--url <url>` | Where it listens: `http://` on this machine or a private network (10/8, 172.16/12, 192.168/16, 100.64/10, fc00::/7); a public or link-local address is refused |
 
-The engine must run without an API key: one that answers 401 or 403 is refused (`UPSTREAM_KEY`). Bind it to 127.0.0.1 so clients reach it only through goethe; attach and `goethe doctor` warn when it also listens on a network address. A name or model id already in use is refused. An engine that stops answering shows `DOWN` in `goethe ps` and requests get `upstream_down`; once it answers again it serves again, with no new attach. Attachments survive `goethe down` and `up`. To pick up models the engine gained later, detach and attach again.
+The engine must run without an API key: one that answers 401 or 403 is refused (`UPSTREAM_KEY`). Bind it to 127.0.0.1 so clients reach it only through goethe; attach and `goethe doctor` warn when it also listens on a network address. A name or model id already in use is refused. An engine that stops answering shows `DOWN` in `goethe ps` and requests get `upstream_down`; once it answers again it serves again, with no new attach. Attachments survive `goethe down` and `up`. The model list is read at attach: a model the engine serves later needs `goethe detach <name>` and `goethe attach` again.
 
 ### `goethe detach <name>`
 

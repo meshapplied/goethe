@@ -55,7 +55,7 @@ const ATTACH_HELP: &str = "Put an engine you run yourself behind the gateway:
 \t→ goethe attach ollama --url http://127.0.0.1:11434
 \t→ goethe attach vllm --url http://127.0.0.1:8000
 
-Each model it lists at /v1/models is served as NAME/model (ollama/qwen3:1.7b); an alias can shorten it. Only the API routes it answers are served. The engine must answer plain http without an API key, on this machine or a private network; bind it to 127.0.0.1 so clients reach it only through goethe. goethe ps shows whether it is up; goethe detach NAME takes it off again.";
+Each model it lists at /v1/models is served as NAME/model (ollama/qwen3:1.7b); an alias can shorten it. Only the API routes it answers are served. The engine must answer plain http without an API key, on this machine or a private network; bind it to 127.0.0.1 so clients reach it only through goethe. goethe ps shows whether it is up; goethe detach NAME takes it off again. The model list is read at attach: a model the engine serves later needs goethe detach NAME and goethe attach again.";
 
 const LEARN_HELP: &str = "A session keeps what compaction would drop: the user's rules and corrections, facts from chat, the goal, decisions and mistakes. A small note goes into the prompt after each compaction. Sessions are told apart by the client's X-Session-Id header.
 
