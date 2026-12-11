@@ -222,7 +222,7 @@ mod tests {
         let mut body = resp.into_body();
         let mut buf = Vec::new();
         let hello = next_line(&mut body, &mut buf).await;
-        assert_eq!(hello, json!({"type": "hello", "schema": "goethe.state.v1", "node_id": "n1", "install_hash": "h1", "goethe_version": env!("CARGO_PKG_VERSION"), "proto": 1}));
+        assert_eq!(hello, json!({"type": "hello", "schema": "goethe.state.v1", "node_id": "n1", "install_hash": "h1", "goethe_version": env!("CARGO_PKG_VERSION"), "proto": 2}));
         let live = next_line(&mut body, &mut buf).await;
         assert_eq!(live["type"], "live", "only live load follows the hello: {live}");
         assert_eq!(

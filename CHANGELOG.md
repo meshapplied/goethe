@@ -5,6 +5,7 @@
 - Optimised kernel packs install on every machine, logged in or not; `goethe login` is no longer asked for. Models with a pack for this machine's GPUs are listed first under Featured models in `goethe models` and the install menu.
 - A machine without a console login sends its error rows (code, version, part, one scrubbed line, OS and CPU arch; nothing that names it) to goethe.sh, and so does the installer when it fails. `GOETHE_NO_ERROR_REPORTS=1` turns it off.
 - The goethe folder holds an `AGENTS.md` for AI agents: running goethe from a script, the API, troubleshooting and the privacy facts. Every install and update rewrites it.
+- A node checks the client's key on every request the console's router forwards, and says so in its connection hello (protocol 2). The router sends API traffic only to nodes that do, so nodes on 0.3.x keep their console connection but get no routed requests.
 
 ## 0.3.9 (2026-11-29)
 
