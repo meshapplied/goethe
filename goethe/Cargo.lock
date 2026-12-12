@@ -612,7 +612,7 @@ dependencies = [
 
 [[package]]
 name = "goethe"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "clap",
  "clap_complete",
@@ -626,7 +626,7 @@ dependencies = [
 
 [[package]]
 name = "goethe-core"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "base64",
  "chrono",
@@ -664,7 +664,7 @@ dependencies = [
 
 [[package]]
 name = "goethed"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "goethe-core",
  "goethe-proto",
