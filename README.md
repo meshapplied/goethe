@@ -3,7 +3,7 @@
 </h1>
 
 <p align="center">
-  <img alt="NVIDIA CUDA 12.8 or newer" src="https://img.shields.io/badge/NVIDIA%20CUDA-%E2%89%A5%2012.8-76B900?logo=nvidia&logoColor=white">
+  <img alt="NVIDIA driver 580 or newer (535 for data-center GPUs)" src="https://img.shields.io/badge/NVIDIA%20driver-%E2%89%A5%20580%20(535%20data%20center)-76B900?logo=nvidia&logoColor=white">
   <a href="docs/pack-coverage.md"><img alt="GPU architecture coverage" src="https://img.shields.io/badge/arch-coverage-76B900"></a>
   <img alt="Written in Rust" src="https://img.shields.io/badge/language-Rust-B7410E?logo=rust&logoColor=white">
   <a href="LICENSE"><img alt="Apache 2.0 license" src="https://img.shields.io/badge/license-Apache%202.0-blue"></a>
@@ -45,9 +45,14 @@ goethe start    # quick setup: install a model, serve it and open the gateway
 Anything that speaks the OpenAI, Anthropic or LiteLLM API can use it right away, all at the same address: the OpenAI and Anthropic SDKs, LiteLLM, LangChain, LlamaIndex, Open WebUI, coding agents such as Claude Code, Codex and OpenCode (set a base URL and a key), or plain `curl`.
 
 ```python
+import httpx
 from openai import OpenAI
 
-client = OpenAI(base_url="https://<your-goethe-address>:8443/v1", api_key="goethe_sk_...")  # from goethe api keys create, shown once
+client = OpenAI(
+    base_url="https://<your-goethe-address>:8443/v1",
+    api_key="goethe_sk_...",  # from goethe api keys create, shown once
+    http_client=httpx.Client(verify=False),  # Goethe's own certificate; or verify="/path/to/server.crt"
+)
 reply = client.chat.completions.create(
     model="nvidia/Llama-3.1-8B-Instruct-NVFP4",
     messages=[{"role": "user", "content": "Hello!"}],
@@ -58,7 +63,7 @@ print(reply.choices[0].message.content)
 ## Why Goethe
 
 - **Easy to serve.** Every model you load is served at the same URL; a request picks its model by name.
-- **Kernel packs.** Optimized kernels per model and GPU, checked on the GPU before they ship: today 6 models on RTX 50-series ([coverage](docs/pack-coverage.md)), more added model by model. Every other model runs on SGLang or llama.cpp, chosen for you.
+- **Kernel packs.** Optimized kernels per model and GPU, checked on the GPU before they ship: today 5 models on RTX 50-series ([coverage](docs/pack-coverage.md)), more added model by model. Every other model runs on SGLang or llama.cpp, chosen for you.
 - **Engines.** Goethe runs SGLang and llama.cpp and names the engine on every load; goethe-engine is the thin, general serving core we are building in the open for kernel packs.
 - **Private by default.** Nothing reaches the API until you allow it. Keys are stored only as hashes; rate-limit, expire, scope, renew or revoke them at any time.
 - **Measured.** `goethe metrics` shows requests, tokens, time to first token, decode speed and GPU use per model and key, kept on the machine.

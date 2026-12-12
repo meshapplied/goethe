@@ -216,7 +216,7 @@ Chat screen: the model on the top line, the conversation from the top row down (
 
 Runs a coding agent (`claude`, `codex` or `opencode`) on a loaded model, or any command with `goethe launch [MODEL] -- COMMAND`. One line on stderr names the agent, the model, its context and the run's key, then the agent runs as a child and its exit code is passed through. Agents are not installed by goethe; one that is not on PATH is refused.
 
-Without MODEL: the one loaded model; a pick list on a terminal when several are loaded; otherwise exit 2 naming them. With none loaded it exits 2 and says `goethe load MODEL`. MODEL is an id or an alias.
+Without MODEL: the one loaded model; a pick list on a terminal when several are loaded; otherwise exit 2 naming them. With none loaded it exits 2 and says `goethe load MODEL`. MODEL is an id or an alias. Models added with `goethe attach` cannot be used: launch runs only on models goethe loaded itself.
 
 Each launch makes an API key of its own, valid for that model only and for 24 hours, handed to the child through its environment (never printed or stored) and deleted when the child exits, whether it finished, was interrupted or crashed. If `goethe launch` is killed with SIGKILL the key stays until it expires; `goethe api keys` lists it as `launch-AGENT-PID` and `goethe api keys revoke` removes it.
 

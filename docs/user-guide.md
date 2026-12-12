@@ -200,7 +200,7 @@ Open WebUI, LangChain, LlamaIndex, coding assistants and any tool that takes a c
 
 ### Limits
 
-- Each client address can send up to 20 requests per second.
+- Each client address can send up to 100 requests per second (bursts up to twice that).
 - Each key has its own per-minute limit, set with `--rpm`.
 - Request bodies can be up to 10 MB.
 - When a model unloads, requests in progress finish first; new requests get `503` with a `Retry-After` header.
