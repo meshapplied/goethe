@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 (2026-12-12)
 
 - `goethe attach NAME --url URL` serves an engine you run yourself (vLLM, SGLang, llama-server, Ollama) through the gateway, with its keys, limits, metrics and aliases; `goethe detach NAME` takes it off. Only plain http to this machine or a private network is accepted, the engine must not ask for a key, and client keys never reach it.
 - `goethe launch claude|codex|opencode [MODEL] [-- ARGS]` runs a coding agent on a loaded model, and `goethe launch [MODEL] -- COMMAND` any command, with an API key of its own (that model only, 24 hours, in the child's environment only, deleted when it exits) and the agent's telemetry and auto-update off.
