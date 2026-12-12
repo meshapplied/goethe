@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.1 (2026-12-12)
 
 - Remote commands from the console are one switch, on by default: `goethe remote off` refuses every console command and `goethe remote on` turns them back on (also on nodes that had every kind off under 0.4.0 and older). `goethe remote allow KIND` and `deny KIND` are gone. Every command still needs a pinned passkey or browser key whose cap covers it.
 - The console can now run the models catalog, doctor, install (with download progress, and a cancel that keeps the partial download), remove, expose, allow, share and share stop, update and pack rollback on a node, each through the same code as the goethe command it shows; the node reports which actions it runs. A remote update answers before goethed restarts on the new version. Remote API key creation takes the requests-per-minute limit.
