@@ -642,8 +642,25 @@ async fn routed(m: MuxRef, req: Request<Incoming>, r: Routed) -> Response<MuxBod
     if let Ok(v) = HeaderValue::from_str(&rid) {
         resp.headers_mut().insert(X_REQUEST_ID, v);
     }
-    let (parts, body) = resp.into_parts();
-    Response::from_parts(parts, body.with_trailers(async move { rx.await.ok().map(Ok) }).boxed())
+    let (mut parts, body) = resp.into_parts();
+    parts.headers.remove(CONTENT_LENGTH);
+    Response::from_parts(parts, Unsized(body.with_trailers(async move { rx.await.ok().map(Ok) }).boxed()).boxed())
+}
+
+struct Unsized<B>(B);
+
+impl<B: Body + Unpin> Body for Unsized<B> {
+    type Data = B::Data;
+    type Error = B::Error;
+
+    fn poll_frame(mut self: Pin<&mut Self>, cx: &mut Context) -> Poll<Option<Result<Frame<B::Data>, B::Error>>> {
+        // A routed answer of known length too goes out without one, so it can end with the goethe-usage trailer: a fixed-length body is done after its last byte, and the relay to the client never reads the trailer that follows.
+        Pin::new(&mut self.0).poll_frame(cx)
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.0.is_end_stream()
+    }
 }
 
 fn modality(path: &str) -> &'static str {
@@ -2468,6 +2485,25 @@ data: {\"error\":{\"message\":\"context too long\",\"type\":\"BadRequestError\",
         assert!(*n == 1 && (50..600_000).contains(ms), "router_ms {ms}");
         let missing = c.send_request(Request::post("http://node/v1/nope").body(Full::new(Bytes::new())).unwrap()).await.unwrap();
         assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn a_routed_reply_not_streamed_goes_without_a_length_and_ends_with_the_usage_trailer() {
+        let w = key_world("routed-whole").await;
+        let mut c = routed_client(&w).await;
+        let req = Request::post("http://node/v1/chat/completions")
+            .header(AUTHORIZATION, format!("Bearer {}", w.node_key.1))
+            .header(goethe_proto::INSTANCE_HEADER, "i-1")
+            .body(Full::new(Bytes::from_static(br#"{"model":"org/routed","stream":false}"#)))
+            .unwrap();
+        let resp = c.send_request(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert!(resp.headers().get(CONTENT_LENGTH).is_none(), "{:?}", resp.headers());
+        let got = resp.into_body().collect().await.unwrap();
+        let usage = got.trailers().and_then(|t| t.get(goethe_proto::USAGE_TRAILER)).and_then(|v| v.to_str().ok()).and_then(goethe_proto::Usage::parse).expect("a whole reply ends with the usage trailer too");
+        assert_eq!((usage.prompt, usage.completion), (7, 2));
+        let body: Value = serde_json::from_slice(&got.to_bytes()).unwrap();
+        assert_eq!(body["choices"][0]["message"]["content"], "Hi");
     }
 
     #[tokio::test]

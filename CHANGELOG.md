@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Remote commands from the console are one switch, on by default: `goethe remote off` refuses every console command and `goethe remote on` turns them back on (also on nodes that had every kind off under 0.4.0 and older). `goethe remote allow KIND` and `deny KIND` are gone. Every command still needs a pinned passkey or browser key whose cap covers it.
+- The console can now run the models catalog, doctor, install (with download progress, and a cancel that keeps the partial download), remove, expose, allow, share and share stop, update and pack rollback on a node, each through the same code as the goethe command it shows; the node reports which actions it runs. A remote update answers before goethed restarts on the new version. Remote API key creation takes the requests-per-minute limit.
+- A node linked before the console recorded install keys sends its key and waits for the workspace owner to approve it in the console; `goethe status` shows the key's fingerprint meanwhile, and the node pins the approver's key once their signature verifies.
+- One `goethe update` now brings everything to the new release: the new goethe updates goethe-engine and the kernel packs by its own pins. A new goethed started by an older updater restarts an nginx that runs the previous binary or config (the gateway could keep serving TLS on loopback until `goethe down && goethe up`), and brings an older goethe-engine to its pin in the background.
+- Requests the console's router forwards that are not streamed now report their token usage too.
+
 ## 0.4.0 (2026-12-12)
 
 - `goethe attach NAME --url URL` serves an engine you run yourself (vLLM, SGLang, llama-server, Ollama) through the gateway, with its keys, limits, metrics and aliases; `goethe detach NAME` takes it off. Only plain http to this machine or a private network is accepted, the engine must not ask for a key, and client keys never reach it.

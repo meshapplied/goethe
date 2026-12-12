@@ -220,6 +220,7 @@ async fn main() {
     }
     eprintln!("goethed listening on {}", sock.display());
     goethe_core::autostart::spawn_restore_background();
+    goethe_core::engine_heal::spawn(&home);
     let stream = heartbeat::spawn(home.clone());
     if let Some(m) = mux::running() {
         tokio::spawn(goethe_core::client::connect::run(home.clone(), mux::gateway(m), stream));

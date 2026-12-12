@@ -41,6 +41,8 @@ pub struct Instance {
 pub struct Remote {
     pub policy: Policy,
     pub trust: Vec<TrustEntry>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub actions: Vec<String>,
 }
 
 #[cfg(test)]

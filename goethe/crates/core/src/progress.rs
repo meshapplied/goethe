@@ -9,6 +9,18 @@ use std::time::{Duration, Instant};
 
 pub const INTERVAL: Duration = Duration::from_secs(5);
 pub static NET_BYTES: AtomicU64 = AtomicU64::new(0);
+pub const PCT_ENV: &str = "GOETHE_PROGRESS_LINES";
+pub const PCT_PREFIX: &str = "goethe-progress ";
+
+pub fn pct_line(done: u64, total: Option<u64>) -> Option<String> {
+    // The machine-readable line a remote install reads for its percent ("goethe-progress 38"), when the size is known.
+    let t = total.filter(|t| *t > 0)?;
+    Some(format!("{PCT_PREFIX}{}", done.min(t) * 100 / t))
+}
+
+pub fn parse_pct(line: &str) -> Option<u8> {
+    line.trim().strip_prefix(PCT_PREFIX)?.parse::<u8>().ok().filter(|p| *p <= 100)
+}
 
 pub struct Counted<R>(pub R);
 
@@ -103,6 +115,7 @@ impl Ticker {
         let handle = thread::spawn(move || {
             let (mut last, mut at, began) = (done(), Instant::now(), Instant::now());
             let compact = crate::step::compact();
+            let pct_lines = std::env::var_os(PCT_ENV).is_some();
             let started = move |now: u64| now > total.map_or(0, |t| t / 100);
             let shown = |now: u64, rate: f64| match &waiting {
                 Some(w) if compact && !started(now) => w.clone(),
@@ -119,6 +132,9 @@ impl Ticker {
                 let now = done();
                 let rate = now.saturating_sub(last) as f64 / at.elapsed().as_secs_f64();
                 say(shown(now, rate));
+                if let Some(p) = pct_line(now, total).filter(|_| pct_lines) {
+                    eprintln!("{p}");
+                }
                 (last, at) = (now, Instant::now());
             }
             if compact {
@@ -219,6 +235,17 @@ pub fn end_line() {
 mod tests {
     use super::*;
     use std::sync::Mutex;
+
+    #[test]
+    fn percent_lines_round_trip_and_need_a_known_size() {
+        assert_eq!(pct_line(380, Some(1000)).as_deref(), Some("goethe-progress 38"));
+        assert_eq!(pct_line(2000, Some(1000)).as_deref(), Some("goethe-progress 100"), "never past 100");
+        assert_eq!(pct_line(5, None), None);
+        assert_eq!(pct_line(5, Some(0)), None);
+        assert_eq!(parse_pct("goethe-progress 38\n"), Some(38));
+        assert_eq!(parse_pct("goethe-progress 101"), None);
+        assert_eq!(parse_pct("org/m: 1 GB of 4 GB"), None);
+    }
 
     #[test]
     fn the_line_has_sizes_rate_and_eta() {

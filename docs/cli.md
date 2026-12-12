@@ -514,6 +514,8 @@ Installs the latest Goethe. Loaded models keep serving. It then checks the kerne
 | `goethe update engine` | Update only the installed engines |
 | `goethe update rollback` | Put the previous kernel pack of every model that has one back |
 
+When `goethe update` replaces goethe and goethed, the new goethe then brings goethe-engine and the kernel packs to its own pins (`goethe update engine`), so one run ends fully current. A new goethed also heals what an older updater left behind on its first start: it restarts an nginx master that still runs the previous nginx binary or a config rendered by the previous template (a reload alone could keep the old config), and when the installed goethe-engine is not the version it pins it runs `goethe update engine --yes` in the background, with its lines in `goethe logs goethed`.
+
 CLI help text stays the source of truth for flags and examples. A later pass can regenerate the command tables from clap while keeping the prose paragraphs above hand-written.
 
 | Option | Description |
@@ -558,6 +560,12 @@ Linking is optional. A node that is not linked never sends heartbeats or analyti
 goethed keeps a usage log whether or not the node is linked. It holds counts and timings only, never a prompt, a reply or the text of a token. Every 5 seconds (10 on a Mac) it samples each GPU (utilisation, memory-bandwidth use, VRAM used by Goethe and by other processes, power and its limit, temperature, throttle reasons; on a Mac the GPU's busy % and memory in use) and the host (CPU %, RAM, free disk under `GOETHE_HOME/models`, and on a Mac the memory pressure level). Each finished request adds to its model's row for that clock minute: the requests by outcome (ok, client error, server error, rate-limited, cancelled), prompt and generated token counts, a latency and a time-to-first-token histogram, and the decode speed. The gateway streams every generation request (chat, completions, Anthropic messages, Responses) from the engine, so each reply is timed the same way: time to first token, and decode speed from the first to the last token. A request the client did not stream gets the reply rebuilt into the one body a non-streaming call returns. Token counts are the ones the engine reports; on the OpenAI routes the gateway asks for them (`stream_options.include_usage`) and passes the extra usage chunk on only to a client that asked for it.
 
 Rows are per clock minute, kept 48 hours, and are rolled into hourly rows kept 90 days: counts are added, hardware readings keep their mean and peak. A minute with no requests has no model row. The tables (`usage_*`, `gpu_*`, `host_*`) live in `GOETHE_HOME/state.db` and take a few MB at most. A linked node adds the minute rows the console has not confirmed yet to its heartbeat (`usage`, per model, GPU and host, never per API key); per-key totals stay local.
+
+### Remote commands
+
+Signed console commands run on a linked node by default. `goethe remote off` refuses every one of them (the console then shows `Remote commands are off on this node (goethe remote on turns them on).`), `goethe remote on` turns them back on, and `goethe remote` shows the switch and the pinned keys. A command still runs only when a pinned passkey or browser key whose cap covers it signed it, for this node and within its time window. The node tells the console which actions it runs (the snapshot's `remote.actions`): status, logs, models catalog, doctor, install (with download progress; a cancel stops it like ^C and keeps the partial download), remove, load, unload, GPUs, API keys, expose, allow, share and share stop, update and pack rollback, and pinning keys. Each runs the same code as the goethe command the console shows for it. A remote `goethe update` answers once everything is staged, then goethed restarts on the new version.
+
+A node linked before the console recorded install keys sends its key when the heartbeat says it is missing; `goethe status` shows `Console: install key waiting for approval in the console (fingerprint ...)` until the workspace owner approves it in the console with a passkey or browser key. The node pins the approver's key only when their signature over this node's install key verifies, as at link time.
 
 ### `goethe login`
 

@@ -88,6 +88,11 @@ pub fn link_challenge(device_code_hash: &str, install_hash: &str) -> [u8; 32] {
     sha256(format!("goethe-link-v1\n{device_code_hash}\n{install_hash}").as_bytes())
 }
 
+pub fn install_key_challenge(node_id: &str, install_hash: &str) -> [u8; 32] {
+    // What the workspace owner signs to approve the install key of a node linked without one: the link challenge with its own label, bound to the node id (lowercase UUID text) instead of a device code.
+    sha256(format!("goethe.install_key.v1\n{}\n{install_hash}", node_id.to_ascii_lowercase()).as_bytes())
+}
+
 pub fn pair_challenge(key_id: &str, public_key: &str, user_id: &str, cap: Kind) -> [u8; 32] {
     // What a person signs in the console to hand an unattended node their passkey with this cap.
     sha256(format!("goethe-pair-v1\n{key_id}\n{public_key}\n{user_id}\n{}", cap.name()).as_bytes())
@@ -142,6 +147,19 @@ mod tests {
         let a = pk.assert(&c, RP_ID, CONSOLE_ORIGIN, true);
         assert!(verify(&a, KeyKind::Passkey, &pk.public_key_b64(), &c, RP_ID, CONSOLE_ORIGIN));
         assert!(!verify(&a, KeyKind::Passkey, &pk.public_key_b64(), &link_challenge("dch", "other"), RP_ID, CONSOLE_ORIGIN));
+    }
+
+    #[test]
+    fn the_install_key_challenge_matches_the_shared_vector() {
+        // The fixed vector goethe-web's test uses too; both print the challenge so the two can be compared.
+        let install_pub = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8";
+        let install_hash = crate::install_hash(&unb64(install_pub).unwrap());
+        let c = install_key_challenge("6f1c2b0e-0000-4000-8000-0000000e2e41", &install_hash);
+        println!("install_key_challenge vector: install_hash {install_hash} challenge {}", b64(&c));
+        assert_eq!(install_hash, "630dcd2966c4336691125448bbb25b4ff412a49c732db2c8abc1b8581bd710dd");
+        assert_eq!(b64(&c), "chV77lJQOgfGzJufHp07ypCnN3tt8_aoVD18LKzc4fo");
+        assert_eq!(install_key_challenge("6F1C2B0E-0000-4000-8000-0000000E2E41", &install_hash), c, "the node id is read lowercase");
+        assert_ne!(c, link_challenge("6f1c2b0e-0000-4000-8000-0000000e2e41", &install_hash), "never valid as a link approval");
     }
 
     #[test]

@@ -995,11 +995,38 @@ pub fn stop(home: &Path) {
     let _ = fs::remove_file(record_path(home));
 }
 
+fn rendered(home: &Path) -> Vec<Option<Vec<u8>>> {
+    let dir = nginx_prefix(home);
+    ["nginx.conf", "goethe_gateway.conf"].iter().map(|f| fs::read(dir.join(f)).ok()).collect()
+}
+
+fn same_binary(pid: i32, bin: &Path) -> bool {
+    // Whether a running master executes this very file: the same inode, which a swapped (renamed over) binary no longer is.
+    use std::os::unix::fs::MetadataExt;
+    match (fs::metadata(format!("/proc/{pid}/exe")), fs::metadata(bin)) {
+        (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+        _ => !cfg!(target_os = "linux"),
+    }
+}
+
+pub(crate) fn restart_adopted(binary_same: bool, config_changed: bool) -> bool {
+    // A master left by an older goethed is restarted, not reloaded, when it runs another nginx binary or its config was rendered by another template: an old binary may refuse the new config on reload and keep serving the old one.
+    !binary_same || config_changed
+}
+
 fn start_locked(home: &Path) -> Result<(), String> {
-    // Render configs, then hot-reload a verified live master (ours, or one a previous goethed left) or spawn one.
-    write_configs(home, &nginx_bin(home))?;
-    if verified_master(home).is_some() {
-        return apply_locked(home);
+    // Render configs, then hot-reload a verified live master (ours, or one a previous goethed left) whose binary and config are current, restart one that is not, or spawn one.
+    let before = rendered(home);
+    let bin = nginx_bin(home);
+    write_configs(home, &bin)?;
+    if let Some(pid) = verified_master(home) {
+        let (binary_same, changed) = (same_binary(pid, &bin), rendered(home) != before);
+        if !restart_adopted(binary_same, changed) {
+            return apply_locked(home);
+        }
+        let why = if binary_same { "its config was rendered by another goethe" } else { "it runs another nginx binary" };
+        log_gateway(home, &format!("restarting the nginx master {pid} left by the previous goethed: {why}"));
+        eprintln!("gateway: restarting nginx ({why})");
     }
     spawn_private(home)
 }
@@ -1083,6 +1110,15 @@ mod tests {
             assert_eq!(sockaddr_ip(p.cast()), Some("2001:db8::1".parse().unwrap()), "offset {at}");
         }
         assert_eq!(sockaddr_ip(std::ptr::null()), None);
+    }
+
+    #[test]
+    fn an_adopted_master_is_restarted_when_its_binary_or_config_is_not_current() {
+        assert!(!restart_adopted(true, false), "same binary, same config: reload");
+        assert!(restart_adopted(false, false), "a swapped binary");
+        assert!(restart_adopted(true, true), "an older template's config");
+        assert!(same_binary(std::process::id() as i32, &std::env::current_exe().unwrap()));
+        assert!(!same_binary(std::process::id() as i32, Path::new("/bin/sh")));
     }
 
     #[test]

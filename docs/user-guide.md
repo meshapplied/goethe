@@ -281,6 +281,7 @@ Models that were loaded when Goethe stopped come back when it starts again, incl
 | `goethe completion install` | Tab completion for bash, zsh or fish: commands, models, keys, GPUs |
 | `goethe login` | Optional: link this node to the Goethe console to see its health there (`--authkey` without a browser) |
 | `goethe logout` | Unlink it again |
+| `goethe remote off` | Refuse every signed console command on this node (`goethe remote on` turns them back on; on by default) |
 
 ## Add models
 

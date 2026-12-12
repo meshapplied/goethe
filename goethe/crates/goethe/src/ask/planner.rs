@@ -654,7 +654,7 @@ fn present(text: &str, catalog: &CliCatalog) -> String {
 }
 
 fn named_here<'a>(word: &str, text: &str, catalog: &'a CliCatalog, world: &World) -> Vec<&'a IntentCard> {
-    // The commands a word names, only those that take a value of a known shape the request gives, when some do ("deny gpu2" names gpu deny, not remote deny, whose kinds hold no GPU); a guessed name ("remove goethe" as an alias) is no such value.
+    // The commands a word names, only those that take a value of a known shape the request gives, when some do ("deny gpu2" names gpu deny, whose value is a GPU); a guessed name ("remove goethe" as an alias) is no such value.
     let named = named_by(word, catalog);
     let given = super::slots::typed_values(text, world);
     let fit: Vec<&IntentCard> = named.iter().copied().filter(|c| {
