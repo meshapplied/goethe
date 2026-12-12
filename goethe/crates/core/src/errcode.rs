@@ -181,7 +181,7 @@ impl Code {
             Code::RemoteSig => ("The command's signature did not verify on the node.", "Send it again from the console, signed by a key pinned on this node."),
             Code::RemoteKeyUnknown => ("The signer's key is not pinned on this node.", "Pin it: link the node from that person's console session, or use a pairing from the console."),
             Code::RemoteKeyCap => ("The signer's key is pinned with a lower capability than the action needs.", "Have a person with the right capability send it."),
-            Code::RemotePolicy => ("This node has not enabled this kind of command.", "On the node, enable the command kind for remote use."),
+            Code::RemotePolicy => ("Remote commands are off on this node.", "On the node, run goethe remote on."),
             Code::RemoteExpired => ("The command expired before it reached the node, or the clocks disagree.", "Check the clocks, then send it again."),
             Code::RemoteReplay => ("A command id was used again with a different body; it was refused.", "Send it again from the console (a new id)."),
             Code::RemoteBusy => ("The node is already running a command of this kind.", "Wait for it to finish."),

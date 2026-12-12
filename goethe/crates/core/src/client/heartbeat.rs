@@ -39,6 +39,7 @@ pub struct Worker {
     stream_url: Option<String>,
     last_note: Option<String>,
     refused_key: Option<u64>,
+    install_key: crate::client::install_key::Registrar,
     seed: u64,
 }
 
@@ -54,7 +55,7 @@ impl Worker {
             .map(|d| d.as_nanos() as u64)
             .unwrap_or(1)
             ^ ((std::process::id() as u64) << 32);
-        Worker { home, collector, client: None, failures: 0, last_loaded: None, server_interval: None, stream_url: None, last_note: None, refused_key: None, seed: seed | 1 }
+        Worker { home, collector, client: None, failures: 0, last_loaded: None, server_interval: None, stream_url: None, last_note: None, refused_key: None, install_key: Default::default(), seed: seed | 1 }
     }
 
     pub fn step(&mut self, reason: Reason) -> (Outcome, Duration) {
@@ -93,7 +94,8 @@ impl Worker {
             return (Outcome::Failed("no client".into()), self.backoff());
         };
         match client.heartbeat(&creds.token, &data) {
-            Ok(reply) => {
+            Ok(mut reply) => {
+                let install_line = self.install_key.step(&self.home, &creds, client, reply.install_key.take(), &mut state);
                 self.last_loaded = Some(loaded);
                 self.server_interval = reply.interval;
                 self.stream_url = reply.stream_url;
@@ -118,6 +120,9 @@ impl Worker {
                         Ok(_) => {}
                         Err(e) => self.note(&format!("console: workspace keys not updated: {e}")),
                     }
+                }
+                if let Some(line) = install_line {
+                    self.note(&line);
                 }
                 if self.failures > 0 || state.last_ok_at.is_none() {
                     self.note(&format!("console: heartbeat OK, linked to workspace {}", link::clean_text(&creds.workspace.name, 64)));

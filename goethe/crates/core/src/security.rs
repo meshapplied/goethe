@@ -228,9 +228,9 @@ pub fn create_key(home: &Path, name: &str, rpm: Option<i64>, expires: Option<&st
     Ok((key_id, token))
 }
 
-pub fn create_key_from_hash(home: &Path, name: &str, key_hash: &str, prefix: &str, expires: Option<&str>, models: Option<&str>) -> Result<String, String> {
+pub fn create_key_from_hash(home: &Path, name: &str, key_hash: &str, prefix: &str, rpm: Option<i64>, expires: Option<&str>, models: Option<&str>) -> Result<String, String> {
     // A key whose secret only the caller ever saw: the node stores the browser-computed hash and prefix, never a raw secret, and never marks it admin.
-    insert_key(home, name, (key_hash, prefix), None, expires, models, false)
+    insert_key(home, name, (key_hash, prefix), rpm, expires, models, false)
 }
 
 fn insert_key(home: &Path, name: &str, (key_hash, prefix): (&str, &str), rpm: Option<i64>, expires: Option<&str>, models: Option<&str>, admin: bool) -> Result<String, String> {

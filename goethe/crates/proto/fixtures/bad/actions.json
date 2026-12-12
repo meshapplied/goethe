@@ -18,5 +18,8 @@
   {"action":"trust.add","args":{"key_id":"k","public_key":"BBKv0P4kp3XhXgzVgcdR9cUWbdaoLskd3UOUf9KYbKcMeqDm9ZCLvq8v5BCF5TfCZf7ZbWkOt5wLXPnpzcUrAhU","user_id":"u","cap":"root"}},
   {"action":"logs.read","args":{"target":"qwen3-8b","lines":2001}},
   {"action":"logs.read","args":{"target":"","lines":10}},
-  {"action":"status.read","args":{"verbose":true}}
+  {"action":"status.read","args":{"verbose":true}},
+  {"action":"models.catalog","args":{"all":true}},
+  {"action":"model.install.cancel","args":{"model_id":"m"}},
+  {"action":"api.share.stop","args":{"key":"k"}}
 ]

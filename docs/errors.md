@@ -54,7 +54,7 @@ Generated from the errcode module; do not edit by hand. Regenerate with `cargo t
 | `REMOTE_SIG` | The command's signature did not verify on the node. | Send it again from the console, signed by a key pinned on this node. |
 | `REMOTE_KEY_UNKNOWN` | The signer's key is not pinned on this node. | Pin it: link the node from that person's console session, or use a pairing from the console. |
 | `REMOTE_KEY_CAP` | The signer's key is pinned with a lower capability than the action needs. | Have a person with the right capability send it. |
-| `REMOTE_POLICY` | This node has not enabled this kind of command. | On the node, enable the command kind for remote use. |
+| `REMOTE_POLICY` | Remote commands are off on this node. | On the node, run goethe remote on. |
 | `REMOTE_EXPIRED` | The command expired before it reached the node, or the clocks disagree. | Check the clocks, then send it again. |
 | `REMOTE_REPLAY` | A command id was used again with a different body; it was refused. | Send it again from the console (a new id). |
 | `REMOTE_BUSY` | The node is already running a command of this kind. | Wait for it to finish. |

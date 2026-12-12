@@ -126,21 +126,18 @@ fn update_in(home: &Path, pkg: &str, tmp: &Path, opts: &UpdateOpts) -> Result<()
             }
         }
     }
-    let mut engine_ok = !(bins && pyenv::engine_installed(home).is_some() && differs("goethe-engine"));
-    if bins && pyenv::engine_installed(home).is_some() && differs("goethe-engine") {
-        engine_ok = Command::new(home.join("bin/goethe"))
-            .args(["update", "engine", "--yes"])
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
+    let mut engine_ok = true;
+    if bins {
+        engine_ok = new_binary_updates_engine_and_packs(home);
         if !engine_ok {
-            eprintln!("note: goethe-engine was not brought to the new pin; run goethe update engine");
+            eprintln!("note: goethe-engine or the kernel packs were not brought to the new goethe's pins; run goethe update engine");
         }
     }
     if bins && engine_ok {
         fs::write(home.join("VERSION"), format!("{remote_ver}\n")).map_err(|e| e.to_string())?;
     }
     if was_running && bins {
+        crate::client::remote_actions::handoff_before_restart(&published);
         restart_goethed(home)?;
     }
     if differs("nginx") && crate::nginx::master_running(home) {
@@ -266,6 +263,20 @@ impl Delta {
             format!("{what} {installed} is up to date")
         }
     }
+}
+
+static PACKS_DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn packs_done() -> bool {
+    // Whether this run already had the new goethe update the engine and the kernel packs, so this (old) process must not redo the packs by its own pins.
+    PACKS_DONE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+fn new_binary_updates_engine_and_packs(home: &Path) -> bool {
+    // After the binaries are swapped the new goethe brings goethe-engine and the kernel packs to its own pins (goethe update engine); this process only knows its own, older pins.
+    PACKS_DONE.store(true, std::sync::atomic::Ordering::Relaxed);
+    println!("bringing goethe-engine and the kernel packs to the new goethe's pins (goethe update engine)");
+    Command::new(home.join("bin/goethe")).args(["update", "engine", "--yes"]).env("GOETHE_HOME", home).status().map(|s| s.success()).unwrap_or(false)
 }
 
 fn pyenv_deltas(home: &Path, base: &str, sums: &Path, tmp: &Path) -> Result<(Option<Delta>, Option<Delta>), String> {

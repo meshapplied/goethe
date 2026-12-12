@@ -395,6 +395,8 @@ pub struct PlatformState {
     pub public_ip: Option<String>,
     #[serde(default)]
     pub public_ip_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub install_key_pending: Option<String>,
 }
 
 pub fn link_key(c: &Credentials) -> String {

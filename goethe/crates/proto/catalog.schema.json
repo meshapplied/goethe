@@ -7,15 +7,19 @@
     "api.key.revoke": "keys",
     "api.key.rotate": "keys",
     "api.share": "network",
+    "api.share.stop": "network",
+    "doctor.read": "read",
     "goethe.update": "update",
     "goethe.update.rollback": "update",
     "gpu.allow": "change",
     "gpu.deny": "change",
     "logs.read": "data",
     "model.install": "change",
+    "model.install.cancel": "change",
     "model.load": "change",
     "model.remove": "destructive",
     "model.unload": "change",
+    "models.catalog": "read",
     "status.read": "read",
     "trust.add": "trust",
     "trust.remove": "trust"
@@ -119,6 +123,14 @@
           },
           "prefix": {
             "type": "string"
+          },
+          "rpm": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
           }
         },
         "required": [
@@ -413,6 +425,22 @@
       {
         "properties": {
           "action": {
+            "const": "model.install.cancel",
+            "type": "string"
+          },
+          "args": {
+            "$ref": "#/$defs/Empty"
+          }
+        },
+        "required": [
+          "action",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
+        "properties": {
+          "action": {
             "const": "model.load",
             "type": "string"
           },
@@ -589,6 +617,22 @@
       {
         "properties": {
           "action": {
+            "const": "api.share.stop",
+            "type": "string"
+          },
+          "args": {
+            "$ref": "#/$defs/Empty"
+          }
+        },
+        "required": [
+          "action",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
+        "properties": {
+          "action": {
             "const": "goethe.update",
             "type": "string"
           },
@@ -654,6 +698,38 @@
         "properties": {
           "action": {
             "const": "status.read",
+            "type": "string"
+          },
+          "args": {
+            "$ref": "#/$defs/Empty"
+          }
+        },
+        "required": [
+          "action",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
+        "properties": {
+          "action": {
+            "const": "models.catalog",
+            "type": "string"
+          },
+          "args": {
+            "$ref": "#/$defs/Empty"
+          }
+        },
+        "required": [
+          "action",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
+        "properties": {
+          "action": {
+            "const": "doctor.read",
             "type": "string"
           },
           "args": {
