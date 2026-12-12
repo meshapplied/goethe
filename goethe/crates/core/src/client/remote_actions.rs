@@ -259,7 +259,7 @@ mod tests {
         assert_eq!(line("doctor.read", json!({})), "doctor --json");
         assert_eq!(line("model.install", json!({ "model_id": "Qwen/Qwen3-8B", "quant": "q4_k_m", "runtime": "sglang" })), "install Qwen/Qwen3-8B --quant q4_k_m --engine sglang");
         assert_eq!(line("model.remove", json!({ "model_id": "Qwen/Qwen3-8B" })), "remove Qwen/Qwen3-8B --yes");
-        assert_eq!(line("api.expose", json!({ "mode": "vpn", "address": "100.64.0.2" })), "api expose vpn --ip 100.64.0.2 --yes");
+        assert_eq!(line("api.expose", json!({ "mode": "vpn", "address": "100.64.1.2" })), "api expose vpn --ip 100.64.1.2 --yes");
         assert_eq!(line("api.expose", json!({ "mode": "local" })), "api expose local --yes");
         assert_eq!(line("goethe.update.rollback", json!({})), "update rollback");
         assert_eq!((duration(18_000), duration(172_800), duration(90)), ("5h".into(), "2d".into(), "2m".into()));
