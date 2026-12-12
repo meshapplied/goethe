@@ -32,7 +32,7 @@ goethe api keys create my-app --models org/model --expires 30d   # prints the ke
 goethe api keys revoke <key id>
 goethe api expose vpn                          # local (default) | vpn | public; `goethe api allow add CIDR` admits clients
 goethe run org/model "Hello"                   # one request from the terminal
-goethe update                                  # signed update; `goethe update rollback` undoes it
+goethe update                                  # signed update; `goethe update rollback` puts back the previous kernel packs, not Goethe itself
 ```
 
 Calling the API:
