@@ -65,7 +65,7 @@ print(reply.choices[0].message.content)
 - **Easy to serve.** Every model you load is served at the same URL; a request picks its model by name.
 - **Kernel packs.** Optimized kernels per model and GPU, checked on the GPU before they ship: today 5 models on RTX 50-series ([coverage](docs/pack-coverage.md)), more added model by model. Every other model runs on SGLang or llama.cpp, chosen for you.
 - **Engines.** Goethe runs SGLang and llama.cpp and names the engine on every load; goethe-engine is the thin, general serving core we are building in the open for kernel packs.
-- **Private by default.** Nothing reaches the API until you allow it. Keys are stored only as hashes; rate-limit, expire, scope, renew or revoke them at any time.
+- **Private by default.** Only this machine reaches the API until you allow other addresses, and every request needs a key. Keys are stored only as hashes; rate-limit, expire, scope, renew or revoke them at any time.
 - **Measured.** `goethe metrics` shows requests, tokens, time to first token, decode speed and GPU use per model and key, kept on the machine.
 - **Fits your network.** This machine only, a VPN, or a public IP. `goethe api expose` sets it.
 - **Many models, many GPUs.** Run several models side by side, split large models across GPUs, and keep other GPU software running next to Goethe.

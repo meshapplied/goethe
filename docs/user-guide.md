@@ -26,7 +26,7 @@ Goethe turns a machine into your own API, compatible with OpenAI, Anthropic and 
 
 - **Easy to serve.** Every model you load is served at the same URL; a request picks its model by name.
 - **Fast.** Use the custom kernel attachments to accelerate and optimise model capability.
-- **A private API for your team.** One key per person or app; nothing reaches the API until you allow it.
+- **A private API for your team.** One key per person or app; nothing from another machine reaches the API until you allow it.
 - **Home or office over a VPN.** Serve from a GPU box and use it from your laptop through your VPN.
 - **Your own apps and tools.** Point OpenAI, Anthropic or LiteLLM clients, Open WebUI, coding assistants and similar tools at hardware you control.
 - **Many models, many GPUs.** Compare models by name on the same address, split large models across GPUs, or run on cloud GPUs when you need them.
@@ -401,7 +401,7 @@ Every request needs a valid key; without one the API answers `401`. A key can ex
 
 ### Allowed addresses
 
-On top of keys, only allowed client addresses can connect. `goethe api expose` sets this up; to change it by hand:
+On top of keys, only allowed client addresses can connect. The first start allows this machine (`127.0.0.1/32`); every other address is refused until you allow it. `goethe api expose` sets this up; to change it by hand:
 
 ```bash
 goethe api allow
