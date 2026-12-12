@@ -4,7 +4,7 @@
 name = "goethe-core"
 version = "0.3.9"
 edition = "2021"
-license = "Apache-2.0"
+license = "BUSL-1.1"
 publish = false
 build = "build.rs"
 

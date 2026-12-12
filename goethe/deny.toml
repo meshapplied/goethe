@@ -23,6 +23,12 @@ allow = [
   "Unlicense",
   "Zlib",
 ]
+exceptions = [
+  { crate = "goethe", allow = ["BUSL-1.1"] },
+  { crate = "goethe-core", allow = ["BUSL-1.1"] },
+  { crate = "goethe-proto", allow = ["BUSL-1.1"] },
+  { crate = "goethed", allow = ["BUSL-1.1"] },
+]
 
 [bans]
 multiple-versions = "allow"

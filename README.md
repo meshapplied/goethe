@@ -6,7 +6,7 @@
   <img alt="NVIDIA CUDA 12.8 or newer" src="https://img.shields.io/badge/NVIDIA%20CUDA-%E2%89%A5%2012.8-76B900?logo=nvidia&logoColor=white">
   <a href="docs/pack-coverage.md"><img alt="GPU architecture coverage" src="https://img.shields.io/badge/arch-coverage-76B900"></a>
   <img alt="Written in Rust" src="https://img.shields.io/badge/language-Rust-B7410E?logo=rust&logoColor=white">
-  <a href="LICENSE"><img alt="Apache 2.0 license" src="https://img.shields.io/badge/license-Apache%202.0-blue"></a>
+  <a href="LICENSE"><img alt="BSL 1.1 license" src="https://img.shields.io/badge/license-BSL%201.1-blue"></a>
   <a href="https://github.com/meshapplied/goethe/actions/workflows/ci.yml"><img alt="CI status" src="https://github.com/meshapplied/goethe/actions/workflows/ci.yml/badge.svg?branch=main"></a>
   <br>
   <img alt="Linux" src="https://img.shields.io/badge/Linux-FCC624?logo=linux&logoColor=black">
@@ -125,6 +125,6 @@ Supported [model families and quantization formats](docs/user-guide.md#supported
 
 ## License
 
-Goethe is licensed under the [Apache License 2.0](LICENSE). The license of each model you serve still applies.
+Goethe is licensed under the [Business Source License 1.1](LICENSE). It is free for individuals, research, evaluation, development, testing and other non-production use, and free in production for an organisation that runs it on up to 16 GPUs in total. Other production use needs a commercial license: write to founders@meshapplied.com. Each version becomes Apache License 2.0 four years after its release, and versions released before this change stay Apache 2.0. The license of each model you serve still applies.
 
 Goethe is built on third-party software, among them SGLang, llama.cpp, PyTorch, FlashInfer, Triton, Hugging Face Transformers, nginx and NVIDIA's CUDA libraries. [NOTICE](NOTICE) lists them with their licenses.

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Goethe is now licensed under the Business Source License 1.1 (see LICENSE): free for non-production use and for production on up to 16 GPUs per organisation, a commercial license from Meshapplied otherwise, and each version becomes Apache 2.0 four years after its release. Versions released earlier stay under the Apache License 2.0.
 - `goethe attach NAME --url URL` serves an engine you run yourself (vLLM, SGLang, llama-server, Ollama) through the gateway, with its keys, limits, metrics and aliases; `goethe detach NAME` takes it off. Only plain http to this machine or a private network is accepted, the engine must not ask for a key, and client keys never reach it.
 - `goethe launch claude|codex|opencode [MODEL] [-- ARGS]` runs a coding agent on a loaded model, and `goethe launch [MODEL] -- COMMAND` any command, with an API key of its own (that model only, 24 hours, in the child's environment only, deleted when it exits) and the agent's telemetry and auto-update off.
 - Optimised kernel packs install on every machine, logged in or not; `goethe login` is no longer asked for. Models with a pack for this machine's GPUs are listed first under Featured models in `goethe models` and the install menu.

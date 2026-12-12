@@ -34,7 +34,7 @@ LABEL org.opencontainers.image.title="goethe" \
       org.opencontainers.image.url="https://goethe.sh" \
       org.opencontainers.image.version="${VERSION}" \
       org.opencontainers.image.revision="${REVISION}" \
-      org.opencontainers.image.licenses="Apache-2.0"
+      org.opencontainers.image.licenses="BUSL-1.1"
 VOLUME /workspace
 WORKDIR /workspace
 EXPOSE 8443 8444
