@@ -1117,8 +1117,10 @@ mod tests {
         assert!(!restart_adopted(true, false), "same binary, same config: reload");
         assert!(restart_adopted(false, false), "a swapped binary");
         assert!(restart_adopted(true, true), "an older template's config");
-        assert!(same_binary(std::process::id() as i32, &std::env::current_exe().unwrap()));
-        assert!(!same_binary(std::process::id() as i32, Path::new("/bin/sh")));
+        if cfg!(target_os = "linux") {
+            assert!(same_binary(std::process::id() as i32, &std::env::current_exe().unwrap()));
+            assert!(!same_binary(std::process::id() as i32, Path::new("/bin/sh")));
+        }
     }
 
     #[test]
