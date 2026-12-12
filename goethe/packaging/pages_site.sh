@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# pkg.goethe.sh's tree from goethe-cdn-VERSION.tar.zst into a site dir: that release at the root (what older installers read), the newest KEEP (default 4) under v/<version>/, and the registry served now (registry.yml replaces it when it changes).
+# pkg.goethe.sh's tree from goethe-cdn-VERSION.tar.zst into a site dir: that release at the root (what older installers read), the newest KEEP (default 2: this release and the one before, so the site stays under the Pages 1 GB limit) under v/<version>/, and the registry served now (registry.yml replaces it when it changes).
 
 set -euo pipefail
 
 TARBALL="$1"
 SITE="$2"
-KEEP="${3:-4}"
+KEEP="${3:-2}"
 REPO="${GITHUB_REPOSITORY:-meshapplied/goethe}"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PUB="${HERE}/release_pub.pem"
