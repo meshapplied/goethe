@@ -354,7 +354,7 @@ goethe api expose public --allow 203.0.113.7/32 --yes
 
 ### `goethe api allow`
 
-Lists the client addresses allowed to reach the API, or adds or removes one.
+Lists the client addresses allowed to reach the API, or adds or removes one. The first start allows this machine (`127.0.0.1/32`); once removed it stays removed.
 
 | Command | Description |
 |---|---|
