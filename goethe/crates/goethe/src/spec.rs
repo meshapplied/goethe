@@ -224,15 +224,15 @@ pub struct Widens;
 
 impl ArgExt for Widens {}
 
-pub fn cmd_meta(cmd: &Command) -> Option<CmdMeta> {
+fn cmd_meta(cmd: &Command) -> Option<CmdMeta> {
     cmd.get::<CmdMeta>().copied()
 }
 
-pub fn arg_meta(arg: &Arg) -> Option<ArgMeta> {
+fn arg_meta(arg: &Arg) -> Option<ArgMeta> {
     arg.get::<ArgMeta>().copied()
 }
 
-pub fn value_of(arg: &Arg) -> Option<Value> {
+fn value_of(arg: &Arg) -> Option<Value> {
     // What an argument takes: its declared kind, else a choice from its possible values or a number from its parser; None for a plain flag.
     if !arg.get_action().takes_values() {
         return None;
@@ -399,7 +399,7 @@ fn examples(cmd: &Command, out: &mut Vec<String>) {
             format!("goethe {rest}")
         }));
     }
-    for sub in cmd.get_subcommands() {
+    for sub in cmd.get_subcommands().filter(|s| !s.is_hide_set()) {
         examples(sub, out);
     }
 }
@@ -472,6 +472,22 @@ mod tests {
         out
     }
 
+    fn all(cmd: &Command, path: &mut Vec<String>, out: &mut Vec<String>) {
+        for sub in cmd.get_subcommands().filter(|s| s.get_name() != "help") {
+            path.push(sub.get_name().to_string());
+            out.push(path.join(" "));
+            all(sub, path, out);
+            path.pop();
+        }
+    }
+
+    fn all_paths() -> Vec<String> {
+        // Every CLI command, hidden or not, including the root itself: the console catalog classifies goethe remote even while it stays out of --help.
+        let mut out = vec!["goethe".to_string()];
+        all(&crate::Cli::command(), &mut vec!["goethe".to_string()], &mut out);
+        out
+    }
+
     #[test]
     fn every_visible_command_says_what_it_risks() {
         // A new command without a CmdMeta fails here, listed by name.
@@ -525,6 +541,111 @@ mod tests {
             gaps.extend(n.args.iter().filter(|a| a.help.trim().is_empty()).map(|a| format!("{} {}", n.path, a.id)));
         }
         assert!(gaps.is_empty(), "missing help: {gaps:#?}");
+    }
+
+    enum Remote {
+        Action(&'static str),
+        Planned(&'static str),
+        Never(&'static str),
+    }
+
+    #[test]
+    fn every_cli_command_is_in_the_remote_catalog_or_on_the_never_list() {
+        // A new CLI command fails here until it is classified; a planned action that lands in the catalog fails until its row says so.
+        use Remote::*;
+        const INTERACTIVE: &str = "an interactive terminal program";
+        const CHANNEL: &str = "a node that answers is up; this would cut the only channel back";
+        const LOCAL: &str = "the machine's own login or the developer's shell";
+        const POLICY: &str = "the node's policy is its owner's last word";
+        let table: &[(&str, Remote)] = &[
+            ("goethe", Never(INTERACTIVE)),
+            ("goethe start", Never(INTERACTIVE)),
+            ("goethe up", Never(CHANNEL)),
+            ("goethe down", Never(CHANNEL)),
+            ("goethe status", Action("status.read")),
+            ("goethe metrics", Planned("metrics.read")),
+            ("goethe ps", Planned("ps.read")),
+            ("goethe attach", Planned("engine.attach")),
+            ("goethe detach", Planned("engine.detach")),
+            ("goethe install", Action("model.install")),
+            ("goethe remove", Action("model.remove")),
+            ("goethe load", Action("model.load")),
+            ("goethe unload", Action("model.unload")),
+            ("goethe run", Never(INTERACTIVE)),
+            ("goethe launch", Never(INTERACTIVE)),
+            ("goethe models", Planned("models.read")),
+            ("goethe models recommend", Planned("models.read")),
+            ("goethe models scan", Planned("models.scan")),
+            ("goethe models alias", Planned("models.read")),
+            ("goethe models alias set", Planned("models.alias.set")),
+            ("goethe models alias remove", Planned("models.alias.remove")),
+            ("goethe logs", Action("logs.read")),
+            ("goethe api", Planned("api.read")),
+            ("goethe api keys", Planned("api.keys.read")),
+            ("goethe api keys create", Action("api.key.create")),
+            ("goethe api keys rotate", Action("api.key.rotate")),
+            ("goethe api keys revoke", Action("api.key.revoke")),
+            ("goethe api expose", Action("api.expose")),
+            ("goethe api expose local", Action("api.expose")),
+            ("goethe api expose vpn", Action("api.expose")),
+            ("goethe api expose public", Action("api.expose")),
+            ("goethe api allow", Planned("api.allow.read")),
+            ("goethe api allow add", Action("api.allow")),
+            ("goethe api allow remove", Action("api.allow")),
+            ("goethe api domain", Planned("api.domain.check")),
+            ("goethe api domain check", Planned("api.domain.check")),
+            ("goethe api share", Action("api.share")),
+            ("goethe api share stop", Planned("api.share.stop")),
+            ("goethe learn", Planned("learn.read")),
+            ("goethe learn on", Planned("learn.on")),
+            ("goethe learn off", Planned("learn.off")),
+            ("goethe learn status", Planned("learn.read")),
+            ("goethe trace", Planned("trace.read.status")),
+            ("goethe trace on", Planned("trace.on")),
+            ("goethe trace off", Planned("trace.off")),
+            ("goethe trace status", Planned("trace.read.status")),
+            ("goethe gpu", Planned("gpu.read")),
+            ("goethe gpu allow", Action("gpu.allow")),
+            ("goethe gpu deny", Action("gpu.deny")),
+            ("goethe doctor", Planned("doctor.run")),
+            ("goethe update", Action("goethe.update")),
+            ("goethe update engine", Action("goethe.update")),
+            ("goethe update rollback", Action("goethe.update.rollback")),
+            ("goethe uninstall", Never("irreversible, and removes the agent that could undo it")),
+            ("goethe login", Never(LOCAL)),
+            ("goethe logout", Never(CHANNEL)),
+            ("goethe remote", Planned("remote.read")),
+            ("goethe remote allow", Never(POLICY)),
+            ("goethe remote deny", Never(POLICY)),
+            ("goethe remote status", Planned("remote.read")),
+            ("goethe remote trust", Planned("remote.read")),
+            ("goethe remote trust list", Planned("remote.read")),
+            ("goethe remote trust add", Action("trust.add")),
+            ("goethe remote trust remove", Action("trust.remove")),
+            ("goethe remote reseal", Never("a local secret the console never reaches, by design")),
+            ("goethe config", Planned("config.set")),
+            ("goethe config path", Never("prints a local path, a way out of the catalog")),
+            ("goethe config status", Planned("config.read")),
+            ("goethe config edit", Never(INTERACTIVE)),
+            ("goethe completion", Never(LOCAL)),
+            ("goethe completion install", Never(LOCAL)),
+            ("goethe completion remove", Never(LOCAL)),
+            ("goethe completion status", Never(LOCAL)),
+            ("goethe setup", Never("run only by install.sh, never by a signed console command")),
+            ("goethe container", Never("the container entrypoint, run once at image start, never after")),
+        ];
+        let paths = all_paths();
+        let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+        let unclassified: Vec<&str> = paths.iter().copied().filter(|p| !table.iter().any(|(t, _)| t == p)).collect();
+        assert!(unclassified.is_empty(), "classify these CLI commands for the console (remote action, planned action or never remote): {unclassified:?}");
+        for (path, how) in table {
+            assert!(paths.contains(path), "{path} is no longer a CLI command");
+            match how {
+                Action(a) => assert!(goethe_proto::Action::kind_of(a).is_some(), "{path}: {a} is not in the catalog"),
+                Planned(a) => assert!(goethe_proto::Action::kind_of(a).is_none(), "{path}: {a} is in the catalog now; mark it Action"),
+                Never(why) => assert!(!why.is_empty()),
+            }
+        }
     }
 
     #[test]
@@ -605,5 +726,18 @@ mod tests {
         ] {
             assert!(arg(path, id), "{path:?} {id} lost its completer");
         }
+    }
+
+    #[test]
+    fn feature_names_come_from_the_clap_commands_sdk_families_and_api_names() {
+        // ask is handled outside clap (never a registered subcommand), so its feature name is added by hand.
+        let mut want: Vec<String> = crate::Cli::command().get_subcommands().filter(|c| c.get_name() != "help").map(|c| format!("cli.{}", c.get_name())).collect();
+        want.push("cli.ask".to_string());
+        want.extend(goethe_core::features::sdk_families().iter().map(|f| format!("sdk.{f}")));
+        want.extend(goethe_core::features::API_NAMES.iter().map(|n| format!("api.{n}")));
+        want.sort();
+        let mut have: Vec<String> = goethe_proto::FEATURES.iter().map(|f| f.to_string()).collect();
+        have.sort();
+        assert_eq!(have, want, "goethe_proto::FEATURES must list exactly the clap subcommands, sdk families and api names");
     }
 }

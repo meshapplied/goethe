@@ -29,13 +29,7 @@ pub fn run(opts: UninstallOpts) -> Result<(), String> {
     let models = if opts.keep_models {
         None
     } else {
-        Some(crate::models::uninstall_plan(&home).unwrap_or(UninstallModels {
-            delete: Vec::new(),
-            keep: Vec::new(),
-            sources: Vec::new(),
-            ids: Vec::new(),
-            gb: 0.0,
-        }))
+        Some(crate::models::uninstall_plan(&home).map_err(|e| format!("cannot list the installed models ({e}), so nothing was removed; fix it, or run goethe uninstall --keep-models"))?)
     };
     let cache = crate::engines::ninfer::ninfer_cache_file().ok();
     let inv = inventory(&home, models.as_ref(), cache.as_deref());

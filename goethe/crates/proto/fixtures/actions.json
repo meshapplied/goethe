@@ -2,6 +2,7 @@
   {"action":"model.install","args":{"model_id":"Qwen/Qwen3-8B","runtime":"sglang"}},
   {"action":"model.load","args":{"model_id":"qwen3-8b","gpus":[0,1],"ctx":32768,"max_conc":8,"tp":2}},
   {"action":"model.load","args":{"model_id":"qwen3-8b","numerics":"tolerance"}},
+  {"action":"model.load","args":{"model_id":"qwen3-8b","mem_fraction":0.5}},
   {"action":"model.unload","args":{"instance_id":"i-1"}},
   {"action":"model.remove","args":{"model_id":"qwen3-8b"}},
   {"action":"gpu.allow","args":{"gpus":[0]}},
@@ -15,5 +16,7 @@
   {"action":"goethe.update","args":{"version":"0.3.7"}},
   {"action":"goethe.update.rollback","args":{}},
   {"action":"trust.add","args":{"key_id":"cred-2","public_key":"BBKv0P4kp3XhXgzVgcdR9cUWbdaoLskd3UOUf9KYbKcMeqDm9ZCLvq8v5BCF5TfCZf7ZbWkOt5wLXPnpzcUrAhU","user_id":"user_3def","cap":"change"}},
-  {"action":"trust.remove","args":{"key_id":"cred-2"}}
+  {"action":"trust.remove","args":{"key_id":"cred-2"}},
+  {"action":"status.read","args":{}},
+  {"action":"logs.read","args":{"target":"qwen3-8b","lines":200}}
 ]

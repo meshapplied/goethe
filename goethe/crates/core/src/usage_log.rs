@@ -43,6 +43,7 @@ pub struct Requests {
     pub ttft_hist: Vec<i64>,
     pub reasoning_tokens: i64,
     pub cached_tokens: i64,
+    pub cache_reported: i64,
     pub generation_ms_sum: i64,
     pub generation_hist: Vec<i64>,
     pub router_ms_sum: i64,
@@ -61,6 +62,7 @@ pub struct Sample {
     pub completion: i64,
     pub reasoning: i64,
     pub cached: i64,
+    pub cache_reported: bool,
     pub router_ms: Option<f64>,
 }
 
@@ -218,7 +220,7 @@ fn hit(h: &mut Vec<i64>, ms: f64) {
 impl Requests {
     pub fn add(&mut self, s: &Sample) {
         // One finished request; decode speed and generation time are the tokens and time after the first token (the gateway streams every generation request from the engine); the router hop counts only for requests the platform routed.
-        let Sample { code, cancelled, duration_s, ttft_s, prompt, completion, reasoning, cached, router_ms } = *s;
+        let Sample { code, cancelled, duration_s, ttft_s, prompt, completion, reasoning, cached, cache_reported, router_ms } = *s;
         self.requests += 1;
         match code {
             _ if cancelled => self.cancelled += 1,
@@ -231,6 +233,7 @@ impl Requests {
         self.completion_tokens += completion.max(0);
         self.reasoning_tokens += reasoning.max(0);
         self.cached_tokens += cached.max(0);
+        self.cache_reported += i64::from(cache_reported);
         hit(&mut self.latency_hist, duration_s * 1000.0);
         let router = router_ms.filter(|r| r.is_finite() && *r >= 0.0);
         if let Some(r) = router {
@@ -306,7 +309,7 @@ impl Row for Requests {
     const COLS: &'static [&'static str] = &[
         "requests", "ok", "client_errors", "server_errors", "rate_limited", "cancelled", "prompt_tokens", "completion_tokens",
         "decode_tps_sum", "decode_n", "ttft_ms_sum", "ttft_n", "latency_hist", "ttft_hist", "reasoning_tokens", "cached_tokens",
-        "generation_ms_sum", "generation_hist", "router_ms_sum", "router_n", "router_hist", "total_ttft_hist",
+        "generation_ms_sum", "generation_hist", "router_ms_sum", "router_n", "router_hist", "total_ttft_hist", "cache_reported",
     ];
     fn values(&self) -> Vec<Value> {
         vec![
@@ -332,6 +335,7 @@ impl Row for Requests {
             int(self.router_n),
             hist(&self.router_hist),
             hist(&self.total_ttft_hist),
+            int(self.cache_reported),
         ]
     }
     fn from_values(v: &[Value]) -> Self {
@@ -358,6 +362,7 @@ impl Row for Requests {
             router_n: get_i(&v[19]),
             router_hist: get_hist(&v[20]),
             total_ttft_hist: get_hist(&v[21]),
+            cache_reported: v.get(22).map(get_i).unwrap_or(0),
         }
     }
     fn merge(&mut self, o: &Self) {
@@ -377,6 +382,7 @@ impl Row for Requests {
         add_hist(&mut self.ttft_hist, &o.ttft_hist);
         self.reasoning_tokens += o.reasoning_tokens;
         self.cached_tokens += o.cached_tokens;
+        self.cache_reported += o.cache_reported;
         self.generation_ms_sum += o.generation_ms_sum;
         add_hist(&mut self.generation_hist, &o.generation_hist);
         self.router_ms_sum += o.router_ms_sum;
@@ -829,6 +835,9 @@ impl Sampler {
             return;
         }
         WRITTEN_TO.store(upto, Ordering::Relaxed);
+        if let Err(e) = crate::features::flush(con) {
+            eprintln!("feature counts: {e}");
+        }
         if hour_of(now) > rolled {
             match roll(con, now) {
                 Ok(()) => self.rolled = hour_of(now),
@@ -911,7 +920,7 @@ pub struct ModelRow {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct TupleRow {
+pub(crate) struct TupleRow {
     pub t: i64,
     #[serde(flatten)]
     pub dims: Dims,
@@ -928,7 +937,7 @@ pub struct GpuRow {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct HostRow {
+pub(crate) struct HostRow {
     pub t: i64,
     #[serde(flatten)]
     pub stats: Host,
@@ -940,9 +949,9 @@ pub struct Report {
     pub to: i64,
     pub bounds_ms: Vec<u32>,
     pub models: Vec<ModelRow>,
-    pub requests: Vec<TupleRow>,
+    pub(crate) requests: Vec<TupleRow>,
     pub gpus: Vec<GpuRow>,
-    pub host: Vec<HostRow>,
+    pub(crate) host: Vec<HostRow>,
 }
 
 impl Report {

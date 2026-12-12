@@ -15,7 +15,7 @@ goethe trace --max-gb 100            # change the size limit only
 
 Changes apply to the next request; no restart or reload. Recorded routes: `/v1/chat/completions`, `/v1/messages` (Anthropic), `/v1/completions` and `/v1/responses`. Embeddings, rerank and token counts are not recorded.
 
-Traces hold whole prompts and replies, including anything secret that clients send. The folder is `0700` and every file `0600`. Request headers and client keys are never stored, only the key id. When the folder reaches the size limit (`--max-gb`, default 20 GB), recording turns off, as if you had run `goethe trace off`; the chosen keys are kept. `goethe trace` says why and when, and `history.jsonl` logs it with the scope that was on. `goethe trace on` refuses while the folder is over the limit: raise it in the same command (`goethe trace on --max-gb 200`) or delete traces first. When the disk has less than 10 GB free, recording pauses instead, and resumes by itself once space is freed. A full write queue drops traces instead of slowing replies. Every drop is counted in the manifest. `goethe uninstall` keeps a trace folder that lives in the Goethe home. `goethe remove <model>` asks whether to delete that model's traces too (default no; `--traces delete` or `--traces keep` answers without asking). Deleting a model's `v1/<model>` folder by hand works too: goethed drops its lines from `sessions.jsonl`, `models.json` and the manifest on its next write.
+Traces hold whole prompts and replies, including anything secret that clients send. The folder is `0700` and every file `0600`. Request headers and client keys are never stored, only the key id. When the folder reaches the size limit (`--max-gb`, default 20 GB), recording turns off, as if you had run `goethe trace off`; the chosen keys are kept. `goethe trace` says why and when, and `history.jsonl` logs it with the scope that was on. `goethe trace on` refuses while the folder is over the limit: raise it in the same command (`goethe trace on --max-gb 200`) or delete traces first. When the disk has less than 10 GB free, recording pauses instead, and resumes by itself once space is freed. A full write queue drops traces instead of slowing replies. Every drop is counted in the manifest. `goethe uninstall` keeps a trace folder that lives in the Goethe home. `goethe remove <model>` asks whether to delete that model's traces too (default no; `--traces delete` or `--traces keep` answers without asking). Deleting a model's `v1/<model>` folder by hand works too: goethed drops its lines from `sessions.jsonl`, the models config file and the manifest on its next write.
 
 ## Folder
 
@@ -49,7 +49,7 @@ The API is stateless, so Goethe groups turns into sessions itself:
 | `turn_id`, `session_id`, `seq` | Stable ids; `seq` counts turns within the session from 0 |
 | `started_at`, `duration_s`, `ttft_s` | Request start (UTC), time to the last byte, time to the first output token (streams only) |
 | `api` | `chat.completions`, `messages`, `completions` or `responses` |
-| `model`, `model_fingerprint` | Served model id, and the `models.json` entry that produced the turn |
+| `model`, `model_fingerprint` | Served model id, and the models config file entry that produced the turn |
 | `instance_id`, `key_id`, `request_id` | Engine instance, API key id, `X-Request-Id` |
 | `session_hint` | The client's `X-Session-Id`, when sent |
 | `learn_note` | The [session note](learn.md) the engine also received in its system prompt, when there was one. `messages` and `params` stay as the client sent them |
@@ -71,11 +71,11 @@ Only complete replies with status 200 get a `reply_hash`, so only they can be co
 
 The full message list of a turn is: the parent's full list, then the parent's reply if `with_reply` is true, then this turn's `messages`. Its length before the new messages equals `messages_from`. The parent's reply is the model's own output (with its reasoning and tool-call ids), not the client's resent copy; the two match in role, text and tool calls. Request parameters follow `params_from_parent` up to the first turn that has `params`. For `completions`, `params` holds the whole request and there is no parent. For `responses`, the parent's reply is its `output` items; `messages_from` does not count reasoning items, which clients often drop, and `previous_response_id` links to the turn that produced that id. SGLang rejects `previous_response_id` unless it runs with `--enable-response-store`; the rejected request is recorded with its status. An id Goethe no longer knows (older than 24 hours, or from before a restart) starts a new session, and the turn keeps the id so the history can still be followed.
 
-`goethe/tests/trace/trace_reader.py` is a reference reader: it loads a folder, rebuilds any turn's history and params, and groups alternative replies.
+The trace reader script is a reference reader: it loads a folder, rebuilds any turn's history and params, and groups alternative replies.
 
 ## Model versions
 
-`models.json` maps each fingerprint to what decides a model's output: the model id, the Goethe version, the runtime, sha256 of `config.json`, `generation_config.json`, the tokenizer files, the chat template and the safetensors index, the weight file names and sizes (with a sample hash for single-file checkpoints), and the extra engine flags. A changed checkpoint, Goethe version, runtime, chat template or engine flag gets a new fingerprint. If the instance is already gone when a turn finishes, `model_fingerprint` is `unknown`, so a labeler can keep turns from different model versions apart.
+The models config file maps each fingerprint to what decides a model's output: the model id, the Goethe version, the runtime, sha256 of the model config file, the generation config file, the tokenizer files, the chat template and the safetensors index, the weight file names and sizes (with a sample hash for single-file checkpoints), and the extra engine flags. A changed checkpoint, Goethe version, runtime, chat template or engine flag gets a new fingerprint. If the instance is already gone when a turn finishes, `model_fingerprint` is `unknown`, so a labeler can keep turns from different model versions apart.
 
 ## For a labeler
 

@@ -33,7 +33,7 @@ use std::path::{Path, PathBuf};
 pub const CARD_FILE: &str = "goethe_card.toml";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct GoetheCard {
+pub(crate) struct GoetheCard {
     pub model_id: String,
     pub context_length: u64,
     pub max_running_requests: u64,
@@ -67,7 +67,7 @@ fn allowed(flag: bool, env: Option<&str>) -> bool {
     flag || env != Some("0")
 }
 
-use crate::messages::{FALLBACK_HINT, LOGIN_FIRST, NOTHING_DOWNLOADED, ONLY_PACK};
+use crate::messages::{FALLBACK_HINT, NOTHING_DOWNLOADED, ONLY_PACK, SKIPPED_EARLIER};
 
 pub const PACK_SKIPPED: &str = "pack_skipped";
 
@@ -166,7 +166,7 @@ struct Target {
 
 pub(super) struct PackChoice {
     pub(super) offer: crate::packs::Offer,
-    pub(super) creds: crate::client::link::Credentials,
+    pub(super) src: crate::packs::Source,
     pub(super) plan: Option<crate::packs::Plan>,
 }
 
@@ -288,8 +288,7 @@ fn install_hub(home: &Path, opts: &InstallOpts) -> Result<Target, String> {
     let declined = match if pins_plain(opts) { PackDecision::None } else { pack_decision(home, opts)? } {
         PackDecision::Use(mut choice) => 'packed: {
             // Only the files the pack was built for, at its pinned revision; a pack this GPU runs no variant of is refused before a weight byte is downloaded.
-            let token = || Ok(choice.creds.token.expose().to_string());
-            let broker = crate::packs::HttpBroker::new(&choice.creds.platform_url, &token);
+            let broker = choice.src.broker();
             let refuse = |why: String| pack_only_refusal(&opts.model_id, entry.as_ref().is_some_and(|e| e.pack_only == Some(true)), &why, fallback_allowed(opts.fallback));
             pulling(GOETHE_KERNELS);
             crate::pyenv::ensure(home, crate::pyenv::Layer::Engine)?;
@@ -311,7 +310,8 @@ fn install_hub(home: &Path, opts: &InstallOpts) -> Result<Target, String> {
             let pre = hf::preflight_model(&choice.offer.hf_repo, Some(&rev))?;
             let size = |f: &str| pre.siblings.iter().find(|s| s.rfilename == f).map(|s| s.size);
             let bytes = |v: &[String]| v.iter().filter_map(|f| size(f)).sum::<u64>();
-            let fits = |v: &[String]| hf::disk_preflight(home, bytes(v)).and_then(|_| vram_preflight(home, bytes(v)));
+            let engine_bytes = (crate::engine_overhead::engine_layer_gb(home, crate::engine_overhead::PACK_RUNTIME) * GIB) as u64;
+            let fits = |v: &[String]| hf::disk_preflight(home, bytes(v) + engine_bytes).and_then(|_| vram_preflight(home, bytes(v)));
             let chosen = match crate::packs::pick(&plan.variants, |f| size(f).is_some(), |v| fits(v).is_ok()) {
                 Ok(v) => v.clone(),
                 Err(Some(why)) => {
@@ -325,7 +325,7 @@ fn install_hub(home: &Path, opts: &InstallOpts) -> Result<Target, String> {
             let draft = crate::packs::drafter(&plan.entry);
             let dgb = draft.as_ref().map_or(0, |d| d.files.iter().map(|f| f.1).sum::<u64>());
             let both = bytes(&files) + dgb;
-            let short = match (hf::disk_preflight(home, both), vram_preflight(home, both)) {
+            let short = match (hf::disk_preflight(home, both + engine_bytes), vram_preflight(home, both)) {
                 (Err(_), _) => Some("disk"),
                 (_, Err(_)) => Some("VRAM"),
                 _ => None,
@@ -344,7 +344,8 @@ fn install_hub(home: &Path, opts: &InstallOpts) -> Result<Target, String> {
                 }
                 (Err(e), _) | (_, Err(e)) => crate::step::note(&format!("note: the per-GPU fit was not checked before the download: {e}")),
             }
-            confirm(opts, &format!("{} ({}, {:.1} GB) with optimised kernels for {}{spec}", opts.model_id, choice.offer.format, bytes(&files) as f64 / GIB, choice.offer.arch))?;
+            let engine_part = if engine_bytes > 0 { format!(", engine layer {:.1} GB", engine_bytes as f64 / GIB) } else { String::new() };
+            confirm(opts, &format!("{} ({}, {:.1} GB{engine_part}) with optimised kernels for {}{spec}", opts.model_id, choice.offer.format, bytes(&files) as f64 / GIB, choice.offer.arch))?;
             let pack_dl = DownloadOpts { revision: Some(rev), force: opts.force, no_verify: opts.no_verify, only: Some(files.clone()) };
             hf::ensure_model(home, &choice.offer.hf_repo, &card_dir, &pack_dl)?;
             if let Some((repo, revision, only)) = crate::packs::aux(&plan.entry) {
@@ -378,7 +379,7 @@ fn install_hub(home: &Path, opts: &InstallOpts) -> Result<Target, String> {
     if let Some(e) = opts.engine.as_deref().filter(|_| pack_only || (!pins_plain(opts) && (declined || packs_down || entry.is_some()))) {
         let why = match (pins_plain(opts), declined) {
             (true, _) => ONLY_PACK.to_string(),
-            (false, true) => format!("needs its kernel pack: {LOGIN_FIRST}"),
+            (false, true) => SKIPPED_EARLIER.to_string(),
             (false, false) => "has no kernel pack that runs here".to_string(),
         };
         return Err(crate::errcode::coded(crate::errcode::Code::ModelPack, format!("{} {why} (--engine {e}); {NOTHING_DOWNLOADED}", opts.model_id)));
@@ -408,11 +409,16 @@ fn install_hub(home: &Path, opts: &InstallOpts) -> Result<Target, String> {
                 Some(files) => pre.siblings.iter().filter(|s| files.contains(&s.rfilename)).map(|s| s.size).sum(),
                 None => hf::download_bytes(&pre.siblings),
             };
-            let (fmt, engine) = if gguf.is_some() { ("gguf", "llama.cpp") } else { ("safetensors", "SGLang") };
+            let (fmt, engine, runtime) = if gguf.is_some() { ("gguf", "llama.cpp", "llama.cpp") } else { ("safetensors", "SGLang", "sglang") };
+            let engine_gb = crate::engine_overhead::engine_layer_gb(home, runtime);
+            hf::disk_preflight(home, bytes + (engine_gb * GIB) as u64)?;
+            vram_preflight(home, bytes)?;
+            let engine_part = if engine_gb > 0.0 { format!(", engine layer {engine_gb:.1} GB") } else { String::new() };
+            let vram_part = gpu_vram_total_gb(home).map_or(String::new(), |v| format!(", {v:.0} GB VRAM available"));
             let line = if cfg!(target_os = "macos") {
-                format!("{} ({fmt}, {:.1} GB) with llama.cpp on Metal", opts.model_id, bytes as f64 / GIB)
+                format!("{} ({fmt}, {:.1} GB{engine_part}{vram_part}) with llama.cpp on Metal", opts.model_id, bytes as f64 / GIB)
             } else {
-                format!("{} ({fmt}, {:.1} GB) with {engine}", opts.model_id, bytes as f64 / GIB)
+                format!("{} ({fmt}, {:.1} GB{engine_part}{vram_part}) with {engine}", opts.model_id, bytes as f64 / GIB)
             };
             confirm(opts, &line)?;
         }
@@ -488,11 +494,16 @@ fn confirm(opts: &InstallOpts, plan: &str) -> Result<(), String> {
     }
 }
 
+fn gpu_vram_total_gb(home: &Path) -> Option<f64> {
+    // VRAM of every allowed GPU together, for fit checks and the pre-download line.
+    let hw = crate::hw::profile(home).ok()?;
+    let denied = db::open(home).ok().and_then(|c| crate::gpu_policy::denied_set(&c).ok()).unwrap_or_default();
+    Some(hw.gpus.iter().filter(|g| !denied.contains(&g.index)).map(|g| g.vram_total_mb as f64 / 1024.0).sum::<f64>())
+}
+
 fn vram_preflight(home: &Path, bytes: u64) -> Result<(), String> {
     // Weights larger than all allowed GPUs together never load: refused before they are downloaded.
-    let Ok(hw) = crate::hw::profile(home) else { return Ok(()) };
-    let denied = db::open(home).ok().and_then(|c| crate::gpu_policy::denied_set(&c).ok()).unwrap_or_default();
-    let total = hw.gpus.iter().filter(|g| !denied.contains(&g.index)).map(|g| g.vram_total_mb as f64 / 1024.0).sum::<f64>();
+    let Some(total) = gpu_vram_total_gb(home) else { return Ok(()) };
     match larger_than_gpus(bytes as f64 / GIB, total) {
         Some(why) => Err(crate::errcode::coded(crate::errcode::Code::ModelFit, format!("{why}; {NOTHING_DOWNLOADED}"))),
         None => Ok(()),
@@ -768,7 +779,18 @@ pub(crate) fn build_farm(src: &Path, dir: &Path) -> Result<(), String> {
 }
 
 fn copy_dir_all(src: &Path, dst: &Path) -> Result<(), String> {
-    // Copy a tree, following links in the source, and skipping any card it carries.
+    copy_tree(src, dst, &mut Vec::new())
+}
+
+const MAX_COPY_DEPTH: usize = 32;
+
+fn copy_tree(src: &Path, dst: &Path, above: &mut Vec<PathBuf>) -> Result<(), String> {
+    // Copy a tree, following links in the source (a Hugging Face snapshot links to its blobs), skipping any card it carries; a linked folder that leads back to one being copied, or nesting past MAX_COPY_DEPTH, is refused.
+    let real = fs::canonicalize(src).map_err(|e| format!("{}: {e}", src.display()))?;
+    if above.contains(&real) || above.len() > MAX_COPY_DEPTH {
+        return Err(format!("{}: a symlink loop or folders nested over {MAX_COPY_DEPTH} deep; copy a folder without one", src.display()));
+    }
+    above.push(real);
     fs::create_dir_all(dst).map_err(|e| e.to_string())?;
     for ent in fs::read_dir(src).map_err(|e| e.to_string())? {
         let ent = ent.map_err(|e| e.to_string())?;
@@ -777,15 +799,16 @@ fn copy_dir_all(src: &Path, dst: &Path) -> Result<(), String> {
         }
         let to = dst.join(ent.file_name());
         if ent.path().is_dir() {
-            copy_dir_all(&ent.path(), &to)?;
+            copy_tree(&ent.path(), &to, above)?;
         } else {
             fs::copy(ent.path(), &to).map_err(|e| format!("{}: {e}", ent.path().display()))?;
         }
     }
+    above.pop();
     Ok(())
 }
 
-pub struct VramEstimate {
+pub(crate) struct VramEstimate {
     pub weights_gb: f64,
     pub state_gb: f64,
     pub host_offload_gb: f64,
@@ -800,7 +823,7 @@ pub(crate) fn ctx_limit(facts: &model_facts::ModelFacts, entry: Option<&Registry
     crate::config::ctx_above_max(pin, max).map_or(Ok(max), |why| Err(crate::errcode::coded(crate::errcode::Code::ModelFit, why)))
 }
 
-pub fn vram_estimate(dir: &Path, cfg: &Value, facts: &model_facts::ModelFacts, extra: &[String], kv_dtype: &str) -> VramEstimate {
+pub(crate) fn vram_estimate(dir: &Path, cfg: &Value, facts: &model_facts::ModelFacts, extra: &[String], kv_dtype: &str) -> VramEstimate {
     // Weights left on the GPU after host offload, per-request state for 4 requests, and KV bytes per token.
     let kv_elem_bytes = kv_element_bytes(kv_dtype, cfg);
     let ple_offload = (sgl::has_flag(extra, "--ple-offload-embedding") || config_ple_offload(cfg))
@@ -926,13 +949,13 @@ fn drop_pack(dir: &Path) {
 }
 
 pub(crate) fn pack_refused_here(home: &Path, model_id: &str) -> Option<String> {
-    // Why no kernel pack of a pack-only model runs on this machine, from the index alone: none for these GPUs, or no login to fetch one; None otherwise (the engine checks the pack itself before a download).
+    // Why no kernel pack of a pack-only model runs on this machine, from the index alone: none for these GPUs; None otherwise (the engine checks the pack itself before a download).
     let index = crate::packs::catalog(home)?;
     let archs = crate::packs::local_archs(home);
     if crate::packs::offers_for(&index, model_id, &archs, &crate::packs::pack_engine_version(home)).is_empty() {
         return Some(format!("its kernel packs are built for {}, not for this machine's GPUs", crate::packs::pack_archs(&index, model_id).join(", ")));
     }
-    crate::client::link::load_credentials(home).ok().flatten().is_none().then(|| format!("its kernel pack needs a node logged in to the console: {LOGIN_FIRST}"))
+    None
 }
 
 fn refused_here(dir: &Path, run: crate::packs::Runner) -> Option<String> {
@@ -978,13 +1001,13 @@ fn refused_before_download(home: &Path, plan: &crate::packs::Plan, run: crate::p
 }
 
 fn pack_only_gate(model_id: &str, pack_only: bool, declined: bool, no_pack_gpu: Option<&str>, built: &str) -> Result<(), String> {
-    // A pack-only model has no plain route: a node that is not logged in, or whose GPUs the packs are not built for, is refused before any download.
+    // A pack-only model has no plain route: one whose pack was skipped earlier, or whose GPUs the packs are not built for, is refused before any download.
     if !pack_only {
         return Ok(());
     }
     if declined {
         let cards = if built.is_empty() { String::new() } else { format!(" (packs are built for {built})") };
-        return Err(crate::errcode::coded(crate::errcode::Code::ModelPack, format!("{model_id} {ONLY_PACK}: {LOGIN_FIRST}{cards}; {NOTHING_DOWNLOADED}")));
+        return Err(crate::errcode::coded(crate::errcode::Code::ModelPack, format!("{model_id} {ONLY_PACK}: {SKIPPED_EARLIER}{cards}; {NOTHING_DOWNLOADED}")));
     }
     match no_pack_gpu {
         Some(why) => Err(format!("{model_id}: {why}")),
@@ -1018,13 +1041,13 @@ fn pack_failure_line(home: &Path, model_id: &str, log: &str) -> Option<String> {
         return None;
     }
     let why = load_failure(log);
-    Some(if has_plain_weights(&dir) && memory_contention(log).is_none() { format!("{why}; {FALLBACK_HINT}") } else { why })
+    Some(if has_plain_weights(&dir) && !load_condition(log) { format!("{why}; {FALLBACK_HINT}") } else { why })
 }
 
 fn unpack_failed(home: &Path, model_id: &str, log: &str) -> Result<bool, String> {
     // A pack that failed to open for any reason: drop it, write the plain card with a pack_skipped note, say why in one line; false when there is no pack or no plain runtime to fall back to.
     let dir = model_dir(home, model_id);
-    if !dir.join(PACK_FILE).is_file() || !has_plain_weights(&dir) || memory_contention(log).is_some() {
+    if !dir.join(PACK_FILE).is_file() || !has_plain_weights(&dir) || load_condition(log) {
         return Ok(false);
     }
     let why = load_failure(log);
@@ -1049,15 +1072,28 @@ fn has_plain_weights(dir: &Path) -> bool {
 
 type Cause = fn(&str) -> bool;
 
+fn load_condition(log: &str) -> bool {
+    // A failure of this load, not of the pack: GPU memory held by another process, or the KV pool sized for --mem-fraction refused; the pack stays and no fallback is offered.
+    memory_contention(log).is_some() || pinned_pool(log).is_some()
+}
+
+fn pinned_pool(log: &str) -> Option<&str> {
+    // The engine's refusal of the KV pool goethe pinned (--kv-pool-tokens, passed only with --mem-fraction): every such refusal names the pool.
+    log.lines().map(str::trim).find(|l| l.contains("REFUSED:") && l.to_ascii_lowercase().contains("pool"))
+}
+
 fn memory_contention(log: &str) -> Option<&str> {
     // The log line that says the GPU had no memory left for the pack: another process held it, a condition of the moment, not of this machine.
     log.lines().map(str::trim).find(|l| l.to_ascii_lowercase().contains("out of memory"))
 }
 
 fn load_failure(log: &str) -> String {
-    // Why a pack did not open, in one line: the engine's device refusal, else the GPU's memory held by something else, else the first log line naming a known cause, else the last log line.
+    // Why a pack did not open, in one line: the engine's device refusal, else its refusal of the pinned KV pool, else the GPU's memory held by something else, else the first log line naming a known cause, else the last log line.
     if let Some(refusal) = load_refusal(log) {
         return refusal;
+    }
+    if let Some(line) = pinned_pool(log) {
+        return format!("the KV pool sized for --mem-fraction was refused ({}); free GPU memory (goethe gpu shows what) or load without --mem-fraction", line.chars().take(160).collect::<String>());
     }
     if let Some(line) = memory_contention(log) {
         return format!("not enough free GPU memory now ({}); stop what is using the GPU (goethe gpu shows what) and run it again", line.chars().take(160).collect::<String>());
@@ -1078,6 +1114,14 @@ fn load_failure(log: &str) -> String {
     format!("kernel pack failed to open (unknown error: {})", lines.last().map_or("no log".to_string(), |l| short(l)))
 }
 
+fn load_error(e: &str, line: Option<&str>, log_path: &Path) -> String {
+    // The engine's refusal, cut to 160 chars by load_failure, plus where to read the rest.
+    match line {
+        Some(line) => format!("{e}\n{line}; full engine log: {}", log_path.display()),
+        None => e.to_string(),
+    }
+}
+
 pub(crate) fn load_refusal(log: &str) -> Option<String> {
     // The engine's "device D runs no variant of this pack: SKUS (...): WHY. Fallback: ..." line as "kernel pack for SKUS does not run on D (WHY)".
     let line = log.lines().find(|l| l.contains("runs no variant of this pack"))?;
@@ -1089,9 +1133,8 @@ pub(crate) fn load_refusal(log: &str) -> Option<String> {
 }
 
 fn use_pack(home: &Path, p: &mut Planned, c: &PackChoice, (cli_ctx, cli_conc): (Option<u64>, Option<u64>)) -> Result<Option<String>, String> {
-    // Pull with this node's login (goethe-engine verifies index, identity, pack and arch), then point the card at it.
-    let token = || Ok(c.creds.token.expose().to_string());
-    let broker = crate::packs::HttpBroker::new(&c.creds.platform_url, &token);
+    // Pull the pack (goethe-engine verifies index, identity, pack and arch), then point the card at it.
+    let broker = c.src.broker();
     let run = crate::packs::python_runner(home);
     let plan = c.plan.as_ref().ok_or("no kernel pack plan")?;
     let started = std::time::Instant::now();
@@ -1494,14 +1537,11 @@ fn read_card_table(dir: &Path) -> Option<toml::Table> {
 pub fn write_card_table(dir: &Path, table: &toml::Table) -> Result<(), String> {
     // Write goethe_card.toml through a temp file and rename so readers never see a partial card.
     let text = toml::to_string_pretty(table).map_err(|e| e.to_string())?;
-    let tmp = dir.join(format!("{CARD_FILE}.tmp"));
-    let _ = fs::remove_file(&tmp);
-    let mut f = fs::OpenOptions::new().write(true).create_new(true).open(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    f.write_all(text.as_bytes()).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    fs::rename(&tmp, dir.join(CARD_FILE)).map_err(|e| format!("{}: {e}", dir.join(CARD_FILE).display()))
+    let path = dir.join(CARD_FILE);
+    crate::paths::write_private(&path, text.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-pub fn read_card(dir: &Path) -> Result<GoetheCard, String> {
+pub(crate) fn read_card(dir: &Path) -> Result<GoetheCard, String> {
     let text = fs::read_to_string(dir.join(CARD_FILE)).map_err(|e| e.to_string())?;
     toml::from_str(&text).map_err(|e| e.to_string())
 }
@@ -1626,10 +1666,9 @@ pub fn run_load(params: Value, no_wait: bool, json_out: bool) -> Result<(), Stri
                 let _ = crate::rpc::call("unload", json!({"model_id": model_id, "all": false, "force": true}));
                 return run_load(params, no_wait, json_out);
             }
-            let why = match failed.then(|| pack_failure_line(&home, &model_id, &log)).flatten() {
-                Some(line) => format!("{e}\n{line}"),
-                None => e,
-            };
+            let log_path = home.join("logs").join(format!("{iid}.log"));
+            let line = failed.then(|| pack_failure_line(&home, &model_id, &log)).flatten();
+            let why = load_error(&e, line.as_deref(), &log_path);
             return Err(crate::errcode::coded(crate::errcode::Code::ModelLoad, why));
         }
     }
@@ -1734,6 +1773,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_copied_folder_follows_file_links_but_stops_at_a_folder_loop() {
+        let t = tempfile::tempdir().unwrap();
+        let src = t.path().join("src");
+        fs::create_dir_all(src.join("blobs")).unwrap();
+        fs::write(src.join("blobs/w"), b"weights").unwrap();
+        std::os::unix::fs::symlink(src.join("blobs/w"), src.join("model.safetensors")).unwrap();
+        copy_dir_all(&src, &t.path().join("ok")).unwrap();
+        assert_eq!(fs::read(t.path().join("ok/model.safetensors")).unwrap(), b"weights", "a linked file is copied as a file");
+        std::os::unix::fs::symlink(&src, src.join("loop")).unwrap();
+        assert!(copy_dir_all(&src, &t.path().join("looped")).unwrap_err().contains("symlink loop"));
+    }
+
+    #[test]
     fn an_install_names_the_runtime_it_pulls_or_says_the_kernels_are_recognised() {
         if std::env::var_os("LLAMA_SERVER").is_some() {
             return;
@@ -1815,6 +1867,14 @@ mod tests {
     }
 
     #[test]
+    fn load_error_points_to_the_full_engine_log_past_the_160_char_cut() {
+        let path = Path::new("/home/user/.goethe/logs/inst-1.log");
+        assert_eq!(load_error("the engine failed to start", None, path), "the engine failed to start");
+        let got = load_error("the engine failed to start", Some("kernel pack failed to open (unknown error: x)"), path);
+        assert!(got.contains("kernel pack failed to open") && got.ends_with("full engine log: /home/user/.goethe/logs/inst-1.log"), "{got}");
+    }
+
+    #[test]
     fn a_pack_refused_at_load_leaves_a_plain_card_once() {
         let (home, dir) = packed_home();
         let log = "goethe-engine: pack REFUSED: device NVIDIA GeForce RTX 5090 cc 12.0 (170 SMs, smem per block 101376) runs no variant of this pack: rtx_pro_6000_maxq (sm_120a, 188 SMs): the plan's grid needs 188 SMs co-resident, the device has 170. Fallback: serve this model with llama.cpp\n";
@@ -1853,15 +1913,15 @@ mod tests {
     }
 
     #[test]
-    fn a_pack_only_model_needs_a_login_and_a_card_its_pack_is_built_for() {
+    fn a_pack_only_model_needs_its_pack_and_a_card_the_pack_is_built_for() {
         let built = "sm_120a, Blackwell (RTX 5090, RTX PRO 6000)";
         let out = pack_only_gate("nvidia/Qwen3.8-27B-NVFP4", true, true, None, built).unwrap_err();
-        assert!(out.contains("goethe login first") && out.contains("sm_120a") && out.ends_with("nothing was downloaded"), "{out}");
+        assert!(out.contains("--force tries it again") && out.contains("sm_120a") && out.ends_with("nothing was downloaded"), "{out}");
         let card = pack_only_gate("nvidia/Qwen3.8-27B-NVFP4", true, false, Some("It runs only with its kernel pack, built for sm_120a; this machine has sm_89"), built).unwrap_err();
         assert!(card.starts_with("nvidia/Qwen3.8-27B-NVFP4: It runs only with its kernel pack") && card.contains("sm_89"), "{card}");
-        assert_eq!(pack_only_gate("nvidia/Qwen3.8-27B-NVFP4", true, false, None, built), Ok(()), "logged in with a pack for the card: on to the download plan");
+        assert_eq!(pack_only_gate("nvidia/Qwen3.8-27B-NVFP4", true, false, None, built), Ok(()), "a pack for the card: on to the download plan");
         for gguf in [(true, None), (false, Some("no variant"))] {
-            assert_eq!(pack_only_gate("ggml-org/embeddinggemma-2-GGUF", false, gguf.0, gguf.1, built), Ok(()), "a plain GGUF route keeps its own not-logged-in note");
+            assert_eq!(pack_only_gate("ggml-org/embeddinggemma-2-GGUF", false, gguf.0, gguf.1, built), Ok(()), "a plain GGUF route is not gated");
         }
     }
 
@@ -1902,6 +1962,22 @@ mod tests {
         assert!(!line.contains("failed to open") && !line.contains("--fallback"), "memory held by another process is not a fault of the pack: {line}");
         assert!(!unpack_failed(home.path(), "org/m-GGUF", log).unwrap(), "the pack stays for the next try");
         assert!(dir.join(PACK_FILE).is_file());
+    }
+
+    #[test]
+    fn a_refused_pinned_kv_pool_fails_the_load_and_keeps_the_pack() {
+        for log in [
+            "goethe-engine: pack REFUSED: b1: a pool of 90112 tokens needs 31.20 GB, 20.10 GB free with a 1.07 GB margin kept (at most 40960 tokens fit)\n",
+            "goethe-engine: pack REFUSED: b1: keeps no paged KV pool, so a pool of 8192 tokens does not apply\n",
+            "goethe-engine: pack REFUSED: this embedding model keeps no KV pool to size\n",
+            "goethe-engine: REFUSED: --kv-pool-tokens 4096 needs a --context-length of at most 4096: the pool holds one request at the served context\n",
+        ] {
+            let (home, dir) = packed_home();
+            let line = pack_failure_line(home.path(), "org/m-GGUF", log).unwrap();
+            assert!(line.starts_with("the KV pool sized for --mem-fraction was refused (goethe-engine: ") && line.ends_with("load without --mem-fraction"), "{line}");
+            assert!(!line.contains("--fallback") && !unpack_failed(home.path(), "org/m-GGUF", log).unwrap(), "{log}");
+            assert!(dir.join(PACK_FILE).is_file());
+        }
     }
 
     #[test]
@@ -1984,7 +2060,7 @@ mod tests {
         let (home, _) = gguf_home(true);
         let opts = InstallOpts { model_id: src.path().display().to_string(), name: Some("me/orca".into()), ..Default::default() };
         let t = install_local(home.path(), &opts).unwrap();
-        assert!(t.pack.is_none(), "no login: no offer");
+        assert!(t.pack.is_none(), "no GPU a pack is built for: no offer");
         let names: Vec<String> = crate::engines::llama_cpp::gguf_paths(src.path()).iter().filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())).filter(|n| crate::engines::llama_cpp::is_model_gguf(n)).collect();
         assert_eq!(names, ["OrcaCyber-Q4_K_M.gguf"], "the metadata is made from the model file, never the projector");
     }
@@ -2022,14 +2098,8 @@ mod tests {
             "file": "m.gcpack", "manifest_sha256": "a".repeat(64), "size": 100, "sig": {"keyid": "k"}}]}).to_string().into_bytes()
     }
 
-    fn login() -> crate::client::link::Credentials {
-        crate::client::link::Credentials {
-            platform_url: "http://127.0.0.1:1".into(),
-            node_id: "n1".into(),
-            workspace: crate::client::link::Workspace::default(),
-            token: crate::client::link::Secret::new("t".repeat(24)),
-            linked_at: "t".into(),
-        }
+    fn src(token: Option<&str>) -> crate::packs::Source {
+        crate::packs::Source { platform_url: "http://127.0.0.1:1".into(), token: token.map(String::from) }
     }
 
     fn matched() -> Looked {
@@ -2037,12 +2107,12 @@ mod tests {
         Ok(Some(("sm_120a".into(), crate::packs::Plan { entry, prefix: Vec::new(), variants: Vec::new(), serial: 7 })))
     }
 
-    fn offered(opts: &InstallOpts, creds: Option<crate::client::link::Credentials>, archs: &[&str], look: Looked, engine: Result<(), String>) -> (Result<Option<PackChoice>, String>, Vec<&'static str>) {
+    fn offered(opts: &InstallOpts, token: Option<&str>, archs: &[&str], look: Looked, engine: Result<(), String>) -> (Result<Option<PackChoice>, String>, Vec<&'static str>) {
         let calls = std::cell::RefCell::new(Vec::new());
         let got = offer_for(
             opts,
             OfferDeps {
-                creds: Ok(creds),
+                src: Ok(src(token)),
                 archs: archs.iter().map(|a| a.to_string()).collect(),
                 index: &|| Some(offer_index()),
                 ensure_engine: &|| {
@@ -2069,7 +2139,7 @@ mod tests {
         let got = offer_for(
             &opts,
             OfferDeps {
-                creds: Ok(Some(login())),
+                src: Ok(src(Some("t"))),
                 archs: vec!["sm_120a".to_string()],
                 index: &|| Some(offer_index()),
                 ensure_engine: &|| {
@@ -2093,28 +2163,30 @@ mod tests {
     }
 
     #[test]
-    fn a_logged_in_fresh_home_installs_the_engine_first_and_then_takes_the_pack() {
+    fn a_fresh_home_installs_the_engine_first_and_then_takes_the_pack_logged_in_or_not() {
         let opts = InstallOpts { yes: true, ..Default::default() };
-        let (got, calls) = offered(&opts, Some(login()), &["sm_120a"], matched(), Ok(()));
-        assert_eq!(calls, ["engine", "lookup"], "the engine layer comes before the pack lookup");
-        assert_eq!(got.unwrap().unwrap().offer.hf_repo, "org/Orca-GGUF");
+        for token in [Some("t"), None] {
+            let (got, calls) = offered(&opts, token, &["sm_120a"], matched(), Ok(()));
+            assert_eq!(calls, ["engine", "lookup"], "the engine layer comes before the pack lookup");
+            assert_eq!(got.unwrap().unwrap().offer.hf_repo, "org/Orca-GGUF");
+        }
     }
 
     #[test]
     fn a_failed_pack_lookup_falls_back_to_the_plain_runtime() {
         let opts = InstallOpts { yes: true, ..Default::default() };
-        assert!(offered(&opts, Some(login()), &["sm_120a"], Err("the console answered 502".into()), Ok(())).0.unwrap().is_none(), "the next engine serves it, after saying why");
-        assert!(offered(&opts, Some(login()), &["sm_120a"], matched(), Err("no space left".into())).0.unwrap().is_none());
+        assert!(offered(&opts, None, &["sm_120a"], Err("the console answered 502".into()), Ok(())).0.unwrap().is_none(), "the next engine serves it, after saying why");
+        assert!(offered(&opts, None, &["sm_120a"], matched(), Err("no space left".into())).0.unwrap().is_none());
     }
 
     #[test]
-    fn logged_out_or_no_pack_for_these_gpus_changes_nothing_and_unmatched_weights_go_plain() {
+    fn no_gpu_or_no_pack_for_these_gpus_changes_nothing_and_unmatched_weights_go_plain() {
         let opts = InstallOpts { yes: true, ..Default::default() };
-        let (got, calls) = offered(&opts, None, &["sm_120a"], matched(), Ok(()));
-        assert!(got.unwrap().is_none() && calls.is_empty(), "logged out: nothing runs, nothing installs");
-        let (got, calls) = offered(&opts, Some(login()), &["sm_90a"], matched(), Ok(()));
+        let (got, calls) = offered(&opts, None, &[], matched(), Ok(()));
+        assert!(got.unwrap().is_none() && calls.is_empty(), "no GPU: nothing runs, nothing installs");
+        let (got, calls) = offered(&opts, None, &["sm_90a"], matched(), Ok(()));
         assert!(got.unwrap().is_none() && calls.is_empty(), "no pack for this GPU: the engine is not installed for it");
-        let (got, calls) = offered(&opts, Some(login()), &["sm_120a"], Ok(None), Ok(()));
+        let (got, calls) = offered(&opts, None, &["sm_120a"], Ok(None), Ok(()));
         assert!(got.unwrap().is_none() && calls == ["engine", "lookup"], "weights no pack matches: plain runtime");
     }
 

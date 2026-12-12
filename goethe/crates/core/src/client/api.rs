@@ -103,8 +103,8 @@ impl Client {
         }
     }
 
-    pub fn auth_start(&self, hostname: &str, fingerprint: &str, install_key: &Secret, node: &InstallKey) -> Result<Started, ApiError> {
-        let body = json!({"action": "start", "hostname": hostname, "version": env!("CARGO_PKG_VERSION"), "fingerprint": fingerprint, "install_key": install_key.expose(), "install_pub": node.public_b64(), "install_hash": node.hash()});
+    pub fn auth_start(&self, fingerprint: &str, install_key: &Secret, node: &InstallKey) -> Result<Started, ApiError> {
+        let body = json!({"action": "start", "version": env!("CARGO_PKG_VERSION"), "fingerprint": fingerprint, "install_key": install_key.expose(), "install_pub": node.public_b64(), "install_hash": node.hash()});
         parse_started(&self.post("/api/device/auth", body.to_string().as_bytes(), None)?, &self.base())
     }
 
@@ -113,12 +113,12 @@ impl Client {
         parse_poll(&self.post("/api/device/auth", body.to_string().as_bytes(), None)?)
     }
 
-    pub fn enroll(&self, authkey: &Secret, hostname: &str, fingerprint: &str, install_key: &Secret, node: &InstallKey) -> Result<Approved, ApiError> {
-        let body = json!({"authkey": authkey.expose(), "hostname": hostname, "version": env!("CARGO_PKG_VERSION"), "fingerprint": fingerprint, "install_key": install_key.expose(), "install_pub": node.public_b64(), "install_hash": node.hash()});
+    pub fn enroll(&self, authkey: &Secret, fingerprint: &str, install_key: &Secret, node: &InstallKey) -> Result<Approved, ApiError> {
+        let body = json!({"authkey": authkey.expose(), "version": env!("CARGO_PKG_VERSION"), "fingerprint": fingerprint, "install_key": install_key.expose(), "install_pub": node.public_b64(), "install_hash": node.hash()});
         parse_approved(&self.post("/api/device/enroll", body.to_string().as_bytes(), None)?)
     }
 
-    pub fn heartbeat(&self, token: &Secret, snapshot: &[u8]) -> Result<HeartbeatReply, ApiError> {
+    pub(crate) fn heartbeat(&self, token: &Secret, snapshot: &[u8]) -> Result<HeartbeatReply, ApiError> {
         if snapshot.len() > MAX_SNAPSHOT_BYTES {
             return Err(ApiError::Malformed(format!("the snapshot is {} bytes, over the {MAX_SNAPSHOT_BYTES} byte limit", snapshot.len())));
         }
@@ -217,6 +217,8 @@ pub struct Started {
 pub struct TrustRoot {
     pub key_id: String,
     pub public_key: String,
+    #[serde(default)]
+    pub kind: goethe_proto::KeyKind,
     pub user_id: String,
     pub cap: goethe_proto::Kind,
     pub assertion: goethe_proto::Assertion,
@@ -228,6 +230,7 @@ pub struct Approved {
     pub node_token: Secret,
     pub workspace: Workspace,
     pub trust_root: Option<TrustRoot>,
+    pub pairing: Option<goethe_proto::Pairing>,
 }
 
 impl Approved {
@@ -252,10 +255,13 @@ pub enum Poll {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct HeartbeatReply {
+pub(crate) struct HeartbeatReply {
     pub interval: Option<u64>,
     pub public_ip: Option<Option<String>>,
     pub stream_url: Option<String>,
+    pub workspace_key: Option<Value>,
+    pub api_keys: Option<Value>,
+    pub cluster_id: Option<Option<String>>,
 }
 
 fn malformed(what: &str) -> ApiError {
@@ -325,6 +331,8 @@ fn parse_approved(v: &Value) -> Result<Approved, ApiError> {
         workspace: RawWorkspace,
         #[serde(default)]
         trust_root: Option<Value>,
+        #[serde(default)]
+        pairing: Option<Value>,
     }
     let r: Raw = serde_json::from_value(v.clone()).map_err(|_| malformed("the approval did not carry node_id, node_token and workspace {id, name}"))?;
     if !valid_id(&r.node_id) {
@@ -341,6 +349,7 @@ fn parse_approved(v: &Value) -> Result<Approved, ApiError> {
         node_token: Secret::new(r.node_token),
         workspace: Workspace { id: r.workspace.id, name: clean_text(&r.workspace.name, 128) },
         trust_root: r.trust_root.and_then(|t| serde_json::from_value(t).ok()),
+        pairing: r.pairing.and_then(|p| serde_json::from_value(p).ok()),
     })
 }
 
@@ -373,7 +382,15 @@ fn parse_heartbeat(v: &Value) -> Result<HeartbeatReply, ApiError> {
         Some(_) => return Err(malformed("heartbeat public_ip is not a string")),
     };
     let stream_url = v.pointer("/stream/url").and_then(Value::as_str).and_then(|u| crate::client::link::check_url(u).ok());
-    Ok(HeartbeatReply { interval, public_ip, stream_url })
+    let workspace_key = v.get("workspace_key").filter(|k| !k.is_null()).cloned();
+    let api_keys = v.get("api_keys").filter(|k| !k.is_null()).cloned();
+    let cluster_id = match v.get("cluster_id") {
+        None => None,
+        Some(Value::Null) => Some(None),
+        Some(Value::String(c)) if valid_id(c) => Some(Some(c.clone())),
+        Some(_) => return Err(malformed("heartbeat cluster_id is not an id")),
+    };
+    Ok(HeartbeatReply { interval, public_ip, stream_url, workspace_key, api_keys, cluster_id })
 }
 
 #[cfg(test)]
@@ -389,13 +406,13 @@ pub mod mock {
         pub body: String,
     }
 
-    pub struct Mock {
+    pub(crate) struct Mock {
         pub url: String,
         pub seen: Arc<Mutex<Vec<Seen>>>,
         pub connections: Arc<Mutex<usize>>,
     }
 
-    pub fn serve(replies: Vec<(u16, String)>) -> Mock {
+    pub(crate) fn serve(replies: Vec<(u16, String)>) -> Mock {
         // A loopback HTTP server on a free port answering each request with the next scripted reply (the last one repeats).
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
@@ -482,7 +499,7 @@ mod tests {
             (200, approved_json()),
         ]);
         let c = Client::new(&m.url, Duration::from_secs(5)).unwrap();
-        let s = c.auth_start("host", "fp", &Secret::new("gik_install"), &node()).unwrap();
+        let s = c.auth_start("fp", &Secret::new("gik_install"), &node()).unwrap();
         assert_eq!((s.user_code.as_str(), s.interval, s.expires_in), ("ABCD-1234", 3, 900));
         assert_eq!(s.verification_uri_complete, "http://127.0.0.1:9/device?code=ABCD-1234");
         assert_eq!(c.auth_poll(&s.device_code).unwrap(), Poll::Pending);
@@ -493,8 +510,23 @@ mod tests {
         let start: Value = serde_json::from_str(&seen[0].body).unwrap();
         assert_eq!(start["action"], "start");
         assert_eq!(start["version"], env!("CARGO_PKG_VERSION"));
+        assert!(start.get("hostname").is_none(), "the hostname is private and never sent to link");
         assert_eq!(seen[1].path, "/api/device/auth");
         assert!(seen.iter().all(|r| r.authorization.is_none()));
+    }
+
+    #[test]
+    fn enroll_sends_no_hostname_and_reads_the_creators_pairing() {
+        let pk = goethe_proto::testkit::Passkey::browser("b1");
+        let c = goethe_proto::pair_challenge("b1", &pk.public_key_b64(), "u1", goethe_proto::Kind::Trust);
+        let pairing = goethe_proto::Pairing { key_id: "b1".into(), public_key: pk.public_key_b64(), kind: pk.kind, user_id: "u1".into(), cap: goethe_proto::Kind::Trust, assertion: pk.assert(&c, goethe_proto::RP_ID, goethe_proto::CONSOLE_ORIGIN, true) };
+        let with = format!(r#"{{"status":"approved","node_id":"n1","node_token":"{TOKEN}","workspace":{{"id":"w1","name":"Lab"}},"pairing":{}}}"#, serde_json::to_string(&pairing).unwrap());
+        let m = mock::serve(vec![(200, with), (200, approved_json())]);
+        let c = Client::new(&m.url, Duration::from_secs(5)).unwrap();
+        assert_eq!(c.enroll(&Secret::new("msh_ak_x"), "fp", &Secret::new("gik_install"), &node()).unwrap().pairing, Some(pairing));
+        assert_eq!(c.enroll(&Secret::new("msh_ak_x"), "fp", &Secret::new("gik_install"), &node()).unwrap().pairing, None, "an older auth key has none");
+        let body: Value = serde_json::from_str(&m.seen.lock().unwrap()[0].body).unwrap();
+        assert!(body.get("hostname").is_none() && body["fingerprint"] == "fp");
     }
 
     #[test]
@@ -516,10 +548,10 @@ mod tests {
         assert!(matches!(c.auth_poll(&Secret::new("d")), Err(ApiError::Malformed(e)) if e.contains("larger")));
         let m = mock::serve(vec![(200, r#"{"device_code":"d","user_code":"AB\u001b[2J","verification_uri_complete":"http://evil.example.com/x","expires_in":900,"interval":3}"#.into())]);
         let c = Client::new(&m.url, Duration::from_secs(5)).unwrap();
-        assert!(c.auth_start("h", "f", &Secret::new("gik_install"), &node()).is_err());
+        assert!(c.auth_start("f", &Secret::new("gik_install"), &node()).is_err());
         let m = mock::serve(vec![(200, r#"{"device_code":"d","user_code":"ABCD-1234","verification_uri_complete":"https://evil.example.com/x","expires_in":900,"interval":3}"#.into())]);
         let c = Client::new(&m.url, Duration::from_secs(5)).unwrap();
-        assert!(c.auth_start("h", "f", &Secret::new("gik_install"), &node()).is_err(), "https on another origin is refused");
+        assert!(c.auth_start("f", &Secret::new("gik_install"), &node()).is_err(), "https on another origin is refused");
     }
 
     #[test]
@@ -571,7 +603,7 @@ mod tests {
     #[test]
     fn the_heartbeat_reply_may_name_the_platform_to_dial() {
         let r = |v: Value| parse_heartbeat(&v).unwrap().stream_url;
-        assert_eq!(r(json!({"ok": true})), None, "no stream: the workspace is not on a paid plan, nothing dials");
+        assert_eq!(r(json!({"ok": true})), None, "no stream in the reply: nothing dials");
         assert_eq!(r(json!({"ok": true, "stream": {"url": "https://server.goethe.sh"}})).as_deref(), Some("https://server.goethe.sh"));
         assert_eq!(r(json!({"ok": true, "stream": {"url": "http://server.goethe.sh"}})), None, "plain http only on loopback");
         assert_eq!(r(json!({"ok": true, "stream": {"url": "http://127.0.0.1:9"}})).as_deref(), Some("http://127.0.0.1:9"));

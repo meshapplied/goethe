@@ -2,6 +2,7 @@
 
 use crate::paths::{ensure_layout, goethe_home};
 use crate::pyenv::{self, Layer};
+use crate::sha::sha256_file;
 use std::cmp::Ordering;
 use std::fs;
 use std::io::Read;
@@ -54,7 +55,7 @@ fn update_in(home: &Path, pkg: &str, tmp: &Path, opts: &UpdateOpts) -> Result<()
     let version_file = fetch_verified(pkg, &sums, "VERSION", tmp)?;
     let remote_ver = fs::read_to_string(&version_file).map_err(|e| e.to_string())?.trim().to_string();
     let local_ver = local_version();
-    let order = compare_versions(&remote_ver, &local_ver);
+    let order = crate::release_order::compare(&remote_ver, &local_ver).unwrap_or(Ordering::Less);
     let arch = normalize_arch();
     let (bins, kept) = binaries_due(order, opts, &local_ver, &remote_ver, || binaries_differ(home, &sums, &arch))?;
     if let Some(note) = &kept {
@@ -67,6 +68,11 @@ fn update_in(home: &Path, pkg: &str, tmp: &Path, opts: &UpdateOpts) -> Result<()
     let mut ask_model = ask_model_delta(home, &sums);
     if older_package(order, opts) && hold_back(&mut [&mut nginx, &mut ask_model, &mut sglang]) {
         println!("the published package is older than this goethe: its nginx, ask model and SGLang are not installed over yours (--allow-downgrade installs them)");
+    }
+    if let Some(why) = nginx_downgrade(home, buildinfo_value(&buildinfo, "nginx_version"), opts.allow_downgrade) {
+        if hold_back(&mut [&mut nginx]) {
+            println!("{why}; it is kept (--allow-downgrade installs the published one)");
+        }
     }
     let published = published_label(&remote_ver, bins && order == Ordering::Equal);
     let installed = if bins { local_ver.clone() } else { published.clone() };
@@ -108,6 +114,9 @@ fn update_in(home: &Path, pkg: &str, tmp: &Path, opts: &UpdateOpts) -> Result<()
     swap_all(&staged)?;
     if bins {
         crate::service::refresh_unit(home);
+        if let Err(e) = crate::client::seal_key::rotate(home) {
+            eprintln!("goethe update: the console result sealing key was not replaced ({e}); run goethe remote reseal");
+        }
     }
     if differs("SGLang") || differs("goethe-engine") {
         let _lock = pyenv::lock(home)?;
@@ -164,6 +173,12 @@ fn hold_back(parts: &mut [&mut Option<Delta>]) -> bool {
         d.differs = false;
     }
     held
+}
+
+fn nginx_downgrade(home: &Path, published: Option<&str>, allowed: bool) -> Option<String> {
+    // Why the bundled nginx is not replaced: the package's (signed BUILDINFO) nginx is older than the one installed; unknown on either side leaves it to the package order.
+    let have = crate::nginx::nginx_version(&home.join("nginx-root/usr/sbin/nginx")).map(|(a, b, c)| format!("{a}.{b}.{c}"))?;
+    crate::release_order::downgrade_refusal("the published nginx", &have, published?, allowed)
 }
 
 fn binaries_differ(home: &Path, sums: &Path, arch: &str) -> Result<bool, String> {
@@ -292,9 +307,11 @@ fn engine_compare(recorded: Option<String>, file_sha: Option<&str>, published: &
     Delta { installed, published: published.to_string(), differs }
 }
 
+pub const DEFAULT_PKG_URL: &str = "https://pkg.goethe.sh";
+
 pub fn pkg_base_url() -> String {
     crate::paths::setting("GOETHE_PKG_URL")
-        .unwrap_or_else(|| "https://pkg.goethe.sh".to_string())
+        .unwrap_or_else(|| DEFAULT_PKG_URL.to_string())
         .trim_end_matches('/')
         .to_string()
 }
@@ -313,6 +330,37 @@ pub(crate) fn plain_http_refusal(url: &str) -> Option<String> {
         .then(|| format!("{url}: plain http is refused for packages, the registry and the package token; use https, file:// or a loopback address (GOETHE_ALLOW_HTTP=1 allows a test host)"))
 }
 
+const CHECK_FILE: &str = ".goethe_update_check";
+const CHECK_INTERVAL_S: u64 = 86400;
+
+pub fn cached_line(home: &Path) -> Option<String> {
+    // "update available: goethe X" for goethe status and the menu from goethed's last daily check, never touching the network; stale or missing reads as nothing to show.
+    let path = home.join(CHECK_FILE);
+    let now = crate::sys::unix_secs() as u64;
+    cached_check(&path, now).flatten().map(update_line)
+}
+
+pub fn refresh_check(home: &Path) {
+    // goethed, hourly: fetch the published VERSION when the cached answer is a day old or missing.
+    let path = home.join(CHECK_FILE);
+    let now = crate::sys::unix_secs() as u64;
+    if cached_check(&path, now).is_none() {
+        let found = newer_published();
+        let _ = fs::write(&path, format!("{now}\t{}", found.as_deref().unwrap_or("")));
+    }
+}
+
+fn update_line(version: String) -> String {
+    format!("update available: goethe {version} (goethe update)")
+}
+
+fn cached_check(path: &Path, now: u64) -> Option<Option<String>> {
+    let text = fs::read_to_string(path).ok()?;
+    let (ts, version) = text.split_once('\t')?;
+    let fresh = now.saturating_sub(ts.parse().ok()?) < CHECK_INTERVAL_S;
+    fresh.then(|| (!version.is_empty()).then(|| version.to_string()))
+}
+
 pub fn newer_published() -> Option<String> {
     // The published version when it is newer than this goethe; None when equal, older, over plain http or unreachable within 2 s.
     let url = format!("{}/VERSION", pkg_base_url());
@@ -325,34 +373,11 @@ pub fn newer_published() -> Option<String> {
     }
     let remote = req.call().ok()?.into_string().ok()?.trim().to_string();
     let valid = !remote.is_empty() && remote.len() < 40 && remote.chars().all(|c| c.is_ascii_alphanumeric() || ".-+".contains(c));
-    (valid && compare_versions(&remote, &local_version()) == Ordering::Greater).then_some(remote)
+    (valid && crate::release_order::compare(&remote, &local_version()) == Some(Ordering::Greater)).then_some(remote)
 }
 
 fn local_version() -> String {
     env!("CARGO_PKG_VERSION").to_string()
-}
-
-fn compare_versions(a: &str, b: &str) -> Ordering {
-    // Semver order: numeric major.minor.patch, then a release sorts after any prerelease of it.
-    let parse = |v: &str| {
-        let v = v.trim().trim_start_matches('v');
-        let v = v.split('+').next().unwrap_or(v);
-        let (core, pre) = match v.split_once('-') {
-            Some((c, p)) => (c, Some(p.to_string())),
-            None => (v, None),
-        };
-        let nums: Vec<u64> = core.split('.').map(|x| x.parse().unwrap_or(0)).collect();
-        let n = |i: usize| nums.get(i).copied().unwrap_or(0);
-        ((n(0), n(1), n(2)), pre)
-    };
-    let (ca, pa) = parse(a);
-    let (cb, pb) = parse(b);
-    ca.cmp(&cb).then_with(|| match (pa, pb) {
-        (None, None) => Ordering::Equal,
-        (None, Some(_)) => Ordering::Greater,
-        (Some(_), None) => Ordering::Less,
-        (Some(x), Some(y)) => x.cmp(&y),
-    })
 }
 
 pub fn platform_dir(arch: &str) -> String {
@@ -515,20 +540,6 @@ pub(crate) fn swap_all(staged: &[Staged]) -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) fn sha256_file(path: &Path) -> Result<String, String> {
-    let mut f = fs::File::open(path).map_err(|e| e.to_string())?;
-    let mut h = ring::digest::Context::new(&ring::digest::SHA256);
-    let mut buf = [0u8; 65536];
-    loop {
-        let n = f.read(&mut buf).map_err(|e| e.to_string())?;
-        if n == 0 {
-            break;
-        }
-        h.update(&buf[..n]);
-    }
-    Ok(crate::sha::hex(h.finish().as_ref()))
-}
-
 fn restart_goethed(home: &Path) -> Result<(), String> {
     // Engines and the gateway carry over: stop the old goethed with keep_engines, then start the new one.
     let (before, kept) = crate::service::stop_keeping_engines()?;
@@ -595,6 +606,29 @@ mod tests {
         assert_eq!(check_summary(&[("goethe", up)]), "everything is up to date");
         assert_eq!(check_summary(&[("goethe", due(true)), ("nginx", due(true)), ("SGLang", due(false))]), "2 updates available (goethe, nginx): run goethe update");
         assert_eq!(buildinfo_value("a=1\nnginx_version=1.30.7\n", "nginx_version"), Some("1.30.7"));
+    }
+
+    #[test]
+    fn the_daily_check_is_read_from_cache_within_a_day() {
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join(CHECK_FILE);
+        fs::write(&path, "1000\t0.4.0").unwrap();
+        assert_eq!(cached_check(&path, 1000 + CHECK_INTERVAL_S - 1), Some(Some("0.4.0".to_string())), "still fresh");
+        assert_eq!(cached_check(&path, 1000 + CHECK_INTERVAL_S), None, "a day old, check again");
+        fs::write(&path, "1000\t").unwrap();
+        assert_eq!(cached_check(&path, 1000), Some(None), "fresh and up to date");
+        assert_eq!(cached_check(&t.path().join("missing"), 1000), None, "never checked");
+    }
+
+    #[test]
+    fn the_menu_reads_a_fresh_cached_line_without_touching_the_network() {
+        let t = tempfile::tempdir().unwrap();
+        assert_eq!(cached_line(t.path()), None, "no check yet, no network call");
+        let now = crate::sys::unix_secs() as u64;
+        fs::write(t.path().join(CHECK_FILE), format!("{now}\t0.5.0")).unwrap();
+        assert_eq!(cached_line(t.path()), Some("update available: goethe 0.5.0 (goethe update)".to_string()));
+        fs::write(t.path().join(CHECK_FILE), format!("{}\t0.5.0", now - CHECK_INTERVAL_S)).unwrap();
+        assert_eq!(cached_line(t.path()), None, "a day old is shown as nothing, not stale data");
     }
 
     #[test]
@@ -717,6 +751,23 @@ mod tests {
     }
 
     #[test]
+    fn a_published_nginx_older_than_the_bundled_one_is_kept_unless_allowed() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = tempfile::tempdir().unwrap();
+        let bin = t.path().join("nginx-root/usr/sbin/nginx");
+        fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        fs::write(&bin, "#!/bin/sh\necho 'nginx version: nginx/1.30.7' >&2\n").unwrap();
+        fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+        crate::packs::wait_until_runnable(&bin);
+        assert_eq!(nginx_downgrade(t.path(), Some("1.30.6"), false).as_deref(), Some("the published nginx 1.30.6 is older than the installed 1.30.7"));
+        assert_eq!(nginx_downgrade(t.path(), Some("1.30.6"), true), None, "--allow-downgrade");
+        assert_eq!(nginx_downgrade(t.path(), Some("1.30.7"), false), None, "another build of the same version");
+        assert_eq!(nginx_downgrade(t.path(), Some("1.31.0"), false), None);
+        assert!(nginx_downgrade(t.path(), Some("1.30"), false).is_some(), "an unreadable published version fails closed");
+        assert_eq!(nginx_downgrade(t.path(), None, false), None, "no version published: the package order decides");
+    }
+
+    #[test]
     fn an_older_package_installs_none_of_its_parts_without_allow_downgrade() {
         assert!(older_package(Ordering::Less, &opts(false, false)) && older_package(Ordering::Less, &opts(true, false)));
         assert!(!older_package(Ordering::Less, &opts(false, true)) && !older_package(Ordering::Equal, &opts(false, false)) && !older_package(Ordering::Greater, &opts(true, false)));
@@ -835,16 +886,6 @@ mod tests {
         assert!(none.differs);
         assert_eq!(none.line("engine"), "update available: engine not recorded -> sglang-1.whl");
         assert_eq!(Delta::of("0.1.0", "0.1.0", false).line("goethe"), "goethe 0.1.0 is up to date");
-    }
-
-    #[test]
-    fn semver_ordering() {
-        assert_eq!(compare_versions("9.9.9-test", "0.1.0"), Ordering::Greater);
-        assert_eq!(compare_versions("0.1.0", "0.1.0"), Ordering::Equal);
-        assert_eq!(compare_versions("0.10.0", "0.9.9"), Ordering::Greater);
-        assert_eq!(compare_versions("0.2.0-rc1", "0.2.0"), Ordering::Less);
-        assert_eq!(compare_versions("v0.1.1+abc", "0.1.1"), Ordering::Equal);
-        assert_eq!(compare_versions("0.0.9", "0.1.0"), Ordering::Less);
     }
 
     #[test]

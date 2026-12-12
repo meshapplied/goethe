@@ -8,7 +8,7 @@ pub enum Nvfp4Path {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Arch {
+pub(crate) struct Arch {
     pub major: u32,
     pub minor: u32,
     pub family: &'static str,
@@ -17,7 +17,7 @@ pub struct Arch {
     pub covered_by: &'static [&'static str],
 }
 
-pub const SUPPORTED: &[Arch] = &[
+pub(crate) const SUPPORTED: &[Arch] = &[
     Arch {
         major: 8,
         minor: 0,
@@ -125,7 +125,7 @@ pub fn parse_cc(cc: &str) -> Option<(u32, u32)> {
     Some((major, minor))
 }
 
-pub fn lookup(cc: &str) -> Option<Arch> {
+pub(crate) fn lookup(cc: &str) -> Option<Arch> {
     let (major, minor) = parse_cc(cc)?;
     SUPPORTED.iter().copied().find(|a| a.major == major && a.minor == minor)
 }

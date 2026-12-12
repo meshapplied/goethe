@@ -19,8 +19,22 @@ die() {
     ! GOETHE_ERR_DETAIL="${detail}" awk -F'\t' -v c="${code}" -v now="${now}" \
       '$2 == c && ($1 == now || ($4 == ENVIRON["GOETHE_ERR_DETAIL"] && now - $1 < 86400)) { f = 1 } END { exit !f }' "${log}" 2>/dev/null; then
     (umask 077 && printf '%s\t%s\t%s\t%s\n' "${now}" "${code}" "${v}" "${detail}" >>"${log}") 2>/dev/null || true
+    report_error "${now}" "${code}" "${v}" "${detail}"
   fi
   exit 1
+}
+
+report_error() {
+  # The row just logged, to Goethe's public error endpoint as goethe does without a console login: code, version, scrubbed detail, OS and CPU arch; nothing that names the machine. GOETHE_NO_ERROR_REPORTS=1 turns it off.
+  local url="${PLATFORM_URL:-https://goethe.sh}" os arch detail
+  [[ "${GOETHE_NO_ERROR_REPORTS:-0}" != 1 ]] && command -v curl >/dev/null 2>&1 || return 0
+  [[ "${url}" =~ ^https://[^/?#@]+$ || "${url}" =~ ^http://(localhost|127\.0\.0\.1)(:[0-9]+)?$ ]] || return 0
+  case "$(uname -s)" in Darwin) os=macos ;; *) if grep -qi microsoft /proc/version 2>/dev/null; then os=wsl; else os=linux; fi ;; esac
+  case "$(uname -m)" in arm64 | aarch64) arch=aarch64 ;; x86_64 | amd64) arch=x86_64 ;; *) arch="" ;; esac
+  detail="$(printf '%s' "$4" | tr -d '\000-\037' | sed 's/\\/\\\\/g; s/"/\\"/g')"
+  curl -fsS -m 5 -L --proto '=https,http' --proto-redir '=https' -H 'Content-Type: application/json' -o /dev/null \
+    --data-binary "{\"os\":\"${os}\",\"arch\":\"${arch}\",\"errors\":[{\"t\":$1,\"code\":\"$2\",\"v\":\"$3\",\"component\":\"install\",\"detail\":\"${detail}\"}]}" \
+    "${url%/}/api/errors" >/dev/null 2>&1 || true
 }
 
 default_home() {
@@ -143,7 +157,15 @@ get_fresh() {
 }
 
 list_signed() {
-  openssl dgst -sha256 -verify "${TMP}/release_pub.pem" -signature "${TMP}/SHA256SUMS.sig" "${TMP}/SHA256SUMS" >/dev/null 2>&1
+  # SHA256SUMS signed by any one of the embedded release keys (a second key lets a backup signer take over).
+  local pem
+  rm -f "${TMP}"/release_pub.*.pem
+  awk -v d="${TMP}" '/-----BEGIN PUBLIC KEY-----/{n++} n{print > (d "/release_pub." n ".pem")}' "${TMP}/release_pub.pem"
+  for pem in "${TMP}"/release_pub.*.pem; do
+    [[ -f "${pem}" ]] || continue
+    openssl dgst -sha256 -verify "${pem}" -signature "${TMP}/SHA256SUMS.sig" "${TMP}/SHA256SUMS" >/dev/null 2>&1 && return 0
+  done
+  return 1
 }
 
 check_pkg_url() {
@@ -197,6 +219,68 @@ verify_package() {
   [[ "$(sha256_of "${TMP}/goethe")" == "${want}" ]] || die INSTALL_SIGNATURE "the downloaded goethe does not match the signed package list; nothing was installed"
   chmod +x "${TMP}/goethe"
   "${TMP}/goethe" --version >/dev/null 2>&1 || die INSTALL_BINARY "the downloaded goethe does not run on this machine; nothing was installed"
+}
+
+semver_cmp() {
+  # Print -1, 0 or 1 for version $1 against $2, ordered as release_order.rs orders them; nothing when either is not a version.
+  local re='^v?([0-9]+)\.([0-9]+)\.([0-9]+)(-([0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*))?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
+  local i x y pa pb LC_ALL=C
+  local -a a b xa xb
+  [[ "$1" =~ ${re} ]] || return 0
+  a=("${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}")
+  pa="${BASH_REMATCH[5]}"
+  [[ "$2" =~ ${re} ]] || return 0
+  b=("${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}")
+  pb="${BASH_REMATCH[5]}"
+  for i in 0 1 2; do
+    if ((10#${a[i]} != 10#${b[i]})); then
+      if ((10#${a[i]} < 10#${b[i]})); then echo -1; else echo 1; fi
+      return 0
+    fi
+  done
+  if [[ -z "${pa}" || -z "${pb}" ]]; then
+    if [[ "${pa}" == "${pb}" ]]; then echo 0; elif [[ -z "${pa}" ]]; then echo 1; else echo -1; fi
+    return 0
+  fi
+  IFS=. read -r -a xa <<<"${pa}"
+  IFS=. read -r -a xb <<<"${pb}"
+  for ((i = 0; i < ${#xa[@]} && i < ${#xb[@]}; i++)); do
+    x="${xa[i]}" y="${xb[i]}"
+    if [[ "${x}" =~ ^[0-9]+$ && "${y}" =~ ^[0-9]+$ ]]; then
+      ((10#${x} == 10#${y})) && continue
+      if ((10#${x} < 10#${y})); then echo -1; else echo 1; fi
+    elif [[ "${x}" == "${y}" ]]; then
+      continue
+    elif [[ "${x}" =~ ^[0-9]+$ ]]; then
+      echo -1
+    elif [[ "${y}" =~ ^[0-9]+$ || "${x}" > "${y}" ]]; then
+      echo 1
+    else
+      echo -1
+    fi
+    return 0
+  done
+  if ((${#xa[@]} == ${#xb[@]})); then echo 0; elif ((${#xa[@]} < ${#xb[@]})); then echo -1; else echo 1; fi
+}
+
+refuse_downgrade() {
+  # An unpinned install never puts a release older than the installed goethe over it (a package host serving an old signed release); a version that cannot be ordered is refused too. --version or GOETHE_ALLOW_DOWNGRADE=1 installs it anyway.
+  local have offered want order
+  [[ -z "${VERSION}" && "${GOETHE_ALLOW_DOWNGRADE:-0}" != 1 && -x "${GOETHE_HOME}/bin/goethe" && -s "${GOETHE_HOME}/VERSION" ]] || return 0
+  have="$(tr -d '[:space:]' <"${GOETHE_HOME}/VERSION")"
+  [[ -n "${have}" ]] || return 0
+  want="$(awk '$2 == "VERSION" { print $1; exit }' "${TMP}/SHA256SUMS")"
+  [[ -n "${want}" ]] || die INSTALL_DOWNGRADE "this release names no version, so it cannot be checked against the installed goethe ${have}; nothing was installed (--version VERSION or GOETHE_ALLOW_DOWNGRADE=1 installs it anyway)"
+  get VERSION "${TMP}/VERSION" || die INSTALL_DOWNLOAD "could not download ${BASE}/VERSION"
+  [[ "$(sha256_of "${TMP}/VERSION")" == "${want}" ]] || get_fresh VERSION "${TMP}/VERSION" || die INSTALL_DOWNLOAD "could not download ${BASE}/VERSION"
+  [[ "$(sha256_of "${TMP}/VERSION")" == "${want}" ]] || die INSTALL_SIGNATURE "the release's VERSION does not match the signed package list; nothing was installed"
+  offered="$(tr -d '[:space:]' <"${TMP}/VERSION")"
+  order="$(semver_cmp "${offered}" "${have}")"
+  case "${order}" in
+    0 | 1) ;;
+    -1) die INSTALL_DOWNGRADE "the package host offers goethe ${offered}, older than the installed ${have}; nothing was installed (--version ${offered} or GOETHE_ALLOW_DOWNGRADE=1 installs it anyway)" ;;
+    *) die INSTALL_DOWNGRADE "cannot order the offered goethe ${offered} against the installed ${have}; nothing was installed (--version VERSION or GOETHE_ALLOW_DOWNGRADE=1 installs it anyway)" ;;
+  esac
 }
 
 older_release() {
@@ -255,6 +339,7 @@ main() {
   TMP="$(mktemp -d "${TMPDIR:-/tmp}/goethe-install.XXXXXX")"
   trap 'rm -rf "${TMP}"' EXIT
   verify_package
+  refuse_downgrade
   if ! "${TMP}/goethe" setup --help >/dev/null 2>&1; then
     older_release
   fi
@@ -262,6 +347,9 @@ main() {
   local args=(setup --pkg-url "${CDN}" --from "${BASE}")
   [[ -n "${PLATFORM_URL}" ]] && args+=(--platform-url "${PLATFORM_URL}")
   [[ "${GOETHE_KEEP_PKG_URL:-0}" == 1 ]] && args+=(--keep-file-url)
+  if [[ -n "${VERSION}" || "${GOETHE_ALLOW_DOWNGRADE:-0}" == 1 ]] && grep -q -- --allow-downgrade <<<"$("${TMP}/goethe" setup --help 2>/dev/null)"; then
+    args+=(--allow-downgrade)
+  fi
   GOETHE_AUTHKEY="${AUTHKEY}" "${TMP}/goethe" "${args[@]}"
 }
 

@@ -89,6 +89,8 @@ pub struct LoadParams {
     pub replica: bool,
     #[serde(default)]
     pub numerics: Option<goethe_proto::Numerics>,
+    #[serde(default)]
+    pub mem_fraction: Option<goethe_proto::MemFraction>,
 }
 
 struct InstRow {
@@ -143,6 +145,7 @@ pub(super) struct Starting {
     plan_free: f64,
     cancel: Arc<AtomicBool>,
     hold: coordinator::Hold,
+    started: Instant,
 }
 
 pub(super) struct Inst {
@@ -168,6 +171,12 @@ pub(super) enum Startup {
     Cancelled,
     Failed,
     PortTaken(String),
+}
+
+pub fn running_models(home: &Path) -> Vec<(String, u16, String)> {
+    // model_id, loopback port and engine key of every RUNNING instance, for goethe doctor's per-model completion check.
+    let Ok(con) = db::open(home) else { return Vec::new() };
+    insts(&con, "status = 'RUNNING'", &[]).unwrap_or_default().into_iter().map(|i| (i.model_id, i.port, i.engine_key)).collect()
 }
 
 pub(super) fn insts(con: &Connection, filter: &str, args: &[&dyn ToSql]) -> rusqlite::Result<Vec<Inst>> {
@@ -305,15 +314,13 @@ fn plan_and_start(req: &LoadReq, con: &Connection) -> Result<Step, LoadErr> {
     }
     let snap = foreign::snapshot().map_err(err1)?;
     if let Some(g) = req.pinned.iter().find(|g| !snap.iter().any(|s| s.index == **g)) {
-        return Err(err1(format!(
-            "GPU {g} does not exist; this host has {} GPUs",
-            snap.len()
-        )));
+        return Err(err1(format!("GPU {g} does not exist or NVML cannot read it (see nvidia-smi); usable now: {}", snap.iter().map(|s| s.index.to_string()).collect::<Vec<_>>().join(", "))));
     }
     let managed = placement::managed_pids(con);
     let live = placement::live_instance_ids(con);
-    let netted = placement::placement_inputs(&snap, &managed, &live, &req.denied, coordinator::reserved_gb);
-    let raw = placement::placement_inputs(&snap, &managed, &live, &req.denied, |_| 0.0);
+    let frac = req.params.mem_fraction.map(f64::from);
+    let netted = placement::placement_inputs(&snap, &managed, &live, &req.denied, frac, coordinator::reserved_gb);
+    let raw = placement::placement_inputs(&snap, &managed, &live, &req.denied, frac, |_| 0.0);
     if let Some(tp) = req.pinned_tp {
         placement::ensure_eligible_for_tp(&netted, tp, &req.denied).map_err(err1)?;
     }
@@ -326,7 +333,7 @@ fn plan_and_start(req: &LoadReq, con: &Connection) -> Result<Step, LoadErr> {
     let plan = match chooser::plan_with(&base, &netted, req.hw.as_ref(), tp, pinned, &learned_at) {
         Ok(plan) => plan,
         Err(e) => chooser::plan_with(&base, &raw, req.hw.as_ref(), tp, pinned, &learned_at)
-            .map_err(|_| missing_error(e.message, &foreign::foreign_on(&snap, &e.gpus, &managed, &live)))?,
+            .map_err(|_| missing_error(within_fraction(e.message, frac), &foreign::foreign_on(&snap, &e.gpus, &managed, &live)))?,
     };
     let busy = coordinator::busy(&plan.gpus);
     let free: HashMap<u32, f64> = plan
@@ -338,7 +345,8 @@ fn plan_and_start(req: &LoadReq, con: &Connection) -> Result<Step, LoadErr> {
         })
         .collect();
     let gpu_name = gpu_name(&snap, plan.gpus[0]);
-    let min_free = free.values().copied().fold(f64::INFINITY, f64::min);
+    let total_gb = |g: &u32| snap.iter().find(|s| s.index == *g).map_or(0.0, |s| s.total_mb as f64 / 1024.0);
+    let min_free = plan.gpus.iter().map(|g| free[g] + calc::held_back_gb(total_gb(g), frac)).fold(f64::INFINITY, f64::min);
     let mut card = req.card.clone();
     if plan.disable_marlin {
         set_card_env(&mut card, "GOETHE_MARLIN", "0");
@@ -349,7 +357,7 @@ fn plan_and_start(req: &LoadReq, con: &Connection) -> Result<Step, LoadErr> {
     let found = foreign::foreign_on(&snap, &plan.gpus, &managed, &live);
     let short = plan.gpus.iter().find_map(|g| shortfall(&need, *g, free[g]));
     if let (Some(why), false) = (short, busy) {
-        return Err(missing_error(why, &found));
+        return Err(missing_error(within_fraction(why, frac), &found));
     }
     if !found.is_empty() && !(req.params.force || req.params.yes) {
         return Err((3, foreign::notice(&found, &free, need.total()), json!({ "foreign": found })));
@@ -432,6 +440,14 @@ fn copy_mismatch(params: &LoadParams, pinned: &[u32], gpus: &str, ctx_len: i64) 
     out
 }
 
+fn within_fraction(why: String, frac: Option<f64>) -> String {
+    // Under a pinned memory fraction the free figures are what it leaves the load, so the refusal says so.
+    match frac {
+        Some(f) => format!("{why} (within --mem-fraction {f}; raise it, or leave it unset to fill the card)"),
+        None => why,
+    }
+}
+
 fn missing_error(message: String, holders: &[Foreign]) -> LoadErr {
     let mut lines = vec![message];
     lines.extend(foreign::holder_lines(holders));
@@ -440,6 +456,7 @@ fn missing_error(message: String, holders: &[Foreign]) -> LoadErr {
 
 fn start_engine(req: &LoadReq, con: &Connection, plan: &LoadPlan, fit: FitSpawn) -> Result<Starting, LoadErr> {
     // Port and slot, spawn, then the STARTING row and ledger entry; any failure after spawn stops the engine.
+    let started = Instant::now();
     let FitSpawn { need, learned, min_free, gpu_name, card } = fit;
     let (lo, hi) = crate::ports::engine_port_range().map_err(err1)?;
     let port = next_port(con, lo, hi).map_err(err1)?;
@@ -472,6 +489,7 @@ fn start_engine(req: &LoadReq, con: &Connection, plan: &LoadPlan, fit: FitSpawn)
         max_conc: plan.max_conc,
         pool_tokens: chooser::kv_tokens(plan.ctx, plan.max_conc, chooser::card_floor(&card)),
         numerics: req.params.numerics,
+        mem_fraction: req.params.mem_fraction,
         tp,
         mem_frac,
         gpus: &plan.gpus,
@@ -546,6 +564,7 @@ fn start_engine(req: &LoadReq, con: &Connection, plan: &LoadPlan, fit: FitSpawn)
         ctx: plan.ctx,
         max_conc: plan.max_conc,
         plan_free: min_free,
+        started,
     })
 }
 
@@ -738,7 +757,7 @@ pub(super) fn next_port(con: &Connection, lo: u16, hi: u16) -> Result<u16, Strin
             return Ok(port);
         }
     }
-    Err(format!("no free engine port in {lo}-{hi}; set GOETHE_ENGINE_PORTS=<lo>-<hi>"))
+    Err(crate::errcode::coded(crate::errcode::Code::ModelLoad, format!("no free engine port in {lo}-{hi}; set GOETHE_ENGINE_PORTS=<lo>-<hi>")))
 }
 
 fn get(port: u16, path: &str, key: &str, timeout_secs: u64) -> Option<ureq::Response> {
@@ -805,6 +824,33 @@ pub(super) fn log_file_len(path: &Path) -> u64 {
     std::fs::metadata(path).map(|m| m.len()).unwrap_or(0)
 }
 
+fn report_exit(home: &Path, i: &Inst) {
+    // ENGINE_EXIT or ENGINE_OOM for an engine that ended while RUNNING: how it ended and the end of its log, scrubbed.
+    let how = i.identity.as_ref().and_then(|id| proc_ident::take_exit(id.pid)).unwrap_or_else(|| "exit status unknown".into());
+    let log = crate::logs::tail_text(home, &i.instance_id, 20).unwrap_or_default();
+    crate::errcode::record_at(home, exit_code(&how, &log), &exit_detail(&i.model_id, &how, &log));
+}
+
+fn exit_code(how: &str, log: &str) -> crate::errcode::Code {
+    // Out of memory: SIGKILL (the kernel OOM killer's signature), or a CUDA out-of-memory error at the end of the engine's log.
+    let lower = log.to_ascii_lowercase();
+    let cuda_oom = lower.contains("out of memory") || lower.contains("outofmemoryerror");
+    if how == "signal 9" || cuda_oom { crate::errcode::Code::EngineOom } else { crate::errcode::Code::EngineExit }
+}
+
+fn exit_detail(model: &str, how: &str, log: &str) -> String {
+    // The last 20 log lines after the model and how it ended, dropping the oldest lines until the scrubbed text fits.
+    let lines: Vec<&str> = log.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    let mut from = lines.len().saturating_sub(20);
+    loop {
+        let text = crate::scrub::scrub(&format!("{model} ended: {how}\n{}", lines[from..].join("\n")));
+        if text.chars().count() < crate::scrub::MAX_CHARS || from == lines.len() {
+            return text;
+        }
+        from += 1;
+    }
+}
+
 pub fn watchdog_tick() {
     // Probe RUNNING engines; restart dead ones within budget, else stop them (verified) and mark FAILED.
     let _guard = match WATCHDOG_TICK_LOCK.try_lock() {
@@ -845,6 +891,9 @@ pub fn watchdog_tick() {
             continue;
         };
         watchdog_log(&home, &i.instance_id, &i.slot_key, reason, cheap, deep);
+        if !alive {
+            report_exit(&home, &i);
+        }
         if shutdown_requested() {
             return;
         }
@@ -1058,7 +1107,7 @@ fn watchdog_may_restart(con: &Connection, slot_key: &str) -> bool {
 pub(crate) fn load_params_for_slot(con: &Connection, slot_key: &str, model_id: &str) -> Option<LoadParams> {
     // Load parameters recorded for exactly this desired slot.
     con.query_row(
-        "SELECT gpus, ctx, max_conc, tp, extra_sglang_args, numerics FROM desired_loads WHERE slot_key = ?1",
+        "SELECT gpus, ctx, max_conc, tp, extra_sglang_args, numerics, mem_fraction FROM desired_loads WHERE slot_key = ?1",
         [slot_key],
         |r| {
             Ok(LoadParams {
@@ -1074,6 +1123,7 @@ pub(crate) fn load_params_for_slot(con: &Connection, slot_key: &str, model_id: &
                 slot_key: Some(slot_key.to_string()),
                 replica: false,
                 numerics: r.get::<_, Option<String>>(5)?.as_deref().and_then(goethe_proto::Numerics::parse),
+                mem_fraction: r.get::<_, Option<f64>>(6)?.and_then(|f| goethe_proto::MemFraction::try_from(f).ok()),
             })
         },
     )
@@ -1091,6 +1141,24 @@ fn uuid_simple() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_engine_exit_reports_how_it_ended_and_the_end_of_its_log_scrubbed() {
+        let log: String = (1..=30).map(|n| format!("line {n} from 10.0.0.{n}\n")).collect();
+        let d = exit_detail("org/m", "signal 9", &log);
+        assert!(d.starts_with("org/m ended: signal 9 | line 11 from <ip>") && d.ends_with("line 30 from <ip>"), "{d}");
+        let long: String = (1..=20).map(|n| format!("{n} {}\n", "x".repeat(60))).collect();
+        let d = exit_detail("org/m", "exit status 1", &long);
+        assert!(d.chars().count() < crate::scrub::MAX_CHARS && d.ends_with(&"x".repeat(60)) && d.contains("| 20 "), "the newest lines are kept: {d}");
+    }
+
+    #[test]
+    fn exit_code_flags_sigkill_as_oom() {
+        assert_eq!(exit_code("signal 9", ""), crate::errcode::Code::EngineOom);
+        assert_eq!(exit_code("signal 11", ""), crate::errcode::Code::EngineExit);
+        assert_eq!(exit_code("exit status 1", "ValueError: bad config"), crate::errcode::Code::EngineExit);
+        assert_eq!(exit_code("exit status 1", "torch.OutOfMemoryError: CUDA out of memory. Tried to allocate"), crate::errcode::Code::EngineOom);
+    }
 
     #[test]
     fn a_missing_row_is_not_installed_and_any_other_read_error_keeps_its_cause() {
@@ -1288,6 +1356,7 @@ mod tests {
                 slot_key: Some("m|0|0".to_string()),
                 replica: false,
                 numerics: None,
+                mem_fraction: None,
             };
             let (code, msg, _) = handle_load(params).unwrap_err();
             assert_eq!(code, 1);
@@ -1354,6 +1423,7 @@ mod tests {
             slot_key: None,
             replica,
             numerics: None,
+            mem_fraction: None,
         }
     }
 
@@ -1463,11 +1533,21 @@ mod tests {
             name: "g".to_string(),
             compute_capability: "12.0".to_string(),
             free_mb: 1,
+            total_mb: 1,
             procs: Vec::new(),
         };
         let snap = vec![live(2), live(3)];
         assert_eq!(gpu_name(&snap, 3), "g");
         assert_eq!(gpu_name(&snap, 9), "gpu");
+    }
+
+    #[test]
+    fn a_load_request_with_a_memory_fraction_out_of_range_is_refused_at_the_boundary() {
+        let load = |f: f64| serde_json::from_value::<LoadParams>(json!({"model_id": "m", "mem_fraction": f}));
+        assert_eq!(load(0.9).unwrap().mem_fraction.map(f64::from), Some(0.9));
+        for bad in [0.0, 1.5, -1.0] {
+            assert!(load(bad).unwrap_err().to_string().contains("out of range"), "{bad}");
+        }
     }
 
     #[test]

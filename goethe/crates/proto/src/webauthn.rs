@@ -1,20 +1,44 @@
-// Passkey (WebAuthn ES256) assertions: what the browser sends, and the one check the platform and nodes both run on it.
+// Signatures by a person's credential: a passkey's WebAuthn ES256 assertion or a browser key's plain P-256 signature, and the one check the platform and nodes both run on them.
 
 use crate::action::Kind;
 use crate::{b64, hex, sha256, unb64};
-use ring::signature::{UnparsedPublicKey, ECDSA_P256_SHA256_ASN1};
+use ring::signature::{UnparsedPublicKey, ECDSA_P256_SHA256_ASN1, ECDSA_P256_SHA256_FIXED};
 use serde::{Deserialize, Serialize};
 
 pub(crate) const USER_PRESENT: u8 = 0x01;
 pub(crate) const USER_VERIFIED: u8 = 0x04;
 const AUTH_DATA_MIN: usize = 37;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "lowercase")]
+pub enum KeyKind {
+    #[default]
+    Passkey,
+    Browser,
+}
+
+impl KeyKind {
+    pub fn is_passkey(&self) -> bool {
+        *self == KeyKind::Passkey
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            KeyKind::Passkey => "passkey",
+            KeyKind::Browser => "browser",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Assertion {
     pub key_id: String,
-    pub authenticator_data_b64: String,
-    pub client_data_json_b64: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authenticator_data_b64: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_data_json_b64: Option<String>,
     pub signature_b64: String,
 }
 
@@ -26,14 +50,25 @@ struct ClientData {
     origin: String,
 }
 
-pub fn verify(a: &Assertion, public_key_b64: &str, challenge: &[u8], rp_id: &str, origin: &str) -> bool {
-    // True only for a user-verified assertion over `challenge` from `origin` for `rp_id`, signed by the P-256 key `public_key_b64`.
-    checked(a, public_key_b64, challenge, rp_id, origin).is_some()
+pub fn verify(a: &Assertion, kind: KeyKind, public_key_b64: &str, challenge: &[u8], rp_id: &str, origin: &str) -> bool {
+    // The one signature check, by the signer's kind: a passkey's user-verified WebAuthn assertion over `challenge` from `origin` for `rp_id`, or a browser key's IEEE P1363 ECDSA P-256 SHA-256 signature over `challenge` itself; the other shape fails.
+    match kind {
+        KeyKind::Passkey => checked(a, public_key_b64, challenge, rp_id, origin).is_some(),
+        KeyKind::Browser => browser_signed(a, public_key_b64, challenge).is_some(),
+    }
+}
+
+fn browser_signed(a: &Assertion, public_key_b64: &str, challenge: &[u8]) -> Option<()> {
+    if a.authenticator_data_b64.is_some() || a.client_data_json_b64.is_some() {
+        return None;
+    }
+    let sig = unb64(&a.signature_b64).filter(|s| s.len() == 64)?;
+    UnparsedPublicKey::new(&ECDSA_P256_SHA256_FIXED, unb64(public_key_b64)?).verify(challenge, &sig).ok()
 }
 
 fn checked(a: &Assertion, public_key_b64: &str, challenge: &[u8], rp_id: &str, origin: &str) -> Option<()> {
-    let auth = unb64(&a.authenticator_data_b64)?;
-    let client = unb64(&a.client_data_json_b64)?;
+    let auth = unb64(a.authenticator_data_b64.as_deref()?)?;
+    let client = unb64(a.client_data_json_b64.as_deref()?)?;
     let sig = unb64(&a.signature_b64)?;
     let key = unb64(public_key_b64)?;
     let data: ClientData = serde_json::from_slice(&client).ok()?;
@@ -67,6 +102,8 @@ pub fn key_fingerprint(public_key_b64: &str) -> String {
 pub struct Pairing {
     pub key_id: String,
     pub public_key: String,
+    #[serde(default, skip_serializing_if = "KeyKind::is_passkey")]
+    pub kind: KeyKind,
     pub user_id: String,
     pub cap: Kind,
     pub assertion: Assertion,
@@ -88,7 +125,7 @@ impl Pairing {
 
     pub fn signed(&self, challenge: &[u8], rp_id: &str, origin: &str) -> bool {
         // True when this key itself made the assertion over `challenge`, as a pairing string or a link's trust root carries it.
-        self.assertion.key_id == self.key_id && !self.user_id.is_empty() && verify(&self.assertion, &self.public_key, challenge, rp_id, origin)
+        self.assertion.key_id == self.key_id && !self.user_id.is_empty() && verify(&self.assertion, self.kind, &self.public_key, challenge, rp_id, origin)
     }
 }
 
@@ -103,15 +140,42 @@ mod tests {
         let pk = Passkey::new("k1");
         let c = link_challenge("dch", "ih");
         let a = pk.assert(&c, RP_ID, CONSOLE_ORIGIN, true);
-        assert!(verify(&a, &pk.public_key_b64(), &c, RP_ID, CONSOLE_ORIGIN));
-        assert!(!verify(&a, &pk.public_key_b64(), &link_challenge("dch", "other"), RP_ID, CONSOLE_ORIGIN));
+        assert!(verify(&a, KeyKind::Passkey, &pk.public_key_b64(), &c, RP_ID, CONSOLE_ORIGIN));
+        assert!(!verify(&a, KeyKind::Passkey, &pk.public_key_b64(), &link_challenge("dch", "other"), RP_ID, CONSOLE_ORIGIN));
+    }
+
+    #[test]
+    fn the_signers_kind_picks_the_check_and_the_other_shape_is_refused() {
+        let c = link_challenge("dch", "ih");
+        let (bk, pk) = (Passkey::browser("b1"), Passkey::new("p1"));
+        let b = bk.assert(&c, RP_ID, CONSOLE_ORIGIN, true);
+        assert!(b.authenticator_data_b64.is_none() && b.client_data_json_b64.is_none() && unb64(&b.signature_b64).unwrap().len() == 64);
+        let v = |a: &Assertion, kind: KeyKind, key: &Passkey, c: &[u8]| verify(a, kind, &key.public_key_b64(), c, RP_ID, CONSOLE_ORIGIN);
+        assert!(v(&b, KeyKind::Browser, &bk, &c));
+        assert!(!v(&b, KeyKind::Passkey, &bk, &c), "a browser signature checked as a passkey");
+        assert!(!v(&b, KeyKind::Browser, &bk, &link_challenge("dch", "other")), "another challenge");
+        assert!(!v(&b, KeyKind::Browser, &Passkey::browser("b1"), &c), "another key");
+        let p = pk.assert(&c, RP_ID, CONSOLE_ORIGIN, true);
+        assert!(v(&p, KeyKind::Passkey, &pk, &c) && !v(&p, KeyKind::Browser, &pk, &c), "a WebAuthn assertion checked as a browser key");
+        let mut padded = b.clone();
+        padded.client_data_json_b64 = p.client_data_json_b64.clone();
+        assert!(!v(&padded, KeyKind::Browser, &bk, &c), "a browser signature with WebAuthn fields");
+        let mut half = p.clone();
+        half.authenticator_data_b64 = None;
+        assert!(!v(&half, KeyKind::Passkey, &pk, &c), "a passkey assertion without authenticator data");
+        let wire = serde_json::to_value(&b).unwrap();
+        assert_eq!(wire.as_object().unwrap().len(), 2, "only key_id and signature_b64: {wire}");
+        let p = Pairing { key_id: "b1".into(), public_key: bk.public_key_b64(), kind: KeyKind::Browser, user_id: "u1".into(), cap: Kind::Change, assertion: bk.assert(&pair_challenge("b1", &bk.public_key_b64(), "u1", Kind::Change), RP_ID, CONSOLE_ORIGIN, true) };
+        let back = Pairing::decode(&p.encode()).unwrap();
+        assert!(back.kind == KeyKind::Browser && back.signed(&back.pair_challenge(), RP_ID, CONSOLE_ORIGIN));
+        assert!(!Pairing { kind: KeyKind::Passkey, ..back }.signed(&p.pair_challenge(), RP_ID, CONSOLE_ORIGIN));
     }
 
     #[test]
     fn a_pairing_string_binds_key_user_and_cap() {
         let pk = Passkey::new("k1");
         let c = pair_challenge("k1", &pk.public_key_b64(), "user1", Kind::Change);
-        let p = Pairing { key_id: "k1".into(), public_key: pk.public_key_b64(), user_id: "user1".into(), cap: Kind::Change, assertion: pk.assert(&c, RP_ID, CONSOLE_ORIGIN, true) };
+        let p = Pairing { key_id: "k1".into(), public_key: pk.public_key_b64(), kind: KeyKind::Passkey, user_id: "user1".into(), cap: Kind::Change, assertion: pk.assert(&c, RP_ID, CONSOLE_ORIGIN, true) };
         let back = Pairing::decode(&p.encode()).unwrap();
         assert_eq!(back, p);
         assert!(back.signed(&back.pair_challenge(), RP_ID, CONSOLE_ORIGIN));

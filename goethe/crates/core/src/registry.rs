@@ -254,6 +254,12 @@ pub fn known_ids() -> Vec<String> {
     cached().map(|r| r.models.into_iter().filter(|m| !m.manual_download.unwrap_or(false)).map(|m| m.id).collect()).unwrap_or_default()
 }
 
+pub fn catalog_ids(home: &Path) -> Option<std::collections::HashSet<String>> {
+    // Every model id of the last verified catalog in `home` (both lists), or None before one was fetched.
+    let reg = cached_in(home)?;
+    Some(reg.models.into_iter().chain(reg.gguf_models).map(|m| m.id).collect())
+}
+
 pub fn find_model<'a>(reg: &'a Registry, model_id: &str) -> Option<&'a RegistryModel> {
     reg.models.iter().find(|m| m.id == model_id)
 }
@@ -552,9 +558,7 @@ pub fn run_build(src: &Path, out: &Path) -> Result<(), String> {
 
 fn write_registry_atomic(path: &Path, reg: &Registry) -> Result<(), String> {
     let text = serde_json::to_string_pretty(reg).map_err(|e| e.to_string())? + "\n";
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+    crate::paths::write_private(path, text.as_bytes()).map_err(|e| e.to_string())
 }
 
 fn infer_one_entry(

@@ -9,6 +9,6 @@ diff --git a/goethe/crates/core/src/install_offer.rs b/goethe/crates/core/src/in
 -        return miss(format!("optimised kernels exist for this GPU but goethe-engine could not be installed to look for them: {e}"));
 -    }
 +    let _ = &deps.ensure_engine;
-     let plan = match (deps.by_structure)(&creds) {
+     let plan = match (deps.by_structure)(&src) {
          Ok(Some((_, plan))) => plan,
          Ok(None) => {

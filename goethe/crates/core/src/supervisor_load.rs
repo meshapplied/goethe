@@ -10,6 +10,7 @@ use crate::chooser::{self, ChooserInput};
 use crate::coordinator;
 use crate::db;
 use crate::engines::{self, EngineSpec};
+use crate::errcode::{coded, Code};
 use crate::engine_overhead::Kind;
 use crate::foreign;
 use crate::listener::{self, PortOwner};
@@ -50,11 +51,11 @@ pub(super) fn spawn_engine(spec: &EngineSpec, log_path: &Path) -> Result<(Identi
     let Some(identity) = proc_ident::capture(spec.instance_id, child.id() as i32) else {
         let _ = child.kill();
         let _ = child.wait();
-        return Err("cannot read the engine identity from /proc; engine stopped".to_string());
+        return Err(coded(Code::ModelLoad, "cannot read the engine identity from /proc; engine stopped".to_string()));
     };
     if let Err(e) = run_registry::register(spec.home, &identity) {
         proc_ident::terminate(std::slice::from_ref(&identity));
-        return Err(format!("run registry: {e}; engine stopped"));
+        return Err(coded(Code::ModelLoad, format!("run registry: {e}; engine stopped")));
     }
     drop(child);
     Ok((identity, offset))
@@ -260,8 +261,8 @@ pub(super) fn mark_running(s: &Starting) -> Result<bool, String> {
     let tx = con.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
     let changed = tx
         .execute(
-            "UPDATE loaded_instances SET status = 'RUNNING' WHERE instance_id = ?1 AND status = 'STARTING'",
-            [&s.instance_id],
+            "UPDATE loaded_instances SET status = 'RUNNING', load_ms = ?2 WHERE instance_id = ?1 AND status = 'STARTING'",
+            rusqlite::params![s.instance_id, s.started.elapsed().as_millis() as i64],
         )
         .map_err(|e| e.to_string())?;
     if changed == 1 {
@@ -345,7 +346,7 @@ pub(super) fn refit(s: &mut Starting) -> Result<String, String> {
     foreign::wait_released(&s.gpus, &stopped.pids, GPU_RELEASE_WAIT);
     wait_vram_back(&s.gpus, s.plan_free - 1.0);
     let (ctx0, conc0) = (s.ctx, s.max_conc);
-    let (tight, free) = tightest_free(&s.gpus)?;
+    let (tight, free, _) = tightest_free(&s.gpus, s.params.mem_fraction)?;
     let ceiling = ChooserInput { ctx: ctx0, max_conc: conc0, ..s.input.clone() };
     let budget = |t: &ChooserInput| chooser::with_learned(chooser::need(t, s.tp as usize, &s.cc), s.learned);
     let Some((ctx, conc, need)) = chooser::settle(&ceiling, |t| {
@@ -376,11 +377,18 @@ pub(super) fn refit(s: &mut Starting) -> Result<String, String> {
     Ok(if reduced.is_empty() { String::new() } else { format!(" at {}", reduced.join(", ")) })
 }
 
-fn tightest_free(gpus: &[u32]) -> Result<(u32, f64), String> {
-    // The GPU of the set with the least free VRAM now, and that free figure in GB. O(gpus * visible GPUs).
+fn tightest_free(gpus: &[u32], frac: Option<goethe_proto::MemFraction>) -> Result<(u32, f64, f64), String> {
+    // The GPU of the set with the least memory for the fit now, that figure in GB (net of what a pinned fraction holds back), and the set's least free GB (what the engine sees). O(gpus * visible GPUs).
     let snap = foreign::snapshot()?;
-    let free_of = |g: u32| snap.iter().find(|x| x.index == g).map_or(0.0, |x| x.free_mb as f64 / 1024.0);
-    gpus.iter().map(|g| (*g, free_of(*g))).min_by(|a, b| a.1.total_cmp(&b.1)).ok_or_else(|| "no GPU".to_string())
+    let free_of = |g: &u32| {
+        let x = snap.iter().find(|x| x.index == *g);
+        let free = x.map_or(0.0, |x| x.free_mb as f64 / 1024.0);
+        let held = x.map_or(0.0, |x| calc::held_back_gb(x.total_mb as f64 / 1024.0, frac.map(f64::from)));
+        (*g, (free - held).max(0.0), free)
+    };
+    let all: Vec<(u32, f64, f64)> = gpus.iter().map(free_of).collect();
+    let tight = all.iter().min_by(|a, b| a.1.total_cmp(&b.1)).ok_or_else(|| "no GPU".to_string())?;
+    Ok((tight.0, tight.1, all.iter().map(|a| a.2).fold(f64::INFINITY, f64::min)))
 }
 
 pub(super) fn respawn(s: &mut Starting, need: Need, move_port: bool) -> Result<(), String> {
@@ -388,10 +396,10 @@ pub(super) fn respawn(s: &mut Starting, need: Need, move_port: bool) -> Result<(
     let stopped = proc_ident::terminate(std::slice::from_ref(&s.identity));
     foreign::wait_released(&s.gpus, &stopped.pids, GPU_RELEASE_WAIT);
     if !stopped.survivors.is_empty() {
-        return Err("the previous engine survived SIGKILL; not respawning over it".to_string());
+        return Err(coded(Code::ModelLoad, "the previous engine survived SIGKILL; not respawning over it".to_string()));
     }
-    let (tight, free) = tightest_free(&s.gpus)?;
-    if let Some(why) = shortfall(&need, tight, free) {
+    let (tight, fit_free, free) = tightest_free(&s.gpus, s.params.mem_fraction)?;
+    if let Some(why) = shortfall(&need, tight, fit_free) {
         return Err(why);
     }
     if load_slot::is_cancelled(&s.cancel) {
@@ -409,7 +417,7 @@ pub(super) fn respawn(s: &mut Starting, need: Need, move_port: bool) -> Result<(
             )
             .map_err(|e| e.to_string())?;
         if moved != 1 {
-            return Err("instance left STARTING during the retry".to_string());
+            return Err(coded(Code::ModelLoad, "instance left STARTING during the retry".to_string()));
         }
         s.port = port;
     }
@@ -430,6 +438,7 @@ pub(super) fn respawn(s: &mut Starting, need: Need, move_port: bool) -> Result<(
         max_conc: s.max_conc,
         pool_tokens: chooser::kv_tokens(s.ctx, s.max_conc, s.input.floor),
         numerics: s.params.numerics,
+        mem_fraction: s.params.mem_fraction,
         tp: s.tp,
         mem_frac,
         gpus: &s.gpus,
@@ -454,7 +463,7 @@ pub(super) fn respawn(s: &mut Starting, need: Need, move_port: bool) -> Result<(
         .unwrap_or(0);
     if changed != 1 {
         stop_one(&s.home, &identity);
-        return Err("instance left STARTING during the retry; new engine stopped".to_string());
+        return Err(coded(Code::ModelLoad, "instance left STARTING during the retry; new engine stopped".to_string()));
     }
     s.identity = identity;
     s.log_offset = offset;

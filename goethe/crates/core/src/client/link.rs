@@ -116,7 +116,7 @@ pub fn check_dev_link(raw: &str) -> Result<String, String> {
     }
 }
 
-fn url_host(authority: &str) -> Option<String> {
+pub(crate) fn url_host(authority: &str) -> Option<String> {
     // The host of an authority (brackets kept off IPv6), with a numeric port if one is given.
     let (host, port) = if let Some(v6) = authority.strip_prefix('[') {
         let (h, tail) = v6.split_once(']')?;
@@ -262,7 +262,7 @@ fn migrate(home: &Path) {
     }
 }
 
-fn read_private(path: &Path, cap: u64, in_private_dir: bool) -> Result<Option<String>, String> {
+pub(crate) fn read_private(path: &Path, cap: u64, in_private_dir: bool) -> Result<Option<String>, String> {
     // A regular file owned by this user and closed to group and others, in a directory that is too, or None when it does not exist.
     if in_private_dir {
         if let Some(dir) = path.parent() {
@@ -342,8 +342,16 @@ pub fn valid_token(s: &str) -> bool {
 }
 
 pub fn clean_text(s: &str, max: usize) -> String {
-    // Display text from the server without control characters, at most max characters.
-    s.chars().filter(|c| !c.is_control()).take(max).collect::<String>().trim().to_string()
+    // Display text from the server without control characters or bidi/format overrides that could hide or reorder it on a terminal, at most max characters.
+    s.chars().filter(|c| !c.is_control() && !is_bidi_or_format(*c)).take(max).collect::<String>().trim().to_string()
+}
+
+pub(crate) fn is_bidi_or_format(c: char) -> bool {
+    // Explicit bidi embeddings/overrides and isolates plus invisible joiners/BOM; keeps ZWJ/ZWNJ/LRM/RLM, which normal emoji and RTL text need and which cannot reorder a visible run on their own.
+    matches!(
+        c,
+        '\u{200b}' | '\u{2060}'..='\u{2064}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}'
+    )
 }
 
 pub fn save_credentials(home: &Path, c: &Credentials) -> Result<(), String> {
@@ -560,6 +568,14 @@ pub fn poke_daemon() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clean_text_drops_control_characters_and_bidi_overrides() {
+        // ESC (ANSI), CR, NUL and the right-to-left override all disappear; ordinary text is untouched.
+        let hostile = "left\x1b[31m\r\0\u{202e}right\u{2066}iso\u{2069}";
+        assert_eq!(clean_text(hostile, 100), "left[31mrightiso");
+        assert_eq!(clean_text("plain text", 100), "plain text");
+    }
 
     #[test]
     fn a_local_dev_platform_may_link_over_http_to_private_addresses_only() {

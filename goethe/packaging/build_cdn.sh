@@ -8,11 +8,7 @@ REPO="$(cd "${ROOT}/.." && pwd)"
 DIST="${ROOT}/dist/cdn"
 FORK="${SGLANG_FORK_SRC:?set SGLANG_FORK_SRC to the SGLang fork checkout}"
 UV="${UV:-uv}"
-UV_VERSION="0.13.1"
-declare -A UV_SHA256=(
-  [x86_64]="eadd9d27c134ab5ac1ffd4473b97a741407f3ea238288f03121fc4deddf90220"
-  [aarch64]="9041c73c99fdc5892cf128140beb354eca9231d502068cc36e6cb53a8e59ad14"
-)
+source "${ROOT}/packaging/uv_version.sh"
 RELEASE=0
 RELEASE_PUB="${GOETHE_RELEASE_PUB:-${ROOT}/packaging/release_pub.pem}"
 ARCHES="x86_64,aarch64"
@@ -58,7 +54,15 @@ check_sglang_snapshot() {
 }
 
 pub_fingerprint() {
-  openssl pkey -pubin -in "$1" -outform DER | sha256sum | awk '{print $1}'
+  # sha256 of each key's DER, space-separated in file order (one key: one fingerprint, as before).
+  local dir i n out=()
+  dir="$(mktemp -d)"
+  n="$(awk -v d="${dir}" '/-----BEGIN PUBLIC KEY-----/{n++} n{print > (d "/" n ".pem")} END{print n+0}' "$1")"
+  for ((i = 1; i <= n; i++)); do
+    out+=("$(openssl pkey -pubin -in "${dir}/${i}.pem" -outform DER | sha256sum | awk '{print $1}')")
+  done
+  rm -rf "${dir}"
+  echo "${out[*]}"
 }
 
 check_signing() {
@@ -74,7 +78,7 @@ check_signing() {
     exit 1
   fi
   if [[ "${RELEASE}" -eq 1 && -z "${GOETHE_RELEASE_PUB_FPR:-}" ]]; then
-    echo "--release needs GOETHE_RELEASE_PUB_FPR (expected sha256 of the DER public key)" >&2
+    echo "--release needs GOETHE_RELEASE_PUB_FPR (expected sha256 of each DER public key, space-separated)" >&2
     exit 1
   fi
   if [[ "${RELEASE}" -eq 1 && -z "${GOETHE_SIGN_KEY:-}" && "${GOETHE_ALLOW_UNSIGNED:-}" != "1" ]]; then
@@ -161,12 +165,7 @@ rm -f "${DIST}/wheels/.gitignore"
 check_sglang_snapshot "${DIST}/wheels/$(cat "${DIST}/wheels/LATEST")"
 
 for a in "${ARCH_LIST[@]}"; do
-  tarball="${BUILD_TMP}/uv-${a}.tar.gz"
-  curl -fsSL -o "${tarball}" \
-    "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-${a}-unknown-linux-gnu.tar.gz"
-  echo "${UV_SHA256[${a}]}  ${tarball}" | sha256sum -c --quiet
-  tar -xzf "${tarball}" -C "${DIST}/bin/linux-${a}" --strip-components=1 "uv-${a}-unknown-linux-gnu/uv"
-  chmod +x "${DIST}/bin/linux-${a}/uv"
+  fetch_uv "${a}" "${DIST}/bin/linux-${a}"
   GOETHE_ARCH="${a}" "${ROOT}/packaging/build_bin.sh"
   cp "${ROOT}/target-portable/${a}-unknown-linux-gnu/release/goethe" \
     "${ROOT}/target-portable/${a}-unknown-linux-gnu/release/goethed" "${DIST}/bin/linux-${a}/"

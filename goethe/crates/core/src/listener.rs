@@ -48,6 +48,28 @@ pub fn parse_listen_inodes(table: &str, port: u16) -> Vec<(u64, bool)> {
         .collect()
 }
 
+#[cfg(any(target_os = "linux", test))]
+fn beyond_loopback(table: &str, port: u16) -> bool {
+    // A LISTEN (0A) socket on port bound to any address but loopback (127.0.0.0/8, ::1, ::ffff:127.0.0.0/104): the wildcard or a network address.
+    table.lines().skip(1).any(|line| {
+        let f: Vec<&str> = line.split_whitespace().collect();
+        let Some((addr, bound)) = f.get(1).and_then(|a| a.split_once(':')) else { return false };
+        let loopback = addr.ends_with("7F") && (addr.len() == 8 || addr.starts_with("0000000000000000FFFF0000")) || addr == "00000000000000000000000001000000";
+        u16::from_str_radix(bound, 16).ok() == Some(port) && f.get(3) == Some(&"0A") && !loopback
+    })
+}
+
+#[cfg(target_os = "linux")]
+pub fn listens_beyond_loopback(port: u16) -> bool {
+    ["/proc/net/tcp", "/proc/net/tcp6"].iter().filter_map(|p| std::fs::read_to_string(p).ok()).any(|t| beyond_loopback(&t, port))
+}
+
+#[cfg(target_os = "macos")]
+pub fn listens_beyond_loopback(port: u16) -> bool {
+    let out = std::process::Command::new("/usr/sbin/lsof").args(["-nP", &format!("-iTCP:{port}"), "-sTCP:LISTEN", "-F", "pcn"]).output();
+    out.map(|o| parse_lsof(&String::from_utf8_lossy(&o.stdout))).unwrap_or_default().iter().any(|(_, _, a)| !a.starts_with("127.") && !a.starts_with("[::1]"))
+}
+
 #[cfg(target_os = "linux")]
 fn listen_inodes(port: u16) -> Vec<(u64, bool)> {
     ["/proc/net/tcp", "/proc/net/tcp6"]
@@ -162,6 +184,15 @@ mod tests {
         assert_eq!(parse_listen_inodes(TABLE, 30002), vec![(4444, false)]);
         assert!(parse_listen_inodes(TABLE, 30003).is_empty(), "192.168.1.5 is not reached by 127.0.0.1");
         assert_eq!(parse_listen_inodes(TABLE6, 30001), vec![(5151, true), (5353, false)]);
+    }
+
+    #[test]
+    fn a_port_bound_beyond_loopback_is_seen_in_either_table() {
+        // 30001: 127.0.0.1 in tcp, but every address in tcp6; 30002: 0.0.0.0; 30003: 192.168.1.5; 30004: nobody.
+        assert!(!beyond_loopback(TABLE, 30001) && beyond_loopback(TABLE6, 30001));
+        assert!(beyond_loopback(TABLE, 30002) && beyond_loopback(TABLE, 30003) && !beyond_loopback(TABLE, 30004));
+        let loop6 = TABLE6.lines().take(1).chain(TABLE6.lines().skip(2)).collect::<Vec<_>>().join("\n");
+        assert!(!beyond_loopback(&loop6, 30001), "::1 and ::ffff:127.0.0.1 stay on this machine");
     }
 
     fn wait_exec(pid: u32) {

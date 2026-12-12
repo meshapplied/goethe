@@ -135,7 +135,7 @@ def main() -> None:
 
 def _gateway(goethe: Path, home: Path, gpu: int, g2: int) -> None:
     """All gateway scenarios against one goethed and its nginx."""
-    base = f"https://127.0.0.1:{test_public_port(home)}"
+    base = f"http://127.0.0.1:{test_public_port(home)}"
     ensure_nginx(home)
     make_tls_certs(home)
     ma, mb = home / "models" / "org__ma", home / "models" / "org__mb"
@@ -193,7 +193,7 @@ def _gateway(goethe: Path, home: Path, gpu: int, g2: int) -> None:
         code, cbody = chat("mb", token)
         check(code == 200 and b"model=mb" in cbody, "route mb")
         code, cbody = chat("mb", sc_token, 1)
-        check(code == 404 and b"Model Not Found" in cbody, "scoped model 404")
+        check(code == 403 and b"model_not_allowed" in cbody, "scoped model refused")
         _engine_key_checks(home, ma, [token, adm_token, sc_token])
         _litellm_checks(base, token)
         goethe_ok("models", "alias", "set", "chat", "ma")
@@ -217,14 +217,22 @@ def _gateway(goethe: Path, home: Path, gpu: int, g2: int) -> None:
         token2 = _token(goethe_ok("api", "keys", "create", "burst", "--raw"))
         with ThreadPoolExecutor(max_workers=16) as pool:
             burst = list(
-                pool.map(lambda _: http_get(f"{base}/v1/models", {"Authorization": f"Bearer {token2}"})[0], range(120))
+                pool.map(lambda _: http_get(f"{base}/v1/models", {"Authorization": f"Bearer {token2}"})[0], range(260))
             )
-        check(429 in burst, "rate limit 429")
+        check(429 in burst, "rate limit 429 (batch clears the default 2x burst allowance)")
+        check(200 in burst, "rate limit leaves some requests served")
+        check(
+            http_get(f"{base}/v1/models", headers=auth)[0] in (200, 429),
+            "other same-IP client throttled (limiter keys on IP, not key), not stuck",
+        )
+        check(
+            wait_until(lambda: http_get(f"{base}/v1/models", headers=auth)[0] == 200, timeout=5),
+            "other client served once the burst window clears",
+        )
         time.sleep(2.5)
         stream_token = _token(goethe_ok("api", "keys", "create", "stream", "--raw"))
         goethe_ok("api", "keys", "revoke", str(key_id))
         check(http_get(f"{base}/v1/models", headers=auth)[0] == 401, "revoked key")
-        check(http_get(f"http://127.0.0.1:{test_public_port(home)}/v1/models")[0] == 0, "plain http fails")
         big = b"x" * (11 * 1024 * 1024)
         check(http_post(f"{base}/v1/chat/completions", big, {"Authorization": f"Bearer {token2}"})[0] == 413, "413")
         _streams(base, stream_token, home, env, goethe)

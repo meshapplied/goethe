@@ -8,7 +8,9 @@ use serde_json::Value;
 
 pub const COMMAND_SCHEMA: &str = "goethe.command.v1";
 pub const BATCH_SCHEMA: &str = "goethe.batch.v1";
-const CLOCK_SKEW_MS: u64 = 60_000;
+pub(crate) const CLOCK_SKEW_MS: u64 = 60_000;
+pub const RESULT_MAX_BYTES: usize = 4 * 1024 * 1024;
+pub const RESULT_DROPPED: &str = "REMOTE_RESULT_DROPPED";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -60,6 +62,8 @@ impl SignedCommand {
 pub struct TrustEntry {
     pub key_id: String,
     pub public_key: String,
+    #[serde(default, skip_serializing_if = "crate::KeyKind::is_passkey")]
+    pub kind: crate::KeyKind,
     pub user_id: String,
     pub cap: Kind,
     pub added_by: String,
@@ -68,9 +72,14 @@ pub struct TrustEntry {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Policy {
+    /// `read` and `data` arrived with command v2; a policy stored before them has both off.
+    #[serde(default)]
+    pub read: bool,
     pub change: bool,
     pub network: bool,
     pub keys: bool,
+    #[serde(default)]
+    pub data: bool,
     pub update: bool,
     pub destructive: bool,
     pub trust: bool,
@@ -79,9 +88,11 @@ pub struct Policy {
 impl Policy {
     pub fn allows(&self, kind: Kind) -> bool {
         match kind {
+            Kind::Read => self.read,
             Kind::Change => self.change,
             Kind::Network => self.network,
             Kind::Keys => self.keys,
+            Kind::Data => self.data,
             Kind::Update => self.update,
             Kind::Destructive => self.destructive,
             Kind::Trust => self.trust,
@@ -111,6 +122,8 @@ pub enum Refusal {
     Replay,
     #[serde(rename = "REMOTE_BUSY")]
     Busy,
+    #[serde(rename = "REMOTE_SEAL")]
+    Seal,
 }
 
 impl Refusal {
@@ -126,6 +139,7 @@ impl Refusal {
             Refusal::Expired => "REMOTE_EXPIRED",
             Refusal::Replay => "REMOTE_REPLAY",
             Refusal::Busy => "REMOTE_BUSY",
+            Refusal::Seal => "REMOTE_SEAL",
         }
     }
 }
@@ -139,6 +153,7 @@ pub enum CommandEvent {
     Refused {
         cmd_id: String,
         code: Refusal,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
         message: String,
     },
     Progress {
@@ -148,6 +163,8 @@ pub enum CommandEvent {
         pct: Option<u8>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         message: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sealed: Option<crate::Sealed>,
     },
     Done {
         cmd_id: String,
@@ -158,6 +175,8 @@ pub enum CommandEvent {
         code: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         message: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sealed: Option<crate::Sealed>,
     },
 }
 
@@ -173,10 +192,14 @@ pub struct Expect<'a> {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Verified {
+    /// For v2, the same fields read off the v2 body (`key_id` is the signing passkey's, `args` opened when sealed).
     pub command: Command,
     pub action: Action,
     pub signer: TrustEntry,
     pub body_sha256: String,
+    pub reply_pub: Option<String>,
+    pub auth: crate::Auth,
+    pub session_id: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -217,7 +240,16 @@ pub fn prepare(commands: &[Command]) -> Option<Prepared> {
 
 pub fn verify(signed: &SignedCommand, x: &Expect) -> Result<Verified, Refusal> {
     // Every check a node runs before acting, in order, except replay, which needs the node's memory of the commands it has seen.
+    verify_sealed(signed, x, None)
+}
+
+pub fn verify_sealed(signed: &SignedCommand, x: &Expect, seal_key: Option<&crate::SealKey>) -> Result<Verified, Refusal> {
+    // `verify` for a node that holds a seal key: v2 arguments sealed to it open; without the key they are refused (`REMOTE_SEAL`).
     let body = unb64(&signed.body_b64).ok_or(Refusal::Args)?;
+    let schema = serde_json::from_slice::<Value>(&body).ok().and_then(|v| v.get("schema")?.as_str().map(str::to_string));
+    if schema.as_deref() == Some(crate::COMMAND_V2_SCHEMA) {
+        return crate::v2::verify_passkey(signed, x, seal_key);
+    }
     let cmd: Command = serde_json::from_slice(&body).map_err(|_| Refusal::Args)?;
     if cmd.schema != COMMAND_SCHEMA {
         return Err(Refusal::Args);
@@ -242,7 +274,7 @@ pub fn verify(signed: &SignedCommand, x: &Expect) -> Result<Verified, Refusal> {
         return Err(Refusal::Sig);
     }
     let signer = x.trust.iter().find(|t| t.key_id == cmd.key_id).ok_or(Refusal::KeyUnknown)?;
-    if !webauthn::verify(&signed.assertion, &signer.public_key, &sha256(&manifest), x.rp_id, x.origin) {
+    if !webauthn::verify(&signed.assertion, signer.kind, &signer.public_key, &sha256(&manifest), x.rp_id, x.origin) || signer.user_id != cmd.issued_by {
         return Err(Refusal::Sig);
     }
     let window = cmd.expires_ms.saturating_sub(cmd.issued_ms);
@@ -257,7 +289,7 @@ pub fn verify(signed: &SignedCommand, x: &Expect) -> Result<Verified, Refusal> {
         return Err(Refusal::KeyCap);
     }
     let action = Action::parse(&cmd.action, &cmd.args).ok_or(Refusal::Args)?;
-    Ok(Verified { command: cmd, action, signer: signer.clone(), body_sha256 })
+    Ok(Verified { command: cmd, action, signer: signer.clone(), body_sha256, reply_pub: None, auth: crate::Auth::Passkey, session_id: None })
 }
 
 #[cfg(test)]
@@ -268,7 +300,7 @@ mod tests {
     use serde_json::json;
 
     const NOW: u64 = 1_800_000_000_000;
-    const ALL: Policy = Policy { change: true, network: true, keys: true, update: true, destructive: true, trust: true };
+    const ALL: Policy = Policy { read: true, change: true, network: true, keys: true, data: true, update: true, destructive: true, trust: true };
 
     fn cmd(node: &str, action: &str, args: Value) -> Command {
         Command {
@@ -304,8 +336,17 @@ mod tests {
         let ok = check(&signed[0], &trust, ALL, NOW).unwrap();
         assert_eq!(ok.command.cmd_id, "c-n1");
         assert_eq!(signed[1].cmd_id().as_deref(), Some("c-n2"));
-        assert_eq!(ok.action, Action::ModelLoad(crate::ModelLoad { model_id: "qwen3-8b".into(), gpus: None, ctx: None, max_conc: None, tp: None, numerics: None }));
+        assert_eq!(ok.action, Action::ModelLoad(crate::ModelLoad { model_id: "qwen3-8b".into(), gpus: None, ctx: None, max_conc: None, tp: None, numerics: None, mem_fraction: None }));
         assert_eq!(check(&signed[1], &trust, ALL, NOW), Err(Refusal::WrongNode));
+    }
+
+    #[test]
+    fn a_browser_key_signs_v1_commands() {
+        let bk = Passkey::browser("k1");
+        let signed = bk.sign(&[cmd("n1", "model.load", load())]).remove(0);
+        assert!(check(&signed, &[bk.trust("user1", Kind::Change)], ALL, NOW).is_ok());
+        let as_passkey = TrustEntry { kind: crate::KeyKind::Passkey, ..bk.trust("user1", Kind::Change) };
+        assert_eq!(check(&signed, &[as_passkey], ALL, NOW).map(|_| ()), Err(Refusal::Sig));
     }
 
     #[test]
@@ -335,6 +376,7 @@ mod tests {
         let world = cmd("n1", "api.share", json!({ "keys": ["k"], "allow": ["0.0.0.0/0"], "ttl_s": 600 }));
         let bad_arg = cmd("n1", "model.load", json!({ "model_id": "m", "extra": 1 }));
 
+        let other_person = [pk.trust("user2", Kind::Change)];
         let cases: Vec<(SignedCommand, &[TrustEntry], Policy, u64, Refusal)> = vec![
             (tampered, &trust, ALL, NOW, Refusal::Sig),
             (unknown_field, &trust, ALL, NOW, Refusal::Args),
@@ -347,6 +389,7 @@ mod tests {
             (pk.sign(&[cmd("n1", "model.remove", load())]).remove(0), &trust, ALL, NOW, Refusal::KeyCap),
             (pk.sign(&[bad_arg]).remove(0), &trust, ALL, NOW, Refusal::Args),
             (stranger.sign(&[cmd("n1", "model.load", load())]).remove(0), &trust, ALL, NOW, Refusal::Sig),
+            (good.clone(), &other_person, ALL, NOW, Refusal::Sig),
             (pk.sign_as(&[cmd("n1", "model.load", load())], RP_ID, "https://evil.example", true).remove(0), &trust, ALL, NOW, Refusal::Sig),
             (pk.sign_as(&[cmd("n1", "model.load", load())], "evil.example", CONSOLE_ORIGIN, true).remove(0), &trust, ALL, NOW, Refusal::Sig),
             (pk.sign_as(&[cmd("n1", "model.load", load())], RP_ID, CONSOLE_ORIGIN, false).remove(0), &trust, ALL, NOW, Refusal::Sig),

@@ -144,10 +144,25 @@ def main() -> None:
             ("bad version", cdn, {"GOETHE_VERSION": "latest; rm"}, ["is not a version like", "setup: not run"]),
             ("release before goethe setup", older, {},
              ["rc=0", "predates goethe setup", f"OLD_INSTALLER {base}/cdn-older"]),
+            ("older than the installed", cdn, {"installed": "999.0.0"},
+             [f"offers goethe {ver}, older than the installed 999.0.0", "GOETHE_ALLOW_DOWNGRADE=1", "setup: not run"]),
+            ("older, pinned", versioned, {"installed": "999.0.0", "GOETHE_VERSION": ver}, ["rc=0", "SETUP_OK"]),
+            ("older, allowed", cdn, {"installed": "999.0.0", "GOETHE_ALLOW_DOWNGRADE": "1"}, ["rc=0", "SETUP_OK"]),
+            ("same version again", cdn, {"installed": ver}, ["rc=0", "SETUP_OK"]),
+            ("unordered installed version", cdn, {"installed": "junk"}, ["cannot order", "setup: not run"]),
+            ("older pre-setup release", older, {"installed": "999.0.0"},
+             ["older than the installed", "setup: not run"]),
         ]
         with temp_home(stub_python=False, tag="integrity", pyenv=False) as home:
             for name, tree, extra, wants in cases:
-                out = ""
+                out, extra = "", dict(extra)
+                installed = extra.pop("installed", None)
+                if installed is not None:
+                    g = home / name.replace(" ", "-") / "g"
+                    (g / "bin").mkdir(parents=True)
+                    (g / "bin" / "goethe").write_bytes(STUB)
+                    (g / "bin" / "goethe").chmod(0o755)
+                    (g / "VERSION").write_text(f"{installed}\n")
                 for _ in range(20):
                     script = tree / "new-install.sh" if (tree / "new-install.sh").exists() else tree / "install.sh"
                     out = _install(script, f"{base}/{tree.name}", home / name.replace(" ", "-"), extra)

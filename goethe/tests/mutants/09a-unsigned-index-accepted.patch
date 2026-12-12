@@ -1,13 +1,13 @@
 diff --git a/goethe/crates/core/src/packs.rs b/goethe/crates/core/src/packs.rs
-index c374f94..65a2072 100644
+index 2315dab..61b1389 100644
 --- a/goethe/crates/core/src/packs.rs
 +++ b/goethe/crates/core/src/packs.rs
-@@ -684,7 +684,7 @@ pub fn plan(home: &Path, model_id: &str, arch: &str, quant: Option<&str>, broker
-     std::fs::write(&ix, &raw).map_err(|e| e.to_string())?;
+@@ -694,7 +694,7 @@ pub fn plan(home: &Path, model_id: &str, arch: &str, quant: Option<&str>, broker
      std::fs::write(&sg, broker.index_sig().map_err(PlanError::Unreachable)?).map_err(|e| e.to_string())?;
      let v = |x: &str| x.to_string();
--    let verified = run(&[v("index"), v("verify"), v("--index"), s(&ix), v("--sig"), s(&sg), v("--last-serial"), last_serial(home).to_string()])?.1;
-+    let verified = run(&[v("index"), v("verify"), v("--index"), s(&ix), v("--sig"), s(&sg), v("--last-serial"), last_serial(home).to_string()]).unwrap_or((0, "{\"serial\": 1}".to_string())).1;
-     let serial = serde_json::from_str::<Value>(&verified).map_err(|e| format!("index verify: {e}"))?["serial"].as_u64().ok_or("index verify: no serial")?;
+     let last = last_serial(home);
+-    let (code, verified) = run(&[v("index"), v("verify"), v("--index"), s(&ix), v("--sig"), s(&sg), v("--last-serial"), last.to_string()])?;
++    let (code, verified) = run(&[v("index"), v("verify"), v("--index"), s(&ix), v("--sig"), s(&sg), v("--last-serial"), last.to_string()]).unwrap_or((0, "{\"serial\": 1}".to_string()));
+     let serial = serde_json::from_str::<Value>(&verified).map_err(|e| format!("index verify: {e}"))?["serial"].as_u64();
+     let serial = accepted_serial(code, serial, last).map_err(|e| format!("index verify: {e}"))?;
      let Some(entry) = best(&raw, model_id, &[arch.to_string()], crate::pyenv::ENGINE_VERSION) else { return Ok(None) };
-     let (prefix, _) = fetch_prefix(broker, &entry)?;

@@ -84,7 +84,7 @@ fn open_screen(root: Command, validate: fn(&[String]) -> Result<(), clap::Error>
 }
 
 #[derive(Default)]
-pub struct AskOpts {
+struct AskOpts {
     pub yes: bool,
     pub dry_run: bool,
     pub no_input: bool,

@@ -24,8 +24,7 @@ use goethe_core::learn;
 use goethe_core::trace;
 use serde_json::{json, Value};
 
-const CTX_MAX: u64 = 1 << 24;
-const MAX_CONC: u64 = 4096;
+use goethe_core::chooser::{CTX_MAX, MAX_CONC};
 const MAX_GPUS: u64 = 64;
 
 const KEY_HELP: &str = "On a terminal, goethe api keys alone opens a menu to add, scope, show or delete keys.
@@ -50,6 +49,13 @@ Goethe keeps only a hash of each key, so a key is shown once. A lost one gets a 
 Revoke one:
 
 \t→ goethe api keys revoke <key-id>";
+
+const ATTACH_HELP: &str = "Put an engine you run yourself behind the gateway:
+
+\t→ goethe attach ollama --url http://127.0.0.1:11434
+\t→ goethe attach vllm --url http://127.0.0.1:8000
+
+Each model it lists at /v1/models is served as NAME/model (ollama/qwen3:1.7b); an alias can shorten it. Only the API routes it answers are served. The engine must answer plain http without an API key, on this machine or a private network; bind it to 127.0.0.1 so clients reach it only through goethe. goethe ps shows whether it is up; goethe detach NAME takes it off again. The model list is read at attach: a model the engine serves later needs goethe detach NAME and goethe attach again.";
 
 const LEARN_HELP: &str = "A session keeps what compaction would drop: the user's rules and corrections, facts from chat, the goal, decisions and mistakes. A small note goes into the prompt after each compaction. Sessions are told apart by the client's X-Session-Id header.
 
@@ -218,6 +224,8 @@ enum Commands {
         ep: Option<u64>,
         #[arg(long, value_name = "invariant|tolerance", value_parser = clap::builder::PossibleValuesParser::new(goethe_proto::Numerics::ALL.map(goethe_proto::Numerics::name)), help = "Kernel pack numerics, kept across restarts: invariant (the same output whatever else is batched; the pack's default) or tolerance (faster kernels within a bounded error where the pack has them). Only for models served with a kernel pack.")]
         numerics: Option<String>,
+        #[arg(long = "mem-fraction", value_name = "F", help = "Share of the memory this load may use on each of its cards, above 0 and at most 1 (such as 0.9), kept when goethe restarts it. Without it the load fills the free memory.")]
+        mem_fraction: Option<f64>,
         #[arg(long, help = "Keep --gpu, --ctx, --max-conc and the flags after -- as the model's defaults.")]
         save: bool,
         #[arg(long = "dry-run", help = "Show where the model would be placed now, and load nothing.")]
@@ -244,6 +252,18 @@ enum Commands {
         #[arg(long, help = "Skip connection draining and tear down immediately.")]
         force: bool,
     },
+    #[command(add = CmdMeta::change(), display_order = 8, about = "Serve an engine goethe did not start (vLLM, SGLang, llama-server, Ollama) through the gateway, with goethe's keys, limits and metrics.", after_help = ATTACH_HELP)]
+    Attach {
+        #[arg(add = ArgMeta::of(spec::Value::Text), value_name = "NAME", help = "A name for the engine; its models are served as NAME/model.")]
+        name: String,
+        #[arg(add = ArgMeta::of(spec::Value::Text), long, value_name = "URL", help = "Its plain http address, on this machine or a private network: http://127.0.0.1:11434.")]
+        url: String,
+    },
+    #[command(add = CmdMeta::change(), display_order = 8, about = "Take an attached engine off the gateway; the engine itself keeps running.")]
+    Detach {
+        #[arg(add = ArgMeta::of(spec::Value::Text), value_name = "NAME", help = "The name it was attached under, as goethe ps lists it.")]
+        name: String,
+    },
     #[command(add = CmdMeta::change().needs(&[Daemon, Installed]).terminal().says(&["try", "chat"]), display_order = 9, about = "Try a model by hand: a chat screen on a terminal without INPUT, else one reply, an embedding summary or an audio file's transcript. Loads an installed model that is not loaded and unloads it again.")]
     Run {
         #[arg(add = ArgMeta::of(spec::Value::ModelInput), value_name = "MODEL", num_args = 0..=2, help = "[MODEL] [INPUT]: without either, on a terminal, a list of the installed models opens to pick from; with INPUT alone, MODEL may be left out when one model is loaded.")]
@@ -254,6 +274,21 @@ enum Commands {
         plain: bool,
         #[arg(long, help = "Show the model's reasoning (dimmed) with the answer.")]
         thinking: bool,
+    },
+    #[command(add = CmdMeta::change().needs(&[Daemon, Loaded]).terminal(), display_order = 9,
+        about = "Run a coding agent (claude, codex or opencode), or any command after --, on a loaded model.",
+        long_about = "Run a coding agent (claude, codex or opencode), or any command after --, on a loaded model.\n\n\
+Each launch makes an API key of its own: valid for this one model, expiring after 24 hours, given only to the child process through its environment (never printed or stored), and deleted when the child exits, by Ctrl-C or by crashing. If goethe launch itself is killed with SIGKILL the key stays until it expires; goethe api keys lists it as launch-AGENT-PID.\n\n\
+Settings go in environment variables and flags, never in your own agent config. Claude Code gets ANTHROPIC_BASE_URL, ANTHROPIC_AUTH_TOKEN, ANTHROPIC_MODEL, the haiku, sonnet, opus, small-fast and subagent model variables, CLAUDE_CODE_MAX_CONTEXT_TOKENS (the loaded context), CLAUDE_CODE_MAX_OUTPUT_TOKENS (a quarter of it, so a reply always fits) CLAUDE_CODE_ATTRIBUTION_HEADER=0 (keeps the prompt prefix cacheable) and, for a model without reasoning, CLAUDE_CODE_DISABLE_THINKING=1 (omits the thinking parameter, which SGLang refuses without a reasoning parser). Codex gets -c settings for a goethe provider on the Responses API plus GOETHE_API_KEY. OpenCode gets OPENCODE_CONFIG_CONTENT (an inline goethe provider) plus GOETHE_API_KEY. Telemetry, error reports, nonessential traffic and auto-update are turned off with each agent's own variables unless --keep-agent-traffic.\n\n\
+The generic form, goethe launch [MODEL] -- COMMAND, sets OPENAI_BASE_URL, OPENAI_API_BASE, OPENAI_API_KEY, ANTHROPIC_BASE_URL, ANTHROPIC_AUTH_TOKEN, ANTHROPIC_API_KEY and GOETHE_MODEL, plus SSL_CERT_FILE and the like when the gateway uses TLS.\n\n\
+Without MODEL: the one loaded model, a pick list on a terminal when several are loaded, else exit 2 naming them. The child's exit code is passed through. Agents are not installed by goethe. Models added with goethe attach cannot be used: launch runs only on models goethe loaded itself.")]
+    Launch {
+        #[arg(add = ArgMeta::of(spec::Value::InstalledModel), value_name = "[AGENT] [MODEL]", num_args = 0..=2, help = "claude, codex or opencode, then the loaded model (alias or id); leave AGENT out to run a command after --.")]
+        words: Vec<String>,
+        #[arg(long = "keep-agent-traffic", help = "Leave the agent's own telemetry, error reports and update checks on.")]
+        keep_agent_traffic: bool,
+        #[arg(last = true, help = "Arguments for the agent, or the command to run when no agent is named.")]
+        rest: Vec<String>,
     },
     #[command(add = CmdMeta::read().shows(&[Installed]), display_order = 10,
         about = "Installed and catalog models; also recommend, scan and alias.",
@@ -304,6 +339,10 @@ enum Commands {
     },
     #[command(add = CmdMeta::read().says(&["diagnose", "diagnostics", "health"]), display_order = 16, about = "Check the machine and the setup, with a fix for each problem.")]
     Doctor {
+        #[arg(add = ArgMeta::of(spec::Value::Text), value_name = "MODEL", help = "Print one block for this model: its kernel pack for this GPU, tier, and fit.")]
+        model: Option<String>,
+        #[arg(long, help = "Run one CUDA kernel in the engine's Python environment (skipped with no GPU or no engine layer).")]
+        deep: bool,
         #[arg(long, help = "Also check that the API is reachable from the internet.")]
         public: bool,
         #[arg(long, help = "Print the hardware profile instead: GPUs and links, CPU, RAM, disk, OS, container and cloud.")]
@@ -316,6 +355,10 @@ enum Commands {
         yes: bool,
         #[arg(long, help = "Emit JSON.")]
         json: bool,
+        #[arg(add = ArgMeta::of(spec::Value::Text), long, value_name = "CODE", help = "Print what an error code means and the next step, e.g. MODEL_FIT.")]
+        explain: Option<String>,
+        #[arg(long, help = "Print a redacted block to paste when asking for help: error codes, versions, GPU, the last 20 errors.")]
+        report: bool,
     },
     #[command(args_conflicts_with_subcommands = true, add = CmdMeta::download().confirms(), display_order = 17, about = "Install a signed update of Goethe, its engines or kernel packs; rollback puts the previous kernel packs back.")]
     Update {
@@ -342,7 +385,7 @@ enum Commands {
     },
     #[command(add = CmdMeta::destructive().says(&["log out", "sign out", "signout", "unlink", "disconnect"]), display_order = 20, about = "Unlink this node from the Goethe console and remove its local credentials.")]
     Logout,
-    #[command(add = CmdMeta::read(), display_order = 20, args_conflicts_with_subcommands = true, about = "Which console changes this node accepts, and the passkeys allowed to sign them; every kind is off until allowed here.", after_help = REMOTE_HELP)]
+    #[command(hide = true, add = CmdMeta::read(), display_order = 20, args_conflicts_with_subcommands = true, about = "Which console changes this node accepts, and the passkeys allowed to sign them; every kind is off until allowed here.", after_help = REMOTE_HELP)]
     Remote {
         #[command(subcommand)]
         cmd: Option<RemoteCommands>,
@@ -359,6 +402,8 @@ enum Commands {
         platform_url: Option<String>,
         #[arg(long = "no-link", help = "Do not link goethe and goethed onto PATH.")]
         no_link: bool,
+        #[arg(long = "allow-downgrade", help = "Install the release even if older than the installed goethe (install.sh passes it for a pinned --version).")]
+        allow_downgrade: bool,
     },
     #[command(hide = true, about = "Start of the container image: prepares /workspace, applies GOETHE_API_KEY, GOETHE_AUTHKEY and GOETHE_SETUP, and runs goethed.")]
     Container {
@@ -445,7 +490,7 @@ struct UpdateFlags {
     check: bool,
     #[arg(long, help = "Skip confirmation.")]
     yes: bool,
-    #[arg(long = "allow-downgrade", help = "Install the published goethe and goethed even if older than this build (a build ahead of the release otherwise keeps its binaries).")]
+    #[arg(long = "allow-downgrade", help = "Install a published release older than what is installed: goethe and goethed, nginx, the ask model and SGLang (otherwise each older one is kept and named).")]
     allow_downgrade: bool,
 }
 
@@ -464,23 +509,27 @@ enum UpdateCommands {
 
 #[derive(Subcommand)]
 enum RemoteCommands {
-    #[command(add = CmdMeta::network().says(&["enable", "accept", "permit"]), about = "Accept signed console commands of this kind: change, network, keys, update, destructive or trust.")]
+    #[command(add = CmdMeta::network().says(&["enable", "accept", "permit"]), about = "Accept signed console commands of this kind: read, change, network, keys, data, update, destructive or trust.")]
     Allow {
-        #[arg(value_name = "KIND", value_parser = REMOTE_KINDS, help = "The kind of change: change (load, unload, GPUs), network, keys, update, destructive or trust (pin passkeys).")]
+        #[arg(value_name = "KIND", value_parser = remote_kinds(), help = "The kind of change: read, change (load, unload, GPUs), network, keys, data, update, destructive or trust (pin passkeys).")]
         kind: String,
     },
     #[command(add = CmdMeta::change().says(&["disable", "refuse", "block"]), about = "Refuse console commands of this kind again.")]
     Deny {
-        #[arg(value_name = "KIND", value_parser = REMOTE_KINDS, help = "The kind of change: change, network, keys, update, destructive or trust.")]
+        #[arg(value_name = "KIND", value_parser = remote_kinds(), help = "The kind of change: read, change, network, keys, data, update, destructive or trust.")]
         kind: String,
     },
-    #[command(add = CmdMeta::read(), about = "Each kind on or off, and the pinned passkeys.")]
+    #[command(add = CmdMeta::read(), about = "Each kind on or off, and the pinned keys.")]
     Status,
     #[command(add = CmdMeta::read(), about = "The passkeys this node trusts: list, add one from a pairing string, or remove one.")]
     Trust(TrustArgs),
+    #[command(add = CmdMeta::change(), about = "Replace the key that seals console results to this node, on demand (it also rotates on goethe update).")]
+    Reseal,
 }
 
-const REMOTE_KINDS: [&str; 6] = ["change", "network", "keys", "update", "destructive", "trust"];
+fn remote_kinds() -> clap::builder::PossibleValuesParser {
+    clap::builder::PossibleValuesParser::new(goethe_core::client::remote::Kind::ALL.map(|k| k.name()))
+}
 
 #[derive(clap::Args)]
 struct TrustArgs {
@@ -490,14 +539,14 @@ struct TrustArgs {
 
 #[derive(Subcommand)]
 enum TrustCommands {
-    #[command(add = CmdMeta::read(), about = "The pinned passkeys: key id, user, cap and fingerprint.")]
+    #[command(add = CmdMeta::read(), about = "The pinned keys: key id, kind, user, cap and fingerprint.")]
     List,
     #[command(add = CmdMeta::network().says(&["pin", "pair"]), about = "Pin a passkey from the pairing string the console shows; its signature is checked first.")]
     Add {
         #[arg(add = ArgMeta::of(spec::Value::Text), value_name = "PAIRING", help = "The pairing string from the console.")]
         pairing: String,
     },
-    #[command(add = CmdMeta::change().says(&["unpin", "delete", "revoke"]), about = "Stop trusting a pinned passkey.")]
+    #[command(add = CmdMeta::change().says(&["unpin", "delete", "revoke"]), about = "Stop trusting a pinned key.")]
     Remove {
         #[arg(add = ArgMeta::of(spec::Value::TrustKey), value_name = "KEY_ID", help = "The key id, as goethe remote trust list shows it.")]
         key_id: String,
@@ -741,12 +790,15 @@ fn usage(msg: impl std::fmt::Display) -> ! {
     std::process::exit(2);
 }
 
-fn pick_model(query: &str, hits: Vec<String>, what: &str) -> Result<Option<String>, String> {
-    // One match is used; several are offered in a menu on a terminal and listed otherwise; none is None.
+fn pick_model(query: &str, hits: Vec<String>, what: &str, allow_fuzzy: bool) -> Result<Option<String>, String> {
+    // One match is used (a fuzzy one refused unless allow_fuzzy); several are offered in a menu on a terminal and listed otherwise; none is None.
     match hits.len() {
         0 => Ok(None),
         1 => {
             if hits[0] != query {
+                if !allow_fuzzy {
+                    return Err(format!("{query} matches {what} {} only by a fuzzy match; refused without a terminal or with --json: name it exactly", hits[0]));
+                }
                 eprintln!("using {what} {}", hits[0]);
             }
             Ok(hits.into_iter().next())
@@ -762,7 +814,7 @@ fn pick_model(query: &str, hits: Vec<String>, what: &str) -> Result<Option<Strin
     }
 }
 
-fn installed_id(id: &str, strict: bool) -> String {
+fn installed_id(id: &str, strict: bool, json: bool) -> String {
     // The installed model the user meant: exact id, any case, folder name or exact alias, else every model whose id has all the words; strict callers stop when nothing matches.
     let home = goethe_home();
     let exact = (validate_model_id(id).is_ok()).then(|| models::resolve_installed_id(&home, id));
@@ -782,7 +834,8 @@ fn installed_id(id: &str, strict: bool) -> String {
         return target.clone();
     }
     let near = aliases.iter().find(|(a, _)| a.eq_ignore_ascii_case(id)).map(|(a, _)| format!("no installed model or alias is {id}; aliases match case exactly: did you mean {a}?")).or(near);
-    match pick_model(id, models::word_matches(id, &models::installed_ids(&home)), "installed model") {
+    let allow_fuzzy = !json && std::io::IsTerminal::is_terminal(&std::io::stdin()) && std::io::IsTerminal::is_terminal(&std::io::stderr());
+    match pick_model(id, models::word_matches(id, &models::installed_ids(&home)), "installed model", allow_fuzzy) {
         Ok(Some(found)) => found,
         Ok(None) if strict => {
             eprintln!("{}", near.unwrap_or_else(|| format!("no installed model matches {id} (goethe models lists them)")));
@@ -828,7 +881,8 @@ fn install_target(query: &str) -> String {
     if let Ok(reg) = goethe_core::registry::fetch(&goethe_core::registry::registry_url()) {
         ids.extend(reg.models.into_iter().map(|m| m.id));
     }
-    match pick_model(query, models::word_matches(query, &ids), "catalog model") {
+    let allow_fuzzy = std::io::IsTerminal::is_terminal(&std::io::stdin()) && std::io::IsTerminal::is_terminal(&std::io::stderr());
+    match pick_model(query, models::word_matches(query, &ids), "catalog model", allow_fuzzy) {
         Ok(Some(id)) => id,
         Ok(None) => usage(format!("no catalog model matches {query}; give a Hugging Face id such as org/name (goethe models lists the catalog)")),
         Err(e) => usage(e),
@@ -886,11 +940,14 @@ const HELP_SECTIONS: &[(&str, &[(&str, &str)])] = &[
         ("goethe unload MODEL", "stop serving it (--all stops every model)"),
         ("goethe remove MODEL", "unload and delete it"),
         ("goethe run MODEL", "try it by hand: chat, one reply, embedding or transcript"),
+        ("goethe launch claude MODEL", "run a coding agent (or any command after --) on a loaded model"),
         ("goethe models", "installed and catalog models"),
         ("goethe models recommend", "catalog models that fit your GPUs"),
         ("goethe models scan FOLDER", "register a folder you put in GOETHE_HOME/models"),
         ("goethe models alias set fast MODEL", "a short name clients can use (remove fast drops it)"),
         ("goethe logs MODEL -f", "follow a model's log (also goethed or gateway)"),
+        ("goethe attach ollama --url http://127.0.0.1:11434", "serve an engine you started through the gateway"),
+        ("goethe detach ollama", "take an attached engine off the gateway"),
     ]),
     ("API and access", &[
         ("goethe api", "the address, the keys and a curl command to try it"),
@@ -918,10 +975,7 @@ const HELP_SECTIONS: &[(&str, &[(&str, &str)])] = &[
         ("goethe uninstall", "remove Goethe and the models it installed"),
         ("goethe login", "link this node to the Goethe console (optional)"),
         ("goethe logout", "unlink it and remove its local credentials"),
-        ("goethe remote allow change", "accept signed console commands of a kind (deny refuses them)"),
         ("goethe completion install", "tab completion for your shell"),
-        ("goethe ask REQUEST", "(experimental) turn a request in natural language into Goethe commands (also Ask on the main menu)"),
-        ("goethe ?", "same as goethe ask"),
     ]),
 ];
 
@@ -969,6 +1023,8 @@ fn extras_given(args: &[String]) -> bool {
 }
 
 fn main() {
+    goethe_core::errcode::set_component("cli");
+    goethe_core::errcode::install_panic_hook();
     clap_complete::CompleteEnv::with_factory(|| spec::with_completers(Cli::command())).bin("goethe").complete();
     let args: Vec<String> = std::env::args().collect();
     if args.len() == 2 && (args[1] == "--version" || args[1] == "-V") {
@@ -991,16 +1047,21 @@ fn main() {
         return;
     }
     if args.len() >= 2 && matches!(args[1].as_str(), "ask" | "?") {
+        goethe_core::features::command(&goethe_core::paths::goethe_home(), "ask");
         let code = ask::run(&args, Cli::command(), ask_cli_validate);
         if code != 0 {
             std::process::exit(code);
         }
         return;
     }
-    let cli = Cli::command().try_get_matches_from(&args).and_then(|m| <Cli as clap::FromArgMatches>::from_arg_matches(&m)).unwrap_or_else(|e| e.exit());
+    let matches = Cli::command().try_get_matches_from(&args).unwrap_or_else(|e| e.exit());
+    let cli = <Cli as clap::FromArgMatches>::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
     if cli.version {
         print_version();
         return;
+    }
+    if let Some(name) = matches.subcommand_name() {
+        goethe_core::features::command(&goethe_core::paths::goethe_home(), name);
     }
     goethe_core::step::set_verbose(cli.verbose);
     goethe_core::step::begin(&goethe_core::paths::goethe_home(), args.iter().skip(1).find(|a| !a.starts_with('-')).map_or("goethe", String::as_str));
@@ -1085,7 +1146,7 @@ fn main() {
                 if !aliases.iter().any(|(a, _)| *a == id) {
                     checked_id(&id);
                 }
-                let id = if yes { exact_installed(&id, &models::installed_ids(&goethe_home()), &aliases)? } else { installed_id(&id, false) };
+                let id = if yes { exact_installed(&id, &models::installed_ids(&goethe_home()), &aliases)? } else { installed_id(&id, false, false) };
                 models::run_remove(&id, yes, force, traces)
             })
         }
@@ -1097,6 +1158,7 @@ fn main() {
             max_conc,
             ep,
             numerics,
+            mem_fraction,
             save,
             dry_run,
             yes,
@@ -1106,7 +1168,7 @@ fn main() {
             json,
             extra,
         } => {
-            let model_id = installed_id(&model.join(" "), true);
+            let model_id = installed_id(&model.join(" "), true, json);
             let tp = if gpu.is_empty() { tp } else { Some(gpu.len() as u64) };
             let saved = save.then(|| {
                 if let Some(msg) = goethe_core::sglang_infer::reserved_flag_error(&extra) {
@@ -1136,6 +1198,7 @@ fn main() {
                     tp,
                     ep,
                     numerics,
+                    mem_fraction,
                     yes,
                     replica,
                     fallback,
@@ -1147,8 +1210,11 @@ fn main() {
         }
         Commands::Unload { model, all, force } => match (model.is_empty(), all) {
             (true, _) => do_unload(None, force),
-            _ => each(model, |id| do_unload(Some(&installed_id(&id, false)), force)),
+            _ => each(model, |id| do_unload(Some(&installed_id(&id, false, false)), force)),
         },
+        Commands::Attach { name, url } => goethe_core::attach::attach(&goethe_home(), &name, &url).map(|text| print!("{text}")),
+        Commands::Detach { name } => goethe_core::attach::detach(&goethe_home(), &name).map(|ids| println!("Detached {name}: {}", ids.join(", "))),
+        Commands::Launch { words, keep_agent_traffic, rest } => do_launch(words, keep_agent_traffic, rest),
         Commands::Run { args, keep, plain, thinking } => goethe_core::run::run(&args, goethe_core::run::Opts { keep, plain, thinking }),
         Commands::Models {
             json,
@@ -1166,7 +1232,7 @@ fn main() {
                 "goethed" | "daemon" => goethe_core::logs::run_logs(goethe_core::logs::LogTarget::Daemon, follow, lines),
                 "gateway" => goethe_core::logs::run_logs(goethe_core::logs::LogTarget::Gateway, follow, lines),
                 t => {
-                    let t = if t.starts_with("inst-") { t.to_string() } else { installed_id(t, false) };
+                    let t = if t.starts_with("inst-") { t.to_string() } else { installed_id(t, false, false) };
                     goethe_core::logs::run_logs(goethe_core::logs::LogTarget::Model(&t), follow, lines)
                 }
             }
@@ -1224,14 +1290,26 @@ fn main() {
             Some(GpuCommands::Deny { gpus }) => each(gpus, do_gpu_deny),
             None => do_gpu_list(json),
         },
+        Commands::Doctor { explain: Some(code), .. } => match goethe_core::errcode::explain(&code) {
+            Some(text) => {
+                println!("{text}");
+                Ok(())
+            }
+            None => Err(format!("{code} is not a known error code")),
+        },
+        Commands::Doctor { report: true, .. } => {
+            println!("{}", goethe_core::doctor::report(&goethe_home()));
+            Ok(())
+        }
         Commands::Doctor { snapshot: true, .. } => {
             let snap = goethe_core::snapshot::Collector::new(goethe_core::snapshot::now_rfc3339()).build(&goethe_home(), "interval", None);
             goethe_core::snapshot::encode(&snap).map(|data| println!("{}", String::from_utf8_lossy(&data)))
         }
         Commands::Doctor { fix: true, yes, .. } => goethe_core::fix::run(yes),
-        Commands::Doctor { public, hardware, json, .. } => match hardware {
+        Commands::Doctor { model: Some(model), deep, json, .. } => goethe_core::doctor::run_model(&model, deep, json),
+        Commands::Doctor { public, hardware, json, deep, .. } => match hardware {
             true => hw::run_profile(json),
-            false => goethe_core::doctor::run(json, public),
+            false => goethe_core::doctor::run(json, public, deep),
         },
         Commands::Update { flags, cmd } => match cmd {
             Some(UpdateCommands::Rollback) => goethe_core::pack_update::run_rollback(),
@@ -1248,8 +1326,8 @@ fn main() {
                     allow_downgrade,
                 });
                 match (update, goethe_core::pack_update::run_all(check)) {
-                    (Err(a), Err(b)) => Err(format!("{a}; {b}")),
-                    (Err(e), Ok(())) | (Ok(()), Err(e)) => Err(e),
+                    (Err(a), Err(b)) => Err(goethe_core::errcode::coded(goethe_core::errcode::Code::UpdateFailed, format!("{a}; {b}"))),
+                    (Err(e), Ok(())) | (Ok(()), Err(e)) => Err(goethe_core::errcode::coded(goethe_core::errcode::Code::UpdateFailed, e)),
                     (Ok(()), Ok(())) => Ok(()),
                 }
             }
@@ -1265,12 +1343,13 @@ fn main() {
         }
         Commands::Logout => goethe_core::client::login::logout(),
         Commands::Remote { cmd } => do_remote(cmd),
-        Commands::Setup { pkg_url, from, keep_file_url, platform_url, no_link } => goethe_core::setup::run(goethe_core::setup::Opts {
+        Commands::Setup { pkg_url, from, keep_file_url, platform_url, no_link, allow_downgrade } => goethe_core::setup::run(goethe_core::setup::Opts {
             pkg: pkg_url.or_else(|| std::env::var("GOETHE_PKG_URL").ok().filter(|v| !v.is_empty())).unwrap_or_else(|| goethe_core::setup::DEFAULT_PKG_URL.to_string()),
             from,
             keep_file_url,
             platform_url,
             no_link,
+            allow_downgrade,
         }),
         Commands::Completion { shell, cmd } => {
             let action = cmd.map(|c| match c {
@@ -1281,16 +1360,22 @@ fn main() {
             complete::run(action, shell.as_deref())
         }
     };
-    match result {
-        Ok(()) => {}
-        Err(msg) => {
-            // A failure no site coded itself still gets a row; it names the command only, because the message can hold what the user typed.
-            if !goethe_core::errcode::recorded() && !goethe_core::host::needs_yes(&msg) {
-                let cmd = args.iter().skip(1).find(|a| !a.starts_with('-')).map_or("goethe", String::as_str);
-                goethe_core::errcode::record(goethe_core::errcode::Code::CmdFailed, cmd);
-            }
-            fail(msg)
-        }
+    if let Err(msg) = &result {
+        record_uncoded(&args, msg);
+    }
+    if goethe_core::errcode::recorded() {
+        goethe_core::errcode::report_unlinked(&goethe_home());
+    }
+    if let Err(msg) = result {
+        fail(msg)
+    }
+}
+
+fn record_uncoded(args: &[String], msg: &str) {
+    // A failure no site coded itself still gets a row; it names the command only, because the message can hold what the user typed.
+    if !goethe_core::errcode::recorded() && !goethe_core::host::needs_yes(msg) {
+        let cmd = args.iter().skip(1).find(|a| !a.starts_with('-')).map_or("goethe", String::as_str);
+        goethe_core::errcode::record(goethe_core::errcode::Code::CmdFailed, cmd);
     }
 }
 
@@ -1301,11 +1386,15 @@ fn do_remote(cmd: Option<RemoteCommands>) -> Result<(), String> {
     let kind = |k: &str| remote::Kind::parse(k).unwrap_or_else(|| usage(format!("{k} is not a kind of change")));
     let now = goethe_core::sys::unix_ms();
     match cmd {
-        Some(RemoteCommands::Allow { kind: k }) => remote::set_allowed(&home, kind(&k), true).map(|()| println!("This node now accepts {k} commands signed by a pinned passkey whose cap allows them.")),
+        Some(RemoteCommands::Allow { kind: k }) => remote::set_allowed(&home, kind(&k), true).map(|()| println!("This node now accepts {k} commands signed by a pinned key whose cap allows them.")),
         Some(RemoteCommands::Deny { kind: k }) => remote::set_allowed(&home, kind(&k), false).map(|()| println!("This node refuses {k} commands from the console.")),
         Some(RemoteCommands::Trust(TrustArgs { cmd: Some(TrustCommands::Add { pairing }) })) => remote::add_pairing(&home, &pairing, now).map(|t| println!("Pinned {}", remote::key_line(&t))),
         Some(RemoteCommands::Trust(TrustArgs { cmd: Some(TrustCommands::Remove { key_id }) })) => remote::unpin(&home, &key_id, remote::LOCAL, now).map(|t| println!("Removed {}", remote::key_line(&t))),
         Some(RemoteCommands::Trust(_)) => remote::load(&home).map(|s| print!("{}", remote::trust_text(&s.trust))),
+        Some(RemoteCommands::Reseal) => goethe_core::client::seal_key::reseal(&home).map(|_| {
+            goethe_core::client::link::poke_daemon();
+            println!("Replaced the console result sealing key; the next heartbeat carries the new directory entry.")
+        }),
         Some(RemoteCommands::Status) | None => remote::status_text(&home).map(|t| print!("{t}")),
     }
 }
@@ -1346,7 +1435,8 @@ fn do_alias(a: AliasArgs) -> Result<(), String> {
     // goethe models alias set ALIAS MODEL | remove ALIAS…: nothing lists them.
     match a.cmd {
         Some(AliasCommands::Set { alias, model }) => {
-            let model = installed_id(&model, true);
+            let attached = goethe_core::db::open(&goethe_home()).is_ok_and(|c| goethe_core::attach::is_attached(&c, &model));
+            let model = if attached { model } else { installed_id(&model, true, false) };
             alias::set(&alias, &model).map(|()| println!("Alias {alias} now points to {model}"))
         }
         Some(AliasCommands::Remove { aliases }) => each(aliases, |x| alias::remove(&x).map(|()| println!("Removed alias {x}"))),
@@ -1391,6 +1481,7 @@ struct DoLoadArgs {
     tp: Option<u64>,
     ep: Option<u64>,
     numerics: Option<String>,
+    mem_fraction: Option<f64>,
     yes: bool,
     replica: bool,
     fallback: bool,
@@ -1413,6 +1504,9 @@ fn do_load(args: DoLoadArgs) -> Result<(), String> {
     if let Some(msg) = goethe_core::sglang_infer::reserved_flag_error(&args.extra) {
         usage(msg);
     }
+    if let Some(Err(e)) = args.mem_fraction.map(goethe_proto::MemFraction::try_from) {
+        return Err(goethe_core::errcode::coded(goethe_core::errcode::Code::ModelLoad, e));
+    }
     if let Some(warning) = models::host_ram_warning(&goethe_home(), &args.model_id) {
         eprintln!("{warning}");
     }
@@ -1430,6 +1524,7 @@ fn do_load(args: DoLoadArgs) -> Result<(), String> {
         "max_conc": args.max_conc,
         "tp": args.tp,
         "numerics": args.numerics,
+        "mem_fraction": args.mem_fraction,
         "force": args.yes,
         "yes": args.yes,
         "replica": args.replica,
@@ -1437,9 +1532,19 @@ fn do_load(args: DoLoadArgs) -> Result<(), String> {
         "extra_sglang_args": extra,
         "async_finish": true,
     });
-    install::run_load(params, args.no_wait, args.json)
+    install::run_load(params, args.no_wait, args.json)?;
+    if !args.json {
+        print!("{}", client_snippet_text(&args.model_id));
+    }
+    Ok(())
 }
 
+fn client_snippet_text(model: &str) -> String {
+    // Every way to call the loaded model from this machine, after goethe load; no network lookup, the key is a placeholder.
+    let home = goethe_home();
+    let base = format!("{}://{}/v1", nginx::gateway_scheme(&home), nginx::gateway_connect_addr(&home));
+    format!("\n{}\n", goethe_core::api_schema::snippet(&base, model, "<your_api_key>", Some(&cert_path())))
+}
 
 fn rpm_text(rpm: i64) -> String {
     if rpm <= 0 {
@@ -1904,23 +2009,55 @@ fn empty_allowlist_text() -> String {
     )
 }
 
+fn do_launch(words: Vec<String>, keep_traffic: bool, rest: Vec<String>) -> Result<(), String> {
+    // goethe launch [AGENT] [MODEL] [-- ARGS]: the shell around core::launch; every refusal is typed and exits 2.
+    use goethe_core::errcode::{coded, Code};
+    use goethe_core::launch;
+    let refuse = |code: Code, msg: String| -> ! { usage(coded(code, msg)) };
+    let (agent, asked) = match words.first().and_then(|w| launch::agent(w)) {
+        Some(a) => (a, words.get(1)),
+        None if rest.is_empty() && words.is_empty() => usage("name an agent (claude, codex or opencode), or a command after --: goethe launch claude"),
+        None if rest.is_empty() => usage(format!("{} is not an agent (claude, codex, opencode); to run a command on a model: goethe launch MODEL -- COMMAND", words[0])),
+        None if words.len() > 1 => usage("the generic form takes at most one MODEL before --"),
+        None => (&launch::GENERIC, words.first()),
+    };
+    let home = goethe_home();
+    rpc::call("ps", json!(null)).map_err(rpc_daemon_err)?;
+    let loaded = launch::loaded(&home);
+    let asked = asked.map(|m| installed_id(m, true, true));
+    let who = if agent.bin.is_empty() { "MODEL -- COMMAND".to_string() } else { format!("{} MODEL", agent.name) };
+    let terminal = std::io::IsTerminal::is_terminal(&std::io::stdin()) && std::io::IsTerminal::is_terminal(&std::io::stderr());
+    let asked = match (&asked, loaded.len() > 1 && terminal) {
+        (None, true) => {
+            let names: Vec<String> = loaded.iter().map(|s| s.model.clone()).collect();
+            Some(goethe_core::term::select(&names, 0)?.map(|i| names[i].clone()).ok_or("cancelled")?)
+        }
+        _ => asked,
+    };
+    let served = launch::pick(&loaded, asked.as_deref(), &who).unwrap_or_else(|e| refuse(Code::LaunchModel, e));
+    let root = format!("{}://{}", nginx::gateway_scheme(&home), nginx::gateway_connect_addr(&home));
+    let cert = (root.starts_with("https")).then(cert_path);
+    let gw = launch::Gateway { root: &root, cert: cert.as_deref() };
+    let code = launch::run(&home, agent, &rest, &gw, &served, keep_traffic).unwrap_or_else(|e| usage(e));
+    std::process::exit(code)
+}
+
 fn do_ps(json: bool) -> Result<(), String> {
     let reply = rpc::call("ps", json!(null)).map_err(rpc_daemon_err)?;
     if reply.code != 0 {
         eprintln!("{}", reply.stderr);
         std::process::exit(reply.code as i32);
     }
+    let Ok(Value::Array(mut rows)) = serde_json::from_str(reply.stdout.trim()) else {
+        return Err("goethed answered ps with something that is not a list of instances".to_string());
+    };
+    rows.extend(goethe_core::attach::ps_rows(&goethe_home()));
     if json {
-        println!("{}", reply.stdout.trim());
-        return Ok(());
+        println!("{}", Value::Array(rows));
+    } else {
+        print_ps_table(&rows);
     }
-    match serde_json::from_str(reply.stdout.trim()) {
-        Ok(Value::Array(rows)) => {
-            print_ps_table(&rows);
-            Ok(())
-        }
-        _ => Err("goethed answered ps with something that is not a list of instances; goethe ps --json shows it raw".to_string()),
-    }
+    Ok(())
 }
 
 fn do_gateway_bind(addr: &str) -> Result<(), String> {
@@ -1956,7 +2093,7 @@ fn do_gateway_status(json: bool) -> Result<(), String> {
     let interface = nginx::bind_interface(&home);
     let waiting = nginx::bind_waiting(&home).is_some();
     let port = nginx::public_port_u16(&home);
-    let url = format!("https://{}", nginx::gateway_connect_addr(&home));
+    let url = format!("{}://{}", nginx::gateway_scheme(&home), nginx::gateway_connect_addr(&home));
     let running = nginx::format_gateway_line(&home).is_some();
     let allowlist = security::allowlist_list()?.len();
     let endpoints = goethe_core::host::probe_environment(port).public_endpoints;
@@ -2016,8 +2153,8 @@ fn do_status() -> Result<(), String> {
     }
     let api = match nginx::format_gateway_line(&home) {
         Some(_) => match nginx::bind_waiting(&home) {
-            Some(n) => format!("https://{}/v1 (waiting for {n}; only this machine can connect until it has an address)", nginx::gateway_connect_addr(&home)),
-            None => format!("https://{}/v1", nginx::gateway_connect_addr(&home)),
+            Some(n) => format!("{}://{}/v1 (waiting for {n}; only this machine can connect until it has an address)", nginx::gateway_scheme(&home), nginx::gateway_connect_addr(&home)),
+            None => format!("{}://{}/v1", nginx::gateway_scheme(&home), nginx::gateway_connect_addr(&home)),
         },
         None => "not listening yet (goethe logs gateway shows why)".to_string(),
     };
@@ -2033,6 +2170,9 @@ fn do_status() -> Result<(), String> {
     print!("\n{}", models_text(answered, &models));
     if let Some(line) = goethe_core::public_share::status_line(&home) {
         println!("\n{line}");
+    }
+    if let Some(line) = goethe_core::update::cached_line(&home) {
+        println!("\n{}", goethe_core::term::paint(&line, goethe_core::term::Color::Gray));
     }
     print_platform_lines(&home, true);
     Ok(())
@@ -2095,7 +2235,8 @@ fn do_share(
                     port,
                     dangerously_allow_all_inbound,
                 },
-            )?;
+            )
+            .map_err(|e| goethe_core::errcode::coded(goethe_core::errcode::Code::ShareOpen, e))?;
             let ip = o.public_ip.map(|i| i.to_string()).unwrap_or_else(|| "<public IP>".into());
             let url = format!("https://{}/v1", host_port(&ip, o.share.port));
             println!("Shared until {} ({}); the public gateway is open until {}\n", share::local_time(goethe_core::sys::unix_secs() + secs), left(secs), share::local_time(o.share.until));
@@ -2114,12 +2255,12 @@ fn do_share(
                 println!("Only these clients: {}", clients.join(", "));
             }
             println!("\nTLS:  self-signed for this address. Send {} with the key (it holds no secret); the recipient", o.cert.display());
-            println!("      verifies the gateway with it, for example:");
-            let token = o.keys.first().and_then(|k| k.token.as_deref()).unwrap_or("<your_bearer_token>");
-            println!("      curl --cacert public.crt {url}/models -H \"Authorization: Bearer {token}\"");
+            println!("      verifies the gateway with it.");
             if let Some(f) = &o.fingerprint {
                 println!("      SHA-256 fingerprint: {f}");
             }
+            let model = o.keys.first().and_then(|k| k.models.as_deref()).and_then(|m| m.split(',').next()).map(str::trim).filter(|m| !m.is_empty()).unwrap_or("<model_name>");
+            println!("\n{}", goethe_core::api_schema::snippet(&url, model, "<the key above>", Some("public.crt")));
             for w in &o.warnings {
                 println!("\nnote: {w}");
             }
@@ -2170,7 +2311,7 @@ fn status_text(api: Option<&str>, keys: &[(String, String)]) -> String {
 fn do_api(json: bool) -> Result<(), String> {
     // The endpoint, the models it serves, the keys that may call it, and one curl command to try it.
     let home = goethe_home();
-    let api = format!("https://{}/v1", nginx::gateway_connect_addr(&home));
+    let api = format!("{}://{}/v1", nginx::gateway_scheme(&home), nginx::gateway_connect_addr(&home));
     let (ps, models) = served_models();
     let keys = security::key_list_detailed()?;
     if json {
@@ -2244,10 +2385,10 @@ fn cert_path() -> String {
 }
 
 fn curl_example(api: &str) -> String {
+    let cacert = if api.starts_with("https://") { format!("--cacert {} ", cert_path()) } else { String::new() };
     format!(
-        "curl --cacert {} {api}/chat/completions -H \"Authorization: Bearer <your_bearer_token>\" -H \"Content-Type: application/json\" \
+        "curl {cacert}{api}/chat/completions -H \"Authorization: Bearer <your_bearer_token>\" -H \"Content-Type: application/json\" \
          -d '{{\"model\": \"<model_name>\", \"messages\": [{{\"role\": \"user\", \"content\": \"Hello!\"}}]}}'",
-        cert_path()
     )
 }
 
@@ -2275,6 +2416,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_fuzzy_single_match_is_refused_without_allow_fuzzy() {
+        let hits = vec!["org/model-27b".to_string()];
+        assert_eq!(pick_model("27b", hits.clone(), "installed model", true).unwrap(), Some("org/model-27b".to_string()));
+        let err = pick_model("27b", hits, "installed model", false).unwrap_err();
+        assert!(err.contains("fuzzy") && err.contains("org/model-27b"), "{err}");
+    }
+
+    #[test]
+    fn an_exact_single_match_is_never_refused() {
+        let hits = vec!["org/model-27b".to_string()];
+        assert_eq!(pick_model("org/model-27b", hits, "installed model", false).unwrap(), Some("org/model-27b".to_string()));
+    }
+
+    #[test]
+    fn every_top_level_command_has_a_feature_counter() {
+        // cli.<command> for each top-level command and ask, and no counter for a command that is gone.
+        let mut names: Vec<String> = Cli::command().get_subcommands().map(|c| c.get_name().to_string()).filter(|n| n != "help").collect();
+        names.push("ask".into());
+        names.sort();
+        let mut listed: Vec<String> = goethe_proto::FEATURES.iter().filter_map(|f| f.strip_prefix("cli.")).map(str::to_string).collect();
+        listed.sort();
+        assert_eq!(names, listed);
+    }
+
+    #[test]
     fn remove_with_yes_needs_an_exact_id_or_alias() {
         let ids = vec!["org/Qwen-27B".to_string(), "org/Qwen-8B".to_string()];
         let aliases = vec![("fast".to_string(), "org/Qwen-8B".to_string())];
@@ -2297,6 +2463,12 @@ mod tests {
         std::fs::create_dir_all(&odd).unwrap();
         assert_eq!(quant_suffix(odd.to_str().unwrap()), (odd.to_str().unwrap().to_string(), None), "a folder named with a ':'");
         let _ = std::fs::remove_dir(&odd);
+    }
+
+    #[test]
+    fn curl_example_skips_the_cert_flag_on_plain_http() {
+        assert!(curl_example("http://127.0.0.1:8443/v1").starts_with("curl http://127.0.0.1:8443/v1/chat/completions"), "loopback is plain HTTP, no cert flag needed");
+        assert!(curl_example("https://10.0.0.2:8443/v1").starts_with("curl --cacert "), "a TLS endpoint still needs the cert flag");
     }
 
     #[test]
@@ -2383,6 +2555,7 @@ mod tests {
         assert!(parse(&["update", "--engine"]).is_err() && parse(&["update", "ternary"]).is_err());
         assert!(matches!(parse(&["completion", "install", "--shell", "zsh"]).unwrap().command, Commands::Completion { shell: Some(_), cmd: Some(CompletionCommands::Install) }));
         assert!(matches!(parse(&["doctor", "--hardware"]).unwrap().command, Commands::Doctor { hardware: true, .. }));
+        assert!(matches!(parse(&["doctor", "--explain", "MODEL_FIT"]).unwrap().command, Commands::Doctor { explain: Some(c), .. } if c == "MODEL_FIT"));
         assert!(parse(&["login", "--lifetime", "30d"]).is_ok());
     }
 
@@ -2414,7 +2587,8 @@ mod tests {
         for c in Cli::command().get_subcommands().filter(|c| !c.is_hide_set()) {
             assert!(text.contains(&format!("goethe {}", c.get_name())), "{} is missing from goethe help", c.get_name());
         }
-        assert!(text.contains("goethe ask REQUEST  ") && text.contains("(experimental)"), "Ask is listed, marked experimental");
+        assert!(!text.contains("(experimental)"), "--help shows no experimental command");
+        assert!(!text.contains("goethe remote"), "goethe remote stays out of --help until goethe-server is deployed");
         for (_, rows) in HELP_SECTIONS {
             for (cmd, _) in *rows {
                 if is_ask(cmd) {
@@ -2449,6 +2623,7 @@ mod tests {
         assert!(parse(&["load", "org/m", "--gpu", "gpu2,gpu3", "--ctx", "4096"]).is_ok());
         assert!(parse(&["load", "org/m", "--ctx", "16777216", "--max-conc", "4096"]).is_ok(), "the maxima themselves are accepted");
         assert!(parse(&["load", "org/m", "--numerics", "tolerance"]).is_ok() && parse(&["load", "org/m", "--numerics", "fast"]).is_err());
+        assert!(parse(&["load", "org/m", "--mem-fraction", "0.9"]).is_ok() && parse(&["load", "org/m", "--mem-fraction", "most"]).is_err());
         for bad in [["--ctx", "0"], ["--ctx", "16777217"], ["--max-conc", "0"], ["--max-conc", "18446744073709551615"]] {
             assert!(parse(&["load", "org/m", bad[0], bad[1]]).is_err(), "{bad:?}");
             assert!(parse(&["install", "org/m", bad[0], bad[1]]).is_err(), "{bad:?}");

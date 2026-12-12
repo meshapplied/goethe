@@ -9,6 +9,9 @@ use crate::gpu_arch;
 use crate::hw::HardwareState;
 use crate::placement::{format_gpu_list, rank_sets, GpuPlacementInput, SetRank};
 
+pub const CTX_MAX: u64 = 1 << 24;
+pub const MAX_CONC: u64 = 4096;
+
 #[derive(Debug, Clone)]
 pub struct ChooserInput {
     pub static_vram_gb: f64,
@@ -55,8 +58,8 @@ impl ChooserInput {
             num_kv_heads: f.num_kv_heads,
             attention: f.attention,
             max_ctx: f.max_ctx,
-            ctx,
-            max_conc,
+            ctx: ctx.min(CTX_MAX),
+            max_conc: max_conc.min(MAX_CONC),
             marlin_extra_gb: crate::install::card_marlin_extra_gb(card),
             supported_sm: crate::install::card_supported_sm(card),
             prebuilt: crate::engines::of_card(card).is_ok_and(|e| e.prebuilt),
@@ -71,10 +74,10 @@ impl ChooserInput {
     pub fn pin(self, ctx: Option<u64>, max_conc: Option<u64>) -> ChooserInput {
         // Values a load names are exact: auto may lower only what was left unsaid.
         ChooserInput {
-            ctx: ctx.unwrap_or(self.ctx),
-            max_conc: max_conc.unwrap_or(self.max_conc),
-            min_ctx: ctx.unwrap_or(0),
-            min_conc: max_conc.unwrap_or(0),
+            ctx: ctx.map_or(self.ctx, |c| c.min(CTX_MAX)),
+            max_conc: max_conc.map_or(self.max_conc, |c| c.min(MAX_CONC)),
+            min_ctx: ctx.map_or(0, |c| c.min(CTX_MAX)),
+            min_conc: max_conc.map_or(0, |c| c.min(MAX_CONC)),
             ..self
         }
     }
@@ -92,12 +95,13 @@ pub fn floor(extra_args: &[String]) -> u64 {
     PROMPT_FLOOR + if extra_args.iter().any(|a| a.starts_with("--reasoning-parser")) { REASONING_OUTPUT } else { PLAIN_OUTPUT }
 }
 
-pub fn card_floor(card: &toml::Value) -> u64 {
+pub fn card_reasoning(card: &toml::Value) -> bool {
     // Any engine's card says `reasoning = true` (install writes it); an SGLang card's own parser flag counts too, since goethe load --save changes it.
-    match card.get("reasoning").and_then(|v| v.as_bool()) {
-        Some(true) => PROMPT_FLOOR + REASONING_OUTPUT,
-        _ => floor(&crate::engines::sglang::card_extra_args(card)),
-    }
+    card.get("reasoning").and_then(|v| v.as_bool()) == Some(true) || crate::engines::sglang::card_extra_args(card).iter().any(|a| a.starts_with("--reasoning-parser"))
+}
+
+pub fn card_floor(card: &toml::Value) -> u64 {
+    PROMPT_FLOOR + if card_reasoning(card) { REASONING_OUTPUT } else { PLAIN_OUTPUT }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

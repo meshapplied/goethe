@@ -4,6 +4,7 @@ use crate::command::{Policy, TrustEntry};
 use serde::{Deserialize, Serialize};
 
 pub const STATE_SCHEMA: &str = "goethe.state.v1";
+pub const STATE_PROTO_CHECKS_ROUTED_KEYS: u32 = 2;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]

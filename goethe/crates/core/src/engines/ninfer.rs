@@ -61,7 +61,7 @@ pub fn ninfer_in(dir: &Path) -> Option<PathBuf> {
 }
 
 fn sha256_file(path: &Path) -> Result<String, String> {
-    crate::update::sha256_file(path).map_err(|e| format!("{}: {e}", path.display()))
+    crate::sha::sha256_file(path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 fn check_ninfer_with(path: &Path, mut hash: impl FnMut(&Path) -> Result<String, String>) -> Result<(), String> {
@@ -186,14 +186,14 @@ fn patch_ninfer_head(path: &Path) -> Result<PathBuf, String> {
     Ok(path.to_path_buf())
 }
 
-pub struct RequestDone {
+pub(crate) struct RequestDone {
     pub prefix_cache_hit_tokens: u64,
     pub prompt_tokens: u64,
     pub computed_prefill_tokens: u64,
     pub tool_call_count: u64,
 }
 
-pub fn last_request_done(path: &Path) -> Option<RequestDone> {
+pub(crate) fn last_request_done(path: &Path) -> Option<RequestDone> {
     // Last request_done in the tail of ninfer's jsonl. A short read skips a line cut in half.
     use std::io::{Read, Seek, SeekFrom};
     let mut file = std::fs::File::open(path).ok()?;
@@ -259,7 +259,7 @@ fn ninfer_command(spec: &EngineSpec) -> Result<Command, String> {
         return Err(format!("{}: {}", model.display(), ninfer_reject()));
     }
     let log_dir = spec.home.join("logs");
-    std::fs::create_dir_all(&log_dir).map_err(|e| format!("{}: {e}", log_dir.display()))?;
+    crate::nginx::private_dir(&log_dir, false)?;
     let request_log = log_dir.join(format!("{}.requests.jsonl", spec.instance_id));
     let mut cmd = Command::new(bin);
     cmd.arg(&model)

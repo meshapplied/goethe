@@ -436,6 +436,16 @@
           "help": "Kernel pack numerics, kept across restarts: invariant (the same output whatever else is batched; the pack's default) or tolerance (faster kernels within a bounded error where the pack has them). Only for models served with a kernel pack."
         },
         {
+          "id": "mem_fraction",
+          "kind": "flag",
+          "long": "mem-fraction",
+          "value_name": "F",
+          "value": "number",
+          "required": false,
+          "multiple": false,
+          "help": "Share of the memory this load may use on each of its cards, above 0 and at most 1 (such as 0.9), kept when goethe restarts it. Without it the load fills the free memory."
+        },
+        {
           "id": "save",
           "kind": "flag",
           "long": "save",
@@ -543,6 +553,67 @@
       ]
     },
     {
+      "path": "goethe attach",
+      "about": "Serve an engine goethe did not start (vLLM, SGLang, llama-server, Ollama) through the gateway, with goethe's keys, limits and metrics.",
+      "does": {
+        "risk": "change",
+        "needs": [],
+        "gives": [],
+        "confirms": false,
+        "terminal": false
+      },
+      "examples": [
+        "goethe attach ollama --url http://127.0.0.1:11434",
+        "goethe attach vllm --url http://127.0.0.1:8000"
+      ],
+      "args": [
+        {
+          "id": "name",
+          "kind": "positional",
+          "value_name": "NAME",
+          "value": "text",
+          "required": true,
+          "multiple": false,
+          "help": "A name for the engine; its models are served as NAME/model."
+        },
+        {
+          "id": "url",
+          "kind": "flag",
+          "long": "url",
+          "value_name": "URL",
+          "value": "text",
+          "required": true,
+          "multiple": false,
+          "help": "Its plain http address, on this machine or a private network: http://127.0.0.1:11434."
+        }
+      ]
+    },
+    {
+      "path": "goethe detach",
+      "about": "Take an attached engine off the gateway; the engine itself keeps running.",
+      "does": {
+        "risk": "change",
+        "needs": [],
+        "gives": [],
+        "confirms": false,
+        "terminal": false
+      },
+      "examples": [
+        "goethe detach ollama"
+      ],
+      "args": [
+        {
+          "id": "name",
+          "kind": "positional",
+          "value_name": "NAME",
+          "value": "text",
+          "required": true,
+          "multiple": false,
+          "help": "The name it was attached under, as goethe ps lists it."
+        }
+      ]
+    },
+    {
       "path": "goethe run",
       "about": "Try a model by hand: a chat screen on a terminal without INPUT, else one reply, an embedding summary or an audio file's transcript. Loads an installed model that is not loaded and unloads it again.",
       "does": {
@@ -591,6 +662,50 @@
           "required": false,
           "multiple": false,
           "help": "Show the model's reasoning (dimmed) with the answer."
+        }
+      ]
+    },
+    {
+      "path": "goethe launch",
+      "about": "Run a coding agent (claude, codex or opencode), or any command after --, on a loaded model.",
+      "does": {
+        "risk": "change",
+        "needs": [
+          "daemon",
+          "loaded"
+        ],
+        "gives": [],
+        "confirms": false,
+        "terminal": true
+      },
+      "examples": [
+        "goethe launch claude MODEL"
+      ],
+      "args": [
+        {
+          "id": "words",
+          "kind": "positional",
+          "value_name": "[AGENT] [MODEL]",
+          "value": "installed_model",
+          "required": false,
+          "multiple": true,
+          "help": "claude, codex or opencode, then the loaded model (alias or id); leave AGENT out to run a command after --."
+        },
+        {
+          "id": "keep_agent_traffic",
+          "kind": "flag",
+          "long": "keep-agent-traffic",
+          "required": false,
+          "multiple": false,
+          "help": "Leave the agent's own telemetry, error reports and update checks on."
+        },
+        {
+          "id": "rest",
+          "kind": "trailing",
+          "value_name": "REST",
+          "required": false,
+          "multiple": true,
+          "help": "Arguments for the agent, or the command to run when no agent is named."
         }
       ]
     },
@@ -1772,6 +1887,23 @@
       ],
       "args": [
         {
+          "id": "model",
+          "kind": "positional",
+          "value_name": "MODEL",
+          "value": "text",
+          "required": false,
+          "multiple": false,
+          "help": "Print one block for this model: its kernel pack for this GPU, tier, and fit."
+        },
+        {
+          "id": "deep",
+          "kind": "flag",
+          "long": "deep",
+          "required": false,
+          "multiple": false,
+          "help": "Run one CUDA kernel in the engine's Python environment (skipped with no GPU or no engine layer)."
+        },
+        {
           "id": "public",
           "kind": "flag",
           "long": "public",
@@ -1810,6 +1942,24 @@
           "required": false,
           "multiple": false,
           "help": "Emit JSON."
+        },
+        {
+          "id": "explain",
+          "kind": "flag",
+          "long": "explain",
+          "value_name": "CODE",
+          "value": "text",
+          "required": false,
+          "multiple": false,
+          "help": "Print what an error code means and the next step, e.g. MODEL_FIT."
+        },
+        {
+          "id": "report",
+          "kind": "flag",
+          "long": "report",
+          "required": false,
+          "multiple": false,
+          "help": "Print a redacted block to paste when asking for help: error codes, versions, GPU, the last 20 errors."
         }
       ]
     },
@@ -1849,7 +1999,7 @@
           "long": "allow-downgrade",
           "required": false,
           "multiple": false,
-          "help": "Install the published goethe and goethed even if older than this build (a build ahead of the release otherwise keeps its binaries)."
+          "help": "Install a published release older than what is installed: goethe and goethed, nginx, the ask model and SGLang (otherwise each older one is kept and named)."
         }
       ],
       "commands": [
@@ -1985,170 +2135,6 @@
       },
       "examples": [
         "goethe logout"
-      ]
-    },
-    {
-      "path": "goethe remote",
-      "about": "Which console changes this node accepts, and the passkeys allowed to sign them; every kind is off until allowed here.",
-      "does": {
-        "risk": "read",
-        "needs": [],
-        "gives": [],
-        "confirms": false,
-        "terminal": false
-      },
-      "commands": [
-        {
-          "path": "goethe remote allow",
-          "about": "Accept signed console commands of this kind: change, network, keys, update, destructive or trust.",
-          "does": {
-            "risk": "network",
-            "needs": [],
-            "gives": [],
-            "confirms": false,
-            "terminal": false
-          },
-          "examples": [
-            "goethe remote allow change"
-          ],
-          "args": [
-            {
-              "id": "kind",
-              "kind": "positional",
-              "value_name": "KIND",
-              "value": "choice",
-              "required": true,
-              "multiple": false,
-              "possible_values": [
-                "change",
-                "network",
-                "keys",
-                "update",
-                "destructive",
-                "trust"
-              ],
-              "help": "The kind of change: change (load, unload, GPUs), network, keys, update, destructive or trust (pin passkeys)."
-            }
-          ]
-        },
-        {
-          "path": "goethe remote deny",
-          "about": "Refuse console commands of this kind again.",
-          "does": {
-            "risk": "change",
-            "needs": [],
-            "gives": [],
-            "confirms": false,
-            "terminal": false
-          },
-          "examples": [
-            "goethe remote deny change"
-          ],
-          "args": [
-            {
-              "id": "kind",
-              "kind": "positional",
-              "value_name": "KIND",
-              "value": "choice",
-              "required": true,
-              "multiple": false,
-              "possible_values": [
-                "change",
-                "network",
-                "keys",
-                "update",
-                "destructive",
-                "trust"
-              ],
-              "help": "The kind of change: change, network, keys, update, destructive or trust."
-            }
-          ]
-        },
-        {
-          "path": "goethe remote status",
-          "about": "Each kind on or off, and the pinned passkeys.",
-          "does": {
-            "risk": "read",
-            "needs": [],
-            "gives": [],
-            "confirms": false,
-            "terminal": false
-          }
-        },
-        {
-          "path": "goethe remote trust",
-          "about": "The passkeys this node trusts: list, add one from a pairing string, or remove one.",
-          "does": {
-            "risk": "read",
-            "needs": [],
-            "gives": [],
-            "confirms": false,
-            "terminal": false
-          },
-          "commands": [
-            {
-              "path": "goethe remote trust list",
-              "about": "The pinned passkeys: key id, user, cap and fingerprint.",
-              "does": {
-                "risk": "read",
-                "needs": [],
-                "gives": [],
-                "confirms": false,
-                "terminal": false
-              }
-            },
-            {
-              "path": "goethe remote trust add",
-              "about": "Pin a passkey from the pairing string the console shows; its signature is checked first.",
-              "does": {
-                "risk": "network",
-                "needs": [],
-                "gives": [],
-                "confirms": false,
-                "terminal": false
-              },
-              "examples": [
-                "goethe remote trust add <pairing>"
-              ],
-              "args": [
-                {
-                  "id": "pairing",
-                  "kind": "positional",
-                  "value_name": "PAIRING",
-                  "value": "text",
-                  "required": true,
-                  "multiple": false,
-                  "help": "The pairing string from the console."
-                }
-              ]
-            },
-            {
-              "path": "goethe remote trust remove",
-              "about": "Stop trusting a pinned passkey.",
-              "does": {
-                "risk": "change",
-                "needs": [],
-                "gives": [],
-                "confirms": false,
-                "terminal": false
-              },
-              "examples": [
-                "goethe remote trust remove <key-id>"
-              ],
-              "args": [
-                {
-                  "id": "key_id",
-                  "kind": "positional",
-                  "value_name": "KEY_ID",
-                  "value": "trust_key",
-                  "required": true,
-                  "multiple": false,
-                  "help": "The key id, as goethe remote trust list shows it."
-                }
-              ]
-            }
-          ]
-        }
       ]
     },
     {

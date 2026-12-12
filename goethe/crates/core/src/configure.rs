@@ -460,9 +460,15 @@ pub fn apply_access(opts: &ApiOpts) -> Result<String, String> {
     let port = nginx::public_port_u16(&goethe_home());
     let host = match bound.as_str() {
         "0.0.0.0" => crate::client::link::lookup_public_ip(&goethe_home()).map_or_else(|_| "<this machine's address>".to_string(), |ip| ip.to_string()),
-        _ => bound,
+        _ => bound.clone(),
     };
-    Ok(format!("https://{host}:{port}/v1"))
+    Ok(api_url(&bound, &host, port))
+}
+
+fn api_url(bound: &str, host: &str, port: u16) -> String {
+    // The scheme of the address the URL names (plain HTTP on loopback, else TLS); a placeholder host follows the bind.
+    let scheme = host.parse::<std::net::IpAddr>().or_else(|_| bound.parse()).map_or("https", crate::nginx::scheme_for);
+    format!("{scheme}://{host}:{port}/v1")
 }
 
 pub fn run_api(opts: ApiOpts) -> Result<(), String> {
@@ -475,6 +481,13 @@ pub fn run_api(opts: ApiOpts) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_api_url_is_plain_http_only_on_a_loopback_bind() {
+        assert_eq!(api_url("127.0.0.1", "127.0.0.1", 8443), "http://127.0.0.1:8443/v1");
+        assert_eq!(api_url("100.64.1.7", "100.64.1.7", 8443), "https://100.64.1.7:8443/v1");
+        assert_eq!(api_url("0.0.0.0", "203.0.113.5", 8443), "https://203.0.113.5:8443/v1");
+    }
 
     fn addr(name: &str, ip: &str, prefix: u8) -> InterfaceAddr {
         InterfaceAddr { name: name.to_string(), ip: ip.parse().unwrap(), prefix }

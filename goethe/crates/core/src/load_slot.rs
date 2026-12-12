@@ -46,9 +46,9 @@ pub fn begin_slot_load(slot_key: &str) -> Arc<AtomicBool> {
     flag
 }
 
-pub struct SlotInFlight(String);
+pub(crate) struct SlotInFlight(String);
 
-pub fn slot_in_flight(slot_key: &str) -> SlotInFlight {
+pub(crate) fn slot_in_flight(slot_key: &str) -> SlotInFlight {
     // Count a startup thread against its slot until the guard drops, even when the thread panics.
     let g = slots().lock().unwrap_or_else(|e| e.into_inner());
     if let Some(s) = g.get(slot_key) {
@@ -61,7 +61,7 @@ impl Drop for SlotInFlight {
     fn drop(&mut self) {
         let g = slots().lock().unwrap_or_else(|e| e.into_inner());
         if let Some(s) = g.get(&self.0) {
-            if s.in_flight.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)) == Ok(1) {
+            if s.in_flight.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)) == Ok(1) {
                 let (lock, cv) = &*s.done;
                 lock.lock().unwrap_or_else(|e| e.into_inner()).clone_from(&true);
                 cv.notify_all();

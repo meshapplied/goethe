@@ -572,6 +572,7 @@ struct Menu {
     note: Option<String>,
     ask_run: Option<Box<dyn Fn() -> (String, bool)>>,
     ask_line: Option<String>,
+    update_line: Option<String>,
 }
 
 const INSTALL_FIRST: &str = "(install a model first)";
@@ -631,6 +632,10 @@ impl Page for Menu {
             out.push(format!("  {}", paint(h, Color::Bold)));
             out.push(String::new());
         }
+        if let Some(line) = &self.update_line {
+            out.push(format!("  {}", gray(line)));
+            out.push(String::new());
+        }
         let side = self.side.as_ref();
         let focused = side.is_some_and(|s| s.focused);
         let start = out.len();
@@ -655,7 +660,7 @@ impl Page for Menu {
             });
         }
         if let Some(s) = side {
-            let example = if focused && s.kind == Side::Schemas { crate::api_schema::example(crate::api_schema::NAMES[s.at], &s.base, crate::api_schema::MODEL, crate::api_schema::KEY) } else { Vec::new() };
+            let example = if focused && s.kind == Side::Schemas { crate::api_schema::example(crate::api_schema::NAMES[s.at], &s.base, crate::api_schema::MODEL, crate::api_schema::KEY, None) } else { Vec::new() };
             let rows = match &self.gpus {
                 Some(g) => g.lines(),
                 None => side_rows(s, self.job.as_ref()),
@@ -805,7 +810,7 @@ impl Page for SchemaPage {
             .map(|(i, n)| if i == self.at { format!("{} {}", sgr(&hl(), "\u{27a4}"), sgr(&hl(), n)) } else { format!("  {n}") })
             .collect();
         columns(&mut out, start, 0, &names, &[]);
-        example_below(&mut out, 4, &crate::api_schema::example(crate::api_schema::NAMES[self.at], &self.base, crate::api_schema::MODEL, crate::api_schema::KEY));
+        example_below(&mut out, 4, &crate::api_schema::example(crate::api_schema::NAMES[self.at], &self.base, crate::api_schema::MODEL, crate::api_schema::KEY, None));
         screen(out, width, height, gray("\u{2191}\u{2193} move   \u{2190} back"))
     }
 
@@ -847,6 +852,7 @@ fn main_menu() -> Menu {
         job: None,
         gpus: None,
         note: None,
+        update_line: crate::update::cached_line(&crate::paths::goethe_home()),
         ask_run: None,
         ask_line: None,
     }
@@ -870,6 +876,7 @@ fn access_menu() -> Menu {
         job: None,
         gpus: None,
         note: None,
+        update_line: None,
         ask_run: None,
         ask_line: None,
     }
@@ -1728,7 +1735,7 @@ impl SharePage {
                     false,
                 );
             }
-            Err(e) => self.say(e, true),
+            Err(e) => self.say(crate::errcode::coded(crate::errcode::Code::ShareOpen, e), true),
         }
     }
 

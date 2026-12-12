@@ -213,7 +213,7 @@ fn spawn(home: &Path, port_env: bool) -> Result<(), String> {
         .chain(beside_cli)
         .find(|p| p.is_file())
         .unwrap_or_else(|| home.join("bin/goethed"));
-    fs::create_dir_all(home.join("logs")).map_err(|e| e.to_string())?;
+    crate::nginx::private_dir(&home.join("logs"), false).map_err(|e| e.to_string())?;
     let log = fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -254,7 +254,7 @@ pub fn systemctl_restart_args() -> Option<Vec<String>> {
 }
 
 #[cfg(target_os = "macos")]
-pub mod launchd {
+mod launchd {
     // macOS: a LaunchAgent starts goethed at login and after a crash; engines outlive it (AbandonProcessGroup).
     use super::*;
 
@@ -323,7 +323,7 @@ pub mod launchd {
         }
         let path = plist_path();
         fs::create_dir_all(path.parent().unwrap_or(Path::new("/"))).map_err(|e| e.to_string())?;
-        fs::create_dir_all(home.join("logs")).map_err(|e| e.to_string())?;
+        crate::nginx::private_dir(&home.join("logs"), false).map_err(|e| e.to_string())?;
         let fresh = fs::read_to_string(&path).ok().as_deref() != Some(plist_text(home).as_str());
         if fresh {
             fs::write(&path, plist_text(home)).map_err(|e| format!("write {}: {e}", path.display()))?;
@@ -451,7 +451,7 @@ fn unit_owner(path: &Path, home: &Path) -> UnitOwner {
     }
 }
 
-pub fn unit_text_home(text: &str) -> Option<PathBuf> {
+fn unit_text_home(text: &str) -> Option<PathBuf> {
     // The GOETHE_HOME a unit pins in its Environment= lines.
     text.lines()
         .filter_map(|l| l.trim().strip_prefix("Environment="))
@@ -530,11 +530,12 @@ fn systemd_quote(s: &str) -> String {
     format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
-pub fn unit_text(home: &Path, wanted_by: &str) -> String {
-    // Unit with quoted paths, % doubled so systemd expands no specifier, and the installer's goethe.env (the whole EnvironmentFile value is the path, systemd takes no quotes there); goethed stops its own engines, so KillMode=process.
+fn unit_text(home: &Path, wanted_by: &str) -> String {
+    // Unit with quoted paths, % doubled so systemd expands no specifier, and the installer's goethe.env (the whole EnvironmentFile value is the path, systemd takes no quotes there); goethed stops its own engines, so KillMode=process. The root unit also gets no privilege gain, a private /tmp and read-only /usr and /etc (user units may lack the namespaces these need).
     let h = home.display().to_string().replace('%', "%%");
+    let hardening = if wanted_by == "multi-user.target" { "NoNewPrivileges=yes\nPrivateTmp=yes\nProtectSystem=full\n" } else { "" };
     format!(
-        "[Unit]\nDescription=Goethe control plane daemon\nAfter=network-online.target\nWants=network-online.target\n\n[Service]\nType=simple\nEnvironment={}\nEnvironmentFile=-{h}/goethe.env\nExecStart={}\nKillMode=process\nRestart=on-failure\nRestartSec=3\n\n[Install]\nWantedBy={wanted_by}\n",
+        "[Unit]\nDescription=Goethe control plane daemon\nAfter=network-online.target\nWants=network-online.target\n\n[Service]\nType=simple\nEnvironment={}\nEnvironmentFile=-{h}/goethe.env\nExecStart={}\nKillMode=process\nRestart=on-failure\nRestartSec=3\n{hardening}\n[Install]\nWantedBy={wanted_by}\n",
         systemd_quote(&format!("GOETHE_HOME={h}")),
         systemd_quote(&format!("{h}/bin/goethed")),
     )
@@ -563,7 +564,7 @@ pub fn label_programs(home: &Path) {
     }
 }
 
-pub fn cron_line(home: &Path) -> String {
+fn cron_line(home: &Path) -> String {
     let h = home.display().to_string();
     let line = format!(
         "@reboot GOETHE_HOME={} {} >>{} 2>&1",
@@ -646,7 +647,7 @@ fn cron_line_is_for(line: &str, home: &Path) -> bool {
     line.contains(&quoted) || line.contains(&format!("GOETHE_HOME={h} "))
 }
 
-pub fn strip_cron_entry(text: &str, home: &Path) -> Option<String> {
+fn strip_cron_entry(text: &str, home: &Path) -> Option<String> {
     // Drop our marker and the entry after it, only for this GOETHE_HOME.
     let lines: Vec<&str> = text.lines().collect();
     let mut kept = Vec::new();
@@ -727,6 +728,9 @@ mod tests {
         let pct = unit_text(Path::new("/srv/50%/.goethe"), "default.target");
         assert!(pct.contains("Environment=\"GOETHE_HOME=/srv/50%%/.goethe\"") && pct.contains("EnvironmentFile=-/srv/50%%/.goethe/goethe.env"));
         assert_eq!(unit_text_home(&pct).as_deref(), Some(Path::new("/srv/50%/.goethe")), "a doubled % reads back as the home");
+        let hardened = ["NoNewPrivileges=yes", "PrivateTmp=yes", "ProtectSystem=full"];
+        assert!(hardened.iter().all(|l| unit_text(home, "multi-user.target").contains(&format!("\n{l}\n"))), "the root unit is hardened");
+        assert!(!hardened.iter().any(|l| unit.contains(l)), "a user unit stays plain");
         let cron = cron_line(Path::new("/srv/50%/.goethe"));
         assert_eq!(
             cron,

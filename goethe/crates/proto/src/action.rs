@@ -8,25 +8,30 @@ const MINUTE_MS: u64 = 60_000;
 const SHARE_MIN_S: u64 = 60;
 const SHARE_MAX_S: u64 = 7 * 86_400;
 
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
+    Read,
     Change,
     Network,
     Keys,
+    Data,
     Update,
     Destructive,
     Trust,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 6] = [Kind::Change, Kind::Network, Kind::Keys, Kind::Update, Kind::Destructive, Kind::Trust];
+    pub const ALL: [Kind; 8] = [Kind::Read, Kind::Change, Kind::Network, Kind::Keys, Kind::Data, Kind::Update, Kind::Destructive, Kind::Trust];
 
     pub fn name(self) -> &'static str {
         match self {
+            Kind::Read => "read",
             Kind::Change => "change",
             Kind::Network => "network",
             Kind::Keys => "keys",
+            Kind::Data => "data",
             Kind::Update => "update",
             Kind::Destructive => "destructive",
             Kind::Trust => "trust",
@@ -38,6 +43,7 @@ impl Kind {
     }
 }
 
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "action", content = "args")]
 pub enum Action {
@@ -73,8 +79,23 @@ pub enum Action {
     TrustAdd(TrustAdd),
     #[serde(rename = "trust.remove")]
     TrustRemove(KeyRef),
+    #[serde(rename = "status.read")]
+    StatusRead(Empty),
+    #[serde(rename = "logs.read")]
+    LogsRead(LogsRead),
 }
 
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LogsRead {
+    pub target: String,
+    pub lines: u32,
+}
+
+const LOG_LINES_MAX: u32 = 2000;
+
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ModelInstall {
@@ -85,6 +106,7 @@ pub struct ModelInstall {
     pub quant: Option<String>,
 }
 
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Numerics {
@@ -107,6 +129,33 @@ impl Numerics {
     }
 }
 
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "f64", into = "f64")]
+pub struct MemFraction(f64);
+
+impl Eq for MemFraction {}
+
+impl TryFrom<f64> for MemFraction {
+    type Error = String;
+
+    fn try_from(f: f64) -> Result<Self, String> {
+        // The share of each GPU's memory a load may fill: above 0 and at most 1 (NaN fails both).
+        if f > 0.0 && f <= 1.0 {
+            Ok(MemFraction(f))
+        } else {
+            Err(format!("memory fraction {f} is out of range: give a number above 0 and at most 1, such as 0.9"))
+        }
+    }
+}
+
+impl From<MemFraction> for f64 {
+    fn from(f: MemFraction) -> f64 {
+        f.0
+    }
+}
+
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ModelLoad {
@@ -121,26 +170,32 @@ pub struct ModelLoad {
     pub tp: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub numerics: Option<Numerics>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mem_fraction: Option<MemFraction>,
 }
 
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ModelUnload {
     pub instance_id: String,
 }
 
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ModelRef {
     pub model_id: String,
 }
 
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Gpus {
     pub gpus: Vec<u32>,
 }
 
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct KeyCreate {
@@ -153,12 +208,14 @@ pub struct KeyCreate {
     pub prefix: String,
 }
 
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct KeyRef {
     pub key_id: String,
 }
 
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct KeyRotate {
@@ -167,6 +224,7 @@ pub struct KeyRotate {
     pub prefix: String,
 }
 
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ExposeMode {
@@ -175,6 +233,7 @@ pub enum ExposeMode {
     Public,
 }
 
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Expose {
@@ -183,6 +242,7 @@ pub struct Expose {
     pub address: Option<String>,
 }
 
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Allow {
@@ -192,6 +252,7 @@ pub struct Allow {
     pub remove: Option<Vec<String>>,
 }
 
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Share {
@@ -200,21 +261,26 @@ pub struct Share {
     pub ttl_s: u64,
 }
 
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Update {
     pub version: String,
 }
 
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Empty {}
 
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TrustAdd {
     pub key_id: String,
     pub public_key: String,
+    #[serde(default, skip_serializing_if = "crate::KeyKind::is_passkey")]
+    pub kind: crate::KeyKind,
     pub user_id: String,
     pub cap: Kind,
 }
@@ -223,6 +289,8 @@ impl Action {
     pub fn kind_of(name: &str) -> Option<Kind> {
         // The kind of change an action name belongs to; None for a name outside the catalog.
         Some(match name {
+            "status.read" => Kind::Read,
+            "logs.read" => Kind::Data,
             "model.install" | "model.load" | "model.unload" | "gpu.allow" | "gpu.deny" => Kind::Change,
             "api.expose" | "api.allow" | "api.share" => Kind::Network,
             "api.key.create" | "api.key.rotate" | "api.key.revoke" => Kind::Keys,
@@ -265,6 +333,8 @@ impl Action {
             Action::UpdateRollback(_) => "goethe.update.rollback",
             Action::TrustAdd(_) => "trust.add",
             Action::TrustRemove(_) => "trust.remove",
+            Action::StatusRead(_) => "status.read",
+            Action::LogsRead(_) => "logs.read",
         }
     }
 
@@ -283,7 +353,8 @@ impl Action {
             Action::KeyCreate(a) => !a.name.is_empty() && key_hash_valid(&a.key_hash) && prefix_valid(&a.prefix),
             Action::KeyRevoke(a) | Action::TrustRemove(a) => !a.key_id.is_empty(),
             Action::KeyRotate(a) => !a.key_id.is_empty() && key_hash_valid(&a.key_hash) && prefix_valid(&a.prefix),
-            Action::Expose(_) | Action::UpdateRollback(_) => true,
+            Action::Expose(_) | Action::UpdateRollback(_) | Action::StatusRead(_) => true,
+            Action::LogsRead(a) => !a.target.is_empty() && (1..=LOG_LINES_MAX).contains(&a.lines),
             Action::Allow(a) => a.add.as_deref().unwrap_or_default().iter().all(|c| !everyone(c)),
             Action::Share(a) => {
                 !a.keys.is_empty()
@@ -325,9 +396,25 @@ mod tests {
     }
 
     #[test]
+    fn the_catalog_schema_is_current() {
+        // The console validates arguments against this file before a tap (the node validates again); it is generated from the typed catalog.
+        let schema = serde_json::to_value(schemars::schema_for!(Action)).unwrap();
+        let names: Vec<String> = schema["oneOf"].as_array().unwrap().iter().map(|v| v["properties"]["action"]["const"].as_str().unwrap().to_string()).collect();
+        let kinds: serde_json::Map<String, Value> = names.iter().map(|n| (n.clone(), json!(Action::kind_of(n).unwrap().name()))).collect();
+        let doc = json!({"comment": "Generated by goethe-proto: GOETHE_WRITE_CATALOG_SCHEMA=1 cargo test -p goethe-proto catalog_schema", "kinds": kinds, "schema": schema});
+        let want = serde_json::to_string_pretty(&doc).unwrap() + "\n";
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("catalog.schema.json");
+        if std::env::var_os("GOETHE_WRITE_CATALOG_SCHEMA").is_some() {
+            std::fs::write(&path, &want).unwrap();
+        }
+        assert!(std::fs::read_to_string(&path).unwrap_or_default() == want, "catalog.schema.json is out of date; refresh it with: GOETHE_WRITE_CATALOG_SCHEMA=1 cargo test -p goethe-proto catalog_schema");
+        assert_eq!(names.len(), kinds.len(), "one schema entry per action");
+    }
+
+    #[test]
     fn every_catalog_example_parses_with_its_kind_and_round_trips() {
         let good = entries(include_str!("../fixtures/actions.json"));
-        assert_eq!(good.len(), 17);
+        assert_eq!(good.len(), 20);
         for (name, args) in good {
             let action = Action::parse(&name, &args).unwrap_or_else(|| panic!("{name} should parse"));
             assert_eq!(action.name(), name);
@@ -358,5 +445,8 @@ mod tests {
             assert_eq!((serde_json::to_value(n).unwrap(), Numerics::parse(n.name())), (json!(n.name()), Some(n)));
         }
         assert_eq!(Numerics::parse("fast"), None);
+        for (f, ok) in [(0.0, false), (f64::MIN_POSITIVE, true), (0.9, true), (1.0, true), (1.0 + f64::EPSILON, false), (-0.5, false), (f64::NAN, false)] {
+            assert_eq!(MemFraction::try_from(f).is_ok(), ok, "{f}");
+        }
     }
 }

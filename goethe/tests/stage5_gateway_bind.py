@@ -53,7 +53,8 @@ def _master(home: Path) -> int:
 
 
 def _answers(addr: str, port: int) -> bool:
-    return http_get(f"https://{addr}:{port}/health", timeout=3)[0] != 0
+    """Whether the gateway answers on addr, by plain HTTP (a loopback bind) or TLS (any other bind)."""
+    return any(http_get(f"{scheme}://{addr}:{port}/health", timeout=3)[0] != 0 for scheme in ("http", "https"))
 
 
 class Bind:

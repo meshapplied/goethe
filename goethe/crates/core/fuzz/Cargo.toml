@@ -1,0 +1,35 @@
+# cargo-fuzz harnesses for the core crate's untrusted-input parsers (pack index, signed commands).
+[workspace]
+
+[package]
+name = "goethe-core-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+serde_json = "1"
+
+[dependencies.goethe-core]
+path = ".."
+
+[dependencies.goethe-proto]
+path = "../../proto"
+
+[[bin]]
+name = "pack_index"
+path = "fuzz_targets/pack_index.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "signed_command"
+path = "fuzz_targets/signed_command.rs"
+test = false
+doc = false
+bench = false

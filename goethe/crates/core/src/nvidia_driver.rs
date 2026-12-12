@@ -5,6 +5,8 @@ use std::path::Path;
 
 pub const DRIVER_MIN: u32 = 580;
 const BLACKWELL_FIRST_DEVICE_ID: u16 = 0x2900;
+const LINUX_LIBCUDA: [&str; 4] = ["/usr/lib/x86_64-linux-gnu/libcuda.so.1", "/usr/lib/aarch64-linux-gnu/libcuda.so.1", "/usr/lib64/libcuda.so.1", "/usr/lib/libcuda.so.1"];
+const WSL_LINUX_DRIVER: &str = "a Linux NVIDIA driver is installed inside WSL and shadows the Windows one: remove it (sudo apt remove --purge '^nvidia-.*' '^libnvidia-.*'), then run wsl --shutdown on Windows";
 const WSL_FIX: &str = "WSL gets the GPU from the Windows NVIDIA driver: install or update it on Windows (580 or newer), then run wsl --shutdown and reopen WSL; never install a Linux NVIDIA driver inside WSL";
 const INSTALLER: &str = "rerun the Goethe installer, which offers to install it,";
 
@@ -13,6 +15,7 @@ pub struct Probe {
     pub pci_gpus: Vec<String>,
     pub assigned_gpus: Vec<String>,
     pub wsl: bool,
+    pub wsl_linux_driver: bool,
     pub blackwell_or_newer: bool,
     pub module_version: Option<String>,
     pub open_module: bool,
@@ -73,6 +76,7 @@ pub fn probe() -> Probe {
         pci_gpus: devices.into_iter().map(|(addr, _)| addr).collect(),
         assigned_gpus,
         wsl: crate::host::is_wsl(&crate::host::sysroot()),
+        wsl_linux_driver: crate::host::is_wsl(&crate::host::sysroot()) && LINUX_LIBCUDA.iter().any(|p| Path::new(p).exists()),
         module_version: module_version(&version_text),
         open_module: version_text.contains("Open Kernel Module"),
         device_nodes: Path::new("/dev/nvidiactl").exists(),
@@ -114,6 +118,9 @@ fn install_command(distro: &str) -> &'static str {
 
 pub fn diagnose(p: &Probe) -> Option<String> {
     // None when the driver looks usable; otherwise the first blocker with what to do about it.
+    if p.wsl && p.wsl_linux_driver {
+        return Some(WSL_LINUX_DRIVER.to_string());
+    }
     if p.wsl {
         return (!p.libcuda || !p.libnvml).then(|| WSL_FIX.to_string());
     }
@@ -210,6 +217,7 @@ mod tests {
             pci_gpus: vec!["0000:01:00.0".into()],
             assigned_gpus: vec!["0000:01:00.0".into()],
             wsl: false,
+            wsl_linux_driver: false,
             blackwell_or_newer: false,
             module_version: Some("580.82.07".into()),
             open_module: true,
@@ -275,6 +283,7 @@ mod tests {
         let wsl = Probe { wsl: true, pci_gpus: vec![], assigned_gpus: vec![], module_version: None, device_nodes: false, ..ready() };
         assert_eq!(diagnose(&wsl), None);
         assert!(diagnose(&Probe { libcuda: false, ..wsl.clone() }).unwrap().contains("Windows NVIDIA driver"));
+        assert!(diagnose(&Probe { wsl_linux_driver: true, ..wsl.clone() }).unwrap().contains("Linux NVIDIA driver is installed inside WSL"));
         assert_eq!(unstarted(&wsl, &[]), None);
         assert_eq!(device_minor("Model: \t NVIDIA\nDevice Minor: \t 2\nBus Type: PCIe"), Some(2));
     }

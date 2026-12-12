@@ -160,12 +160,17 @@ pub struct ResolvedKey {
     pub expires_at: Option<String>,
     pub model_scope: Option<String>,
     pub is_admin: bool,
+    pub workspace_cluster: Option<String>,
 }
 
 pub fn key_expired(expires_at: &Option<String>) -> bool {
+    // A node key expires after its day (YYYY-MM-DD); a workspace key at its second (RFC 3339).
     let Some(raw) = expires_at.as_ref().filter(|s| !s.is_empty()) else {
         return false;
     };
+    if let Ok(t) = chrono::DateTime::parse_from_rfc3339(raw) {
+        return chrono::Utc::now() >= t;
+    }
     let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
     today.as_str() > raw.as_str()
 }
@@ -180,8 +185,11 @@ pub fn model_allowed(scope: &Option<String>, model: &str) -> bool {
 }
 
 pub fn parse_expires(raw: &str) -> Result<String, String> {
-    // "30d" (days from now) or a real calendar date YYYY-MM-DD.
+    // "30d" (days from now), a real calendar date YYYY-MM-DD, or an exact RFC 3339 instant.
     let s = raw.trim();
+    if let Ok(t) = chrono::DateTime::parse_from_rfc3339(s) {
+        return Ok(t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true));
+    }
     if let Some(days) = s.strip_suffix('d') {
         let dt = days
             .parse::<i64>()
@@ -310,6 +318,28 @@ pub fn key_set_limits(key_id: &str, rpm: i64, expires: Option<&str>) -> Result<(
         return Err(format!("key {key_id} not found"));
     }
     Ok(())
+}
+
+pub struct EphemeralKey {
+    home: std::path::PathBuf,
+    pub key_id: String,
+    pub token: String,
+}
+
+impl EphemeralKey {
+    pub fn create(home: &Path, name: &str, model: &str, ttl_hours: i64) -> Result<EphemeralKey, String> {
+        let until = (chrono::Utc::now() + chrono::Duration::hours(ttl_hours)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        let (key_id, token) = create_key(home, name, Some(0), Some(&until), Some(model), false)?;
+        Ok(EphemeralKey { home: home.to_path_buf(), key_id, token })
+    }
+}
+
+impl Drop for EphemeralKey {
+    fn drop(&mut self) {
+        if let Err(e) = revoke_key(&self.home, &self.key_id) {
+            eprintln!("warning: could not revoke key {}: {e} (goethe api keys revoke {})", self.key_id, self.key_id);
+        }
+    }
 }
 
 pub fn key_revoke(key_id: &str) -> Result<(), String> {
@@ -571,5 +601,51 @@ mod tests {
             assert!(parse_expires(bad).is_err(), "{bad} is refused, not a panic or a key that expired already");
         }
         assert_eq!(parse_expires("2030-01-31").unwrap(), "2030-01-31");
+    }
+
+    use proptest::{prop_assert, prop_assert_eq, proptest};
+
+    proptest! {
+        #[test]
+        fn model_allowed_never_panics_on_arbitrary_scope_and_model(scope in "[a-zA-Z0-9,/_.: -]{0,80}", model in "[a-zA-Z0-9,/_.: -]{0,40}") {
+            // The key-scope check runs on every request with attacker-chosen model ids; it must only ever answer, never panic.
+            let _ = model_allowed(&Some(scope), &model);
+        }
+
+        #[test]
+        fn model_allowed_is_exactly_membership_in_the_comma_list(a in "[a-z0-9]{1,10}", b in "[a-z0-9]{1,10}", c in "[a-z0-9]{1,10}") {
+            // An unscoped key (None or empty scope) allows everything; a scoped key allows exactly the listed models, nothing adjacent.
+            prop_assert!(model_allowed(&None, &a));
+            prop_assert!(model_allowed(&Some(String::new()), &a));
+            let scope = Some(format!("{a},{b}"));
+            prop_assert!(model_allowed(&scope, &a));
+            prop_assert!(model_allowed(&scope, &b));
+            if a != c && b != c {
+                prop_assert!(!model_allowed(&scope, &c), "a model outside the scoped list must never be allowed");
+            }
+        }
+
+        #[test]
+        fn canonical_cidr_never_panics_on_arbitrary_text(raw in ".{0,64}") {
+            // canonical_cidr never panics on any input string, including adversarial ones from a config file or an API request.
+            let _ = canonical_cidr(&raw);
+        }
+
+        #[test]
+        fn canonical_cidr_is_idempotent(a in 0u32..=255, b in 0u32..=255, c in 0u32..=255, d in 0u32..=255, prefix in 0u32..=32) {
+            // Any address accepted with a prefix in range canonicalizes to a fixed point: running it again changes nothing.
+            let raw = format!("{a}.{b}.{c}.{d}/{prefix}");
+            if let Ok(once) = canonical_cidr(&raw) {
+                let twice = canonical_cidr(&once).expect("a canonical form must re-parse");
+                prop_assert_eq!(once, twice);
+            }
+        }
+
+        #[test]
+        fn canonical_cidr_refuses_oversized_v4_prefix(a in 0u32..=255, b in 0u32..=255, c in 0u32..=255, d in 0u32..=255, prefix in 33u32..=999) {
+            // A prefix above the address family's width is always refused, never silently clamped to a wider (more permissive) network.
+            let raw = format!("{a}.{b}.{c}.{d}/{prefix}");
+            prop_assert!(canonical_cidr(&raw).is_err());
+        }
     }
 }

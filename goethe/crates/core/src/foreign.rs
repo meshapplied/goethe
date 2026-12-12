@@ -14,6 +14,7 @@ pub struct GpuLive {
     pub name: String,
     pub compute_capability: String,
     pub free_mb: u64,
+    pub total_mb: u64,
     pub procs: Vec<(i32, u64)>,
 }
 
@@ -50,27 +51,26 @@ fn device_procs(dev: &Device) -> Vec<(i32, u64)> {
 
 #[cfg_attr(target_os = "macos", allow(unreachable_code))]
 pub fn snapshot() -> Result<Vec<GpuLive>, String> {
-    // One pass over every GPU: name, compute capability, live free VRAM (unified memory aware) and its processes.
+    // One pass over every GPU NVML can read (one in an error state is left out, not fatal): name, compute capability, live free VRAM (unified memory aware) and its processes.
     #[cfg(target_os = "macos")]
     {
         // macOS shows no per-process GPU use, so a Mac's one GPU lists no processes.
         let g = crate::apple::gpu(&[]);
-        return Ok(vec![GpuLive { index: 0, name: g.name, compute_capability: g.compute_capability, free_mb: g.vram_free_mb, procs: Vec::new() }]);
+        return Ok(vec![GpuLive { index: 0, name: g.name, compute_capability: g.compute_capability, free_mb: g.vram_free_mb, total_mb: g.vram_total_mb, procs: Vec::new() }]);
     }
     let nvml = crate::nvidia_driver::nvml()?;
     let count = nvml.device_count().map_err(|e| format!("device count: {e}"))?;
     let mut out = Vec::new();
     for index in 0..count {
-        let dev = nvml
-            .device_by_index(index)
-            .map_err(|e| format!("device {index}: {e}"))?;
+        let (Ok((total_mb, free_mb)), Ok(dev)) = (hw::gpu_mem_mb_live(index), nvml.device_by_index(index)) else { continue };
         out.push(GpuLive {
             index,
             name: dev.name().unwrap_or_default(),
             compute_capability: dev
                 .cuda_compute_capability()
                 .map_or_else(|_| String::new(), |c| format!("{}.{}", c.major, c.minor)),
-            free_mb: hw::gpu_free_mb_live(index)?,
+            free_mb,
+            total_mb,
             procs: device_procs(&dev),
         });
     }
@@ -81,7 +81,7 @@ pub fn is_ours(pid: i32, managed: &HashSet<i32>, live: &HashSet<String>) -> bool
     managed.contains(&pid) || proc_ident::instance_tag(pid).is_some_and(|t| live.contains(&t))
 }
 
-fn user_name(uid: u32) -> String {
+pub(crate) fn user_name(uid: u32) -> String {
     // Resolve a uid with getpwuid_r; fall back to the number.
     let mut pwd: libc::passwd = unsafe { std::mem::zeroed() };
     let mut buf = vec![0 as libc::c_char; 4096];

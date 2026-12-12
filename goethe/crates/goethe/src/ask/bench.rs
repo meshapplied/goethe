@@ -1,6 +1,6 @@
 // Ask's checks: held-out request sets with their bars, scripted dialogues, the catalog against clap, and the GASK format.
 
-use super::embed::{HybridRetriever, RetrievalMode, ShortlistBackend, StaticModel};
+use super::embed::{HybridRetriever, RetrievalMode, StaticModel};
 use super::planner::{PendingDecision, PlanAction, PlanLine, PlanState, PlanStep};
 use super::schema::{build_catalog, IntentCard, Kind, Risk};
 use super::slots::World;
@@ -68,30 +68,38 @@ fn collect_clap_paths(cmd: &Command, prefix: &mut Vec<String>, out: &mut HashSet
 }
 
 fn minimal_argv(card: &IntentCard) -> Vec<String> {
-    // argv_prefix plus a placeholder of the right kind for each positional clap says is missing, so clap can validate the leaf.
+    // argv_prefix plus a placeholder of the right kind for each positional and option clap says is missing, so clap can validate the leaf.
     let mut argv = card.argv_prefix.clone();
     let missing = validate_cli(&argv).err().map(|e| super::planner::missing_names(&e)).unwrap_or_default();
     let needed = |p: &&super::schema::PositionalSpec| missing.iter().any(|m| m.trim_start_matches('<').starts_with(&format!("{}>", p.value_name)));
+    for f in card.flags.iter().filter(|f| missing.iter().any(|m| m.starts_with(&format!("--{} ", f.long)))) {
+        argv.extend([format!("--{}", f.long), sample(f.kind.unwrap_or(Kind::Text), &f.possible_values)]);
+    }
     for pos in card.positionals.iter().filter(needed) {
-        argv.push(match pos.kind {
-            Kind::Model | Kind::InstalledModel | Kind::ModelOrAll | Kind::ModelInput => "mistralai/Mistral-7B-Instruct".into(),
-            Kind::Duration | Kind::When => "1h".into(),
-            Kind::Domain => "example.com".into(),
-            Kind::Cidr => "203.0.113.7/32".into(),
-            Kind::Gpu => "gpu0".into(),
-            Kind::Key | Kind::KeyId | Kind::KeyName | Kind::TrustKey => "demo".into(),
-            Kind::Alias | Kind::NewAlias => "fast".into(),
-            Kind::Folder => "/tmp".into(),
-            Kind::LogTarget => "goethed".into(),
-            Kind::ExposeTarget | Kind::Interface => "wg0".into(),
-            Kind::Url => "https://goethe.sh".into(),
-            Kind::AuthKey => "msh_ak_x".into(),
-            Kind::Number => "1".into(),
-            Kind::Choice => pos.possible_values.first().cloned().unwrap_or_default(),
-            Kind::Text => "x".into(),
-        });
+        argv.push(sample(pos.kind, &pos.possible_values));
     }
     argv
+}
+
+fn sample(kind: Kind, choices: &[String]) -> String {
+    // A value of the kind an argument takes.
+    match kind {
+        Kind::Model | Kind::InstalledModel | Kind::ModelOrAll | Kind::ModelInput => "mistralai/Mistral-7B-Instruct".into(),
+        Kind::Duration | Kind::When => "1h".into(),
+        Kind::Domain => "example.com".into(),
+        Kind::Cidr => "203.0.113.7/32".into(),
+        Kind::Gpu => "gpu0".into(),
+        Kind::Key | Kind::KeyId | Kind::KeyName | Kind::TrustKey => "demo".into(),
+        Kind::Alias | Kind::NewAlias => "fast".into(),
+        Kind::Folder => "/tmp".into(),
+        Kind::LogTarget => "goethed".into(),
+        Kind::ExposeTarget | Kind::Interface => "wg0".into(),
+        Kind::Url => "https://goethe.sh".into(),
+        Kind::AuthKey => "msh_ak_x".into(),
+        Kind::Number => "1".into(),
+        Kind::Choice => choices.first().cloned().unwrap_or_default(),
+        Kind::Text => "x".into(),
+    }
 }
 
 #[test]
@@ -905,7 +913,7 @@ fn primary(p: &PlanState) -> Option<&PlanStep> {
     p.goals.iter().find(|g| g.reason.is_none())
 }
 
-fn eval_system(name: &'static str, report_misses: bool, ret: &dyn ShortlistBackend, cat: &super::schema::CliCatalog, live: &World) -> EvalSummary {
+fn eval_system(name: &'static str, report_misses: bool, ret: &HybridRetriever, cat: &super::schema::CliCatalog, live: &World) -> EvalSummary {
     // One ranking setup over every held-out set: how often it is right, and how often clap accepts what it plans.
     let core = load_rows("core.json");
     let para = load_rows("paraphrase.json");
@@ -1233,7 +1241,7 @@ fn a_ready_plan_only_ever_holds_commands_the_request_names() {
         }
         ready += 1;
         let toks = super::embed::lex_tokens(&q.to_ascii_lowercase());
-        for g in &p.goals {
+        for g in p.goals.iter().filter(|g| g.reason.is_none()) {
             let Some(c) = cat.get(&g.intent_id).filter(|c| super::embed::gated(c)) else { continue };
             let said = super::embed::names(c).iter().any(|n| if n.contains(' ') { q.to_ascii_lowercase().contains(n.as_str()) } else { toks.iter().any(|t| super::embed::says(t, n)) });
             if !said {

@@ -74,8 +74,9 @@ pub fn leader_matches(id: &Identity) -> bool {
 }
 
 pub fn instance_tag(pid: i32) -> Option<String> {
-    // Value of GOETHE_INSTANCE_ID in the process environment, when the process carries one.
-    crate::sys::environ_var(pid, INSTANCE_ENV)
+    // Value of GOETHE_INSTANCE_ID in the process environment, when the process carries one and runs as this user: under root another user's process could carry a copied tag.
+    let ours = crate::sys::uid(pid) == Some(unsafe { libc::geteuid() });
+    ours.then(|| crate::sys::environ_var(pid, INSTANCE_ENV)).flatten()
 }
 
 fn safe_target(pid: i32) -> bool {
@@ -155,16 +156,38 @@ fn reap_leader(id: &Identity) {
         return;
     }
     let mut status = 0;
-    match pinned {
+    let how = match pinned {
         #[cfg(target_os = "linux")]
         Pin::Fd(fd) => unsafe {
             let mut info: libc::siginfo_t = std::mem::zeroed();
-            libc::waitid(libc::P_PIDFD, fd.as_raw_fd() as libc::id_t, &mut info, libc::WEXITED | libc::WNOHANG);
+            let reaped = libc::waitid(libc::P_PIDFD, fd.as_raw_fd() as libc::id_t, &mut info, libc::WEXITED | libc::WNOHANG) == 0 && info.si_pid() == id.pid;
+            match info.si_code {
+                libc::CLD_EXITED if reaped => Some(format!("exit status {}", info.si_status())),
+                libc::CLD_KILLED | libc::CLD_DUMPED if reaped => Some(format!("signal {}", info.si_status())),
+                _ => None,
+            }
         },
         _ => unsafe {
-            libc::waitpid(id.pid, &mut status, libc::WNOHANG);
+            match libc::waitpid(id.pid, &mut status, libc::WNOHANG) {
+                p if p == id.pid && libc::WIFEXITED(status) => Some(format!("exit status {}", libc::WEXITSTATUS(status))),
+                p if p == id.pid && libc::WIFSIGNALED(status) => Some(format!("signal {}", libc::WTERMSIG(status))),
+                _ => None,
+            }
         },
+    };
+    if let Some(how) = how {
+        exits().insert(id.pid, how);
     }
+}
+
+fn exits() -> std::sync::MutexGuard<'static, HashMap<i32, String>> {
+    static EXITS: OnceLock<Mutex<HashMap<i32, String>>> = OnceLock::new();
+    EXITS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
+}
+
+pub fn take_exit(pid: i32) -> Option<String> {
+    // How a leader this process reaped ended (exit status or signal), once; None when it was not ours to reap.
+    exits().remove(&pid)
 }
 
 pub fn leader_alive(id: &Identity) -> bool {

@@ -1,6 +1,7 @@
 // goethe-core shared library for the Goethe CLI and daemon.
 
 pub mod alias;
+pub mod attach;
 pub mod apple;
 pub mod calc;
 pub mod chooser;
@@ -12,6 +13,7 @@ pub mod hw;
 pub mod inflight;
 pub mod install;
 pub mod install_gguf;
+pub mod launch;
 pub mod load_wait;
 pub mod memory_spec;
 pub mod model_facts;
@@ -33,6 +35,9 @@ pub mod run;
 pub mod recommend;
 pub mod registry;
 pub mod release_key;
+pub mod release_order;
+#[cfg(kani)]
+mod trust_proofs;
 pub mod rpc;
 pub mod safetensors;
 pub mod sglang_infer;
@@ -46,6 +51,8 @@ pub mod theme;
 pub mod completion;
 pub mod nvidia_driver;
 pub mod onboard;
+pub mod scrub;
+pub mod secret;
 pub mod security;
 pub mod settings;
 pub mod shutdown;
@@ -54,6 +61,7 @@ pub mod cuda_compat;
 pub mod cuda_toolkit;
 pub mod doctor;
 pub mod errcode;
+pub mod features;
 pub mod sha;
 pub mod domain;
 pub mod gpu_policy;

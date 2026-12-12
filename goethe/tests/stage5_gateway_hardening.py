@@ -54,7 +54,7 @@ def request(
     path: str,
     headers: dict[str, str] | None = None,
     body: bytes | None = None,
-    tls: bool = True,
+    tls: bool = False,
     source: str = "127.0.0.1",
 ) -> tuple[int, dict[str, str], bytes]:
     """One HTTP(S) request from a chosen loopback source address; returns status, headers, body."""
@@ -194,7 +194,7 @@ def check_metering(home: Path, public: int, token: str) -> None:
     dur_before = metric_value(before, f'goethe_request_duration_seconds_sum{{model="{MODEL}"}}')
     body = json.dumps({"model": MODEL, "messages": [{"role": "user", "content": "s"}], "stream": True, "max_tokens": 6})
     chunks = read_sse(
-        f"https://127.0.0.1:{public}/v1/chat/completions",
+        f"http://127.0.0.1:{public}/v1/chat/completions",
         body.encode(),
         headers={"Authorization": f"Bearer {token}"},
     )
@@ -284,9 +284,9 @@ def check_upstream_auth(home: Path, public: int, model_dir: Path, token: str) ->
 
 
 def check_ip_rate_limit(public: int) -> None:
-    """A burst from one address is limited per IP at the server level, /health included, with a JSON 429."""
+    """A burst clearing the default 2x-rate nodelay allowance is limited per IP, /health included, with a JSON 429."""
     with ThreadPoolExecutor(max_workers=16) as pool:
-        results = list(pool.map(lambda _: request(public, "GET", "/health"), range(120)))
+        results = list(pool.map(lambda _: request(public, "GET", "/health"), range(260)))
     limited = [r for r in results if r[0] == 429]
     check(bool(limited), "per-IP limit reached on /health")
     json_error(*limited[0], 429, "rate limited")

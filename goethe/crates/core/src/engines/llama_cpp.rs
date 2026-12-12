@@ -10,7 +10,7 @@ const PIN_FILE: &str = include_str!("../../../../llama-cpp/PIN");
 const ARCHS: &str = include_str!("../../../../llama-cpp/ARCHS");
 
 pub fn serves_arch(arch: &str) -> bool {
-    // A GGUF general.architecture the pinned llama.cpp build has a model for (llama-cpp/ARCHS, written by update_archs.sh).
+    // A GGUF general.architecture the pinned llama.cpp build has a model for (the pinned archs list, written by the arch-update script).
     ARCHS.lines().filter(|l| !l.starts_with('#')).any(|l| l == arch)
 }
 
@@ -126,7 +126,7 @@ fn fetch_into(part: &Path, x: &Path, (url, sha): (&str, &str), get: Get, name: &
     let mut src = get(url).map_err(offline)?;
     let mut f = std::fs::File::create(&tgz).map_err(|e| format!("{}: {e}", tgz.display()))?;
     std::io::copy(&mut src, &mut f).map_err(|e| offline(e.to_string()))?;
-    let got = crate::update::sha256_file(&tgz)?;
+    let got = crate::sha::sha256_file(&tgz)?;
     if !got.eq_ignore_ascii_case(sha) {
         return Err(format!("{name} download from {url} has sha256 {got}, the pin says {sha}: refused, nothing was installed"));
     }
@@ -439,7 +439,7 @@ pub(crate) fn write_test_gguf_with(path: &Path, extra: &[(&str, u32)]) {
 }
 
 #[cfg(test)]
-pub fn write_gguf(path: &Path, arch: &str, nums: &[(&str, Vec<u32>)], bools: &[(&str, Vec<bool>)]) {
+fn write_gguf(path: &Path, arch: &str, nums: &[(&str, Vec<u32>)], bools: &[(&str, Vec<bool>)]) {
     // A GGUF header of `arch` with u32 keys (an array when several values) and bool arrays.
     let s = |v: &str| [(v.len() as u64).to_le_bytes().to_vec(), v.as_bytes().to_vec()].concat();
     let arr = |t: u32, items: Vec<Vec<u8>>| [t.to_le_bytes().to_vec(), (items.len() as u64).to_le_bytes().to_vec(), items.concat()].concat();
@@ -556,9 +556,7 @@ mod tests {
         }
     }
 
-    fn sha(bytes: &[u8]) -> String {
-        crate::sha::digest_hex(bytes)
-    }
+    use crate::sha::digest_hex as sha;
 
     const URL: &str = "https://example.invalid/llama-b1-bin.tar.gz";
     const CUDA_URL: &str = "https://example.invalid/cudart-llama-b1-bin.tar.gz";

@@ -116,13 +116,12 @@ fn verified_index(home: &Path, broker: &impl Broker, run: Runner) -> Result<(Vec
         std::fs::write(&ix, &raw).map_err(|e| e.to_string())?;
         std::fs::write(&sg, sig).map_err(|e| e.to_string())?;
         let s = |p: &Path| p.to_string_lossy().into_owned();
-        let args = ["index".to_string(), "verify".into(), "--index".into(), s(&ix), "--sig".into(), s(&sg), "--last-serial".into(), crate::packs::last_serial(home).to_string()];
+        let last = crate::packs::last_serial(home);
+        let args = ["index".to_string(), "verify".into(), "--index".into(), s(&ix), "--sig".into(), s(&sg), "--last-serial".into(), last.to_string()];
         let (code, out) = run(&args).map_err(|e| format!("the pack index did not verify: {e}"))?;
         let serial = serde_json::from_str::<Value>(&out).ok().and_then(|v| v["serial"].as_u64());
-        match (code, serial) {
-            (0, Some(serial)) => Ok((raw, serial)),
-            _ => Err("the pack index did not verify: the engine gave no serial".to_string()),
-        }
+        let serial = crate::packs::accepted_serial(code, serial, last).map_err(|e| format!("the pack index did not verify: {e}"))?;
+        Ok((raw, serial))
     })();
     let _ = std::fs::remove_dir_all(&dir);
     checked
@@ -244,12 +243,7 @@ pub fn run_all(check_only: bool) -> Result<(), String> {
     if packs.is_empty() {
         return Ok(());
     }
-    let Some(creds) = crate::client::link::load_credentials(&home).ok().flatten() else {
-        println!("kernel packs: not checked, this node is not logged in (goethe login)");
-        return Ok(());
-    };
-    let token = || Ok(creds.token.expose().to_string());
-    let broker = crate::packs::HttpBroker::new(&creds.platform_url, &token);
+    let broker = crate::packs::Source::of(&home)?.broker();
     let run = crate::packs::python_runner(&home);
     let mut failed = Vec::new();
     for (id, dir, arch) in packs {
@@ -315,9 +309,7 @@ mod tests {
     use std::cell::Cell;
     use std::collections::HashMap;
 
-    fn sha(b: &[u8]) -> String {
-        crate::sha::digest_hex(b)
-    }
+    use crate::sha::digest_hex as sha;
 
     struct PackV {
         bytes: Vec<u8>,

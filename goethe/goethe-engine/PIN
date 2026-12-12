@@ -1,3 +1,3 @@
-GOETHE_ENGINE_VERSION=0.3.14
-GOETHE_ENGINE_WHEEL_URL=https://github.com/meshapplied/goethe-engine/releases/download/v0.3.14/goethe_engine-0.3.14-py3-none-any.whl
-GOETHE_ENGINE_WHEEL_SHA256=10b185eadee67ed1188b26f059c22d50770fb410fb3fc7549ce830c0d36e6c98
+GOETHE_ENGINE_VERSION=0.3.28
+GOETHE_ENGINE_WHEEL_URL=https://github.com/meshapplied/goethe-engine/releases/download/v0.3.28/goethe_engine-0.3.28-py3-none-any.whl
+GOETHE_ENGINE_WHEEL_SHA256=e150285ad08e84c5032c7727915e2ab9e3cb8bd6e8aebc69ab3ec8b59372895a

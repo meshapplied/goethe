@@ -1,13 +1,13 @@
 // Background note updates for in-session learning: one hidden model call at a time per model, never on the request path.
 
-use crate::mux::Mux;
+use crate::mux::{self, Mux};
 use goethe_core::gateway_cache::Route;
 use goethe_core::inflight;
 use goethe_core::learn::{Job, AGENT_MAX_TOKENS, USER_MAX_TOKENS};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::Bytes;
-use hyper::header::{AUTHORIZATION, CONTENT_TYPE};
-use hyper::{Method, Request, StatusCode};
+use hyper::header::CONTENT_TYPE;
+use hyper::{Method, StatusCode};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -50,13 +50,8 @@ fn usable(content: &str, cut: bool) -> Option<&str> {
 }
 
 async fn post(m: &Mux, route: &Route, body: &Value) -> Result<(StatusCode, Bytes), String> {
-    let mut builder = Request::builder()
-        .method(Method::POST)
-        .uri(format!("http://127.0.0.1:{}/v1/chat/completions", route.port))
-        .header(CONTENT_TYPE, "application/json");
-    if let Some(k) = &route.engine_key {
-        builder = builder.header(AUTHORIZATION, format!("Bearer {k}"));
-    }
+    let at = mux::engine_at(route).await.map_err(|e| e.to_string())?;
+    let builder = mux::engine_request(route, &at, Method::POST, "/v1/chat/completions").header(CONTENT_TYPE, "application/json");
     let raw = serde_json::to_vec(body).map_err(|e| e.to_string())?;
     let req = builder.body(Full::new(Bytes::from(raw))).map_err(|e| e.to_string())?;
     let call = async {
@@ -71,7 +66,7 @@ async fn post(m: &Mux, route: &Route, body: &Value) -> Result<(StatusCode, Bytes
 async fn ask(m: &Mux, route: &Route, model: &str, prompt: &(&str, String), max_tokens: u64) -> Result<Reply, String> {
     // One tool-less completion with thinking off; a runtime that refuses the template option gets the plain request.
     let mut body = json!({
-        "model": model,
+        "model": route.model(model),
         "messages": [{"role": "system", "content": prompt.0}, {"role": "user", "content": prompt.1}],
         "max_tokens": max_tokens,
         "temperature": 0,
@@ -99,8 +94,8 @@ async fn ask(m: &Mux, route: &Route, model: &str, prompt: &(&str, String), max_t
     })
 }
 
-fn live_route(m: &Mux, model: &str) -> Option<Route> {
-    m.cache.exact().routes(model).iter().find(|r| !r.draining).cloned()
+async fn live_route(m: &Mux, model: &str) -> Option<Route> {
+    m.cache.exact().await.routes(model).iter().find(|r| !r.draining).cloned()
 }
 
 async fn run(m: &'static Mux, job: Job) {
@@ -110,7 +105,7 @@ async fn run(m: &'static Mux, job: Job) {
         job.failed(0, 0);
         return;
     };
-    let Some(route) = live_route(m, &job.model) else {
+    let Some(route) = live_route(m, &job.model).await else {
         job.failed(0, 0);
         return;
     };
@@ -153,7 +148,7 @@ pub fn spawn_ticker(m: &'static Mux) {
             tick.tick().await;
             let store = Arc::clone(&m.learn);
             let _ = tokio::task::spawn_blocking(move || store.tick()).await;
-            let snap = m.cache.exact();
+            let snap = m.cache.exact().await;
             for c in m.learn.idle() {
                 if snap.learn().applies(&c.model) && inflight::count(&c.model) == 0 && !snap.routes(&c.model).is_empty() {
                     if let Some(job) = m.learn.begin_idle(&c, snap.context_length(&c.model)) {

@@ -9,16 +9,11 @@ upstream goethe_mux {
 }
 
 server {
-    listen {{LISTEN}} ssl{{HTTP2_LISTEN}};
+    listen {{LISTEN}}{{SSL}}{{HTTP2_LISTEN}};
 {{LOOPBACK}}
 {{HTTP2_ON}}
     server_tokens off;
-    ssl_certificate {{CERT}};
-    ssl_certificate_key {{KEY}};
-    ssl_protocols TLSv1.2 TLSv1.3;
-    ssl_session_cache shared:goethe_tls:10m;
-    ssl_session_timeout 1h;
-
+{{SSL_BLOCK}}
     error_page 497 =444 @close;
     error_page 403 @e403;
     error_page 404 @e404;
@@ -61,7 +56,7 @@ server {
     }
 
     location = /metrics {
-        return 404;
+        proxy_pass http://goethe_mux;
     }
 
     location / {

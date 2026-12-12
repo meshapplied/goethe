@@ -151,6 +151,7 @@ pub struct Opts {
     pub keep_file_url: bool,
     pub platform_url: Option<String>,
     pub no_link: bool,
+    pub allow_downgrade: bool,
 }
 
 fn say(text: &str) {
@@ -164,10 +165,10 @@ fn heading(n: usize, of: usize, text: &str) {
 fn stage_bin(from: &str, sums: &Path, rel: &str, tmp: &Path, dest: &Path, own: Option<&Path>) -> Result<Option<crate::update::Staged>, String> {
     // A binary to replace, or None when the installed one is already the signed build; this goethe is copied instead of downloaded when it is that build.
     let want = crate::update::lookup_sum(sums, rel)?;
-    if crate::update::sha256_file(dest).ok().as_deref() == Some(want.as_str()) {
+    if crate::sha::sha256_file(dest).ok().as_deref() == Some(want.as_str()) {
         return Ok(None);
     }
-    if let Some(own) = own.filter(|p| crate::update::sha256_file(p).ok().as_deref() == Some(want.as_str())) {
+    if let Some(own) = own.filter(|p| crate::sha::sha256_file(p).ok().as_deref() == Some(want.as_str())) {
         let part = tmp.join(rel.replace('/', "__"));
         fs::copy(own, &part).map_err(|e| format!("{}: {e}", own.display()))?;
         return Ok(Some(crate::update::Staged { rel: rel.to_string(), part, dest: dest.to_path_buf() }));
@@ -241,7 +242,7 @@ fn login_question(link: &crate::client::login::Link) -> Option<&'static str> {
     match link {
         Link::Linked { revoked: false, .. } | Link::Unreadable(_) => None,
         Link::Linked { revoked: true, .. } => Some("\nThis node's console login was revoked or has expired. Log in again now?"),
-        Link::NotLinked => Some("\nLog in to the Goethe console now? Logged-in nodes get optimised kernels for supported models."),
+        Link::NotLinked => Some("\nLog in to the Goethe console now? It shows this node's health and usage in your browser; optional, everything else works without it."),
     }
 }
 
@@ -262,14 +263,14 @@ fn login_step(home: &Path, platform_url: Option<&str>) {
             c.wait()
         });
         if !ok.is_ok_and(|s| s.success()) {
-            eprintln!("WARNING: goethe is installed, but linking to the console failed; retry with: goethe login --authkey <key>");
+            eprintln!("WARNING: goethe is installed, but linking to the console failed; retry with: goethe login --authkey - (then paste the key and press Enter, so it stays out of shell history and the process list)");
         }
         return;
     }
     let Some(question) = login_question(&crate::client::login::link_state(home, false)) else {
         return;
     };
-    let later = "run goethe login any time to link this node to the Goethe console (logged-in nodes get optimised kernels for supported models)";
+    let later = "run goethe login any time to link this node to the Goethe console";
     if !ask(question, "GOETHE_LOGIN") {
         println!("Not logged in: {later}");
         return;
@@ -302,6 +303,10 @@ fn run_in(home: &Path, o: &Opts, from: &str, tmp: &Path, macos: bool) -> Result<
     }
     let sums = crate::update::fetch_signed_sums(from, tmp)?;
     let version = fs::read_to_string(crate::update::fetch_verified(from, &sums, "VERSION", tmp)?).map_err(|e| e.to_string())?.trim().to_string();
+    let installed = fs::read_to_string(home.join("VERSION")).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty() && home.join("bin/goethe").is_file());
+    if let Some(why) = installed.and_then(|v| crate::release_order::downgrade_refusal("goethe", &v, &version, o.allow_downgrade)) {
+        return Err(format!("{why}; nothing was installed. To install it anyway, pin it (install.sh --version {version}) or run the installer with GOETHE_ALLOW_DOWNGRADE=1"));
+    }
     let plat = crate::update::platform_dir(&crate::update::normalize_arch());
     let own = std::env::current_exe().ok();
     let mut staged = Vec::new();

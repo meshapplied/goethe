@@ -1,6 +1,5 @@
 // goethe run: try a model by hand, by input modality: text (a chat, one reply, an embedding summary) or an audio file (a transcript). It talks to the model's own engine on 127.0.0.1 with its engine key from state.db, never through the gateway, and creates no API key.
 
-use crate::gateway_cache::GatewayCache;
 use crate::paths::goethe_home;
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
@@ -114,7 +113,7 @@ pub(crate) fn wait_routed(home: &std::path::Path, model: &str) -> std::sync::Arc
     // The gateway view once the model serves, or after 15 minutes (target then says it is not loaded).
     let end = std::time::Instant::now() + std::time::Duration::from_secs(900);
     loop {
-        let snap = GatewayCache::open(home).exact();
+        let snap = crate::gateway_cache::load(home);
         let up = snap.routes(model).iter().any(|r| !r.draining);
         if up || std::time::Instant::now() > end || !crate::menu::installed_and_loaded(home).iter().any(|(m, on)| m == model && *on) {
             return snap;
@@ -139,13 +138,13 @@ pub(crate) struct Target {
 pub(crate) fn target(model: &str) -> Result<Target, String> {
     // A loaded model's engine, its kind (the engine's, else the card's) and runtime.
     let home = goethe_home();
-    let snap = GatewayCache::open(&home).exact();
+    let snap = crate::gateway_cache::load(&home);
     let r = snap.routes(model).iter().find(|r| !r.draining).ok_or_else(|| format!("{model} is not loaded: goethe load {model}"))?;
-    let api = Api { base: format!("http://127.0.0.1:{}/v1", r.port), key: r.engine_key.clone() };
+    let api = Api { base: format!("{}/v1", r.base), key: r.engine_key.clone() };
     let (card_kind, llama) = card_task(&crate::paths::model_dir(&home, model));
-    let kind = kind_of(&api.call("GET", "/models", None)?, model, card_kind);
+    let kind = kind_of(&api.call("GET", "/models", None)?, r.model(model), card_kind);
     let runtime = crate::engine_overhead::model_runtime(&home, model);
-    Ok(Target { model: model.to_string(), kind, runtime, llama, api })
+    Ok(Target { model: r.model(model).to_string(), kind, runtime, llama, api })
 }
 
 fn interactive(input: &Option<String>, plain: bool) -> bool {
@@ -157,7 +156,7 @@ fn interactive(input: &Option<String>, plain: bool) -> bool {
 pub fn run(args: &[String], opts: Opts) -> Result<(), String> {
     // MODEL INPUT as given, or on a terminal without either a model picked from the installed ones; one that is not loaded is loaded first (and unloaded at the end unless --keep).
     let home = goethe_home();
-    let mut snap = GatewayCache::open(&home).exact();
+    let mut snap = crate::gateway_cache::load(&home);
     let mut args = args.to_vec();
     if let Some(first) = args.first().map(|f| snap.resolve_model(f).to_string()) {
         args[0] = first;

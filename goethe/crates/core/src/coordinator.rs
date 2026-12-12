@@ -73,7 +73,7 @@ pub fn wait_change(timeout: Duration) {
     let _ = CHANGED.wait_timeout(guard, timeout);
 }
 
-pub struct Ticket {
+pub(crate) struct Ticket {
     id: u64,
     cancel: Arc<AtomicBool>,
 }
@@ -90,7 +90,7 @@ impl Drop for Ticket {
     }
 }
 
-pub fn enqueue(model_id: &str) -> Ticket {
+pub(crate) fn enqueue(model_id: &str) -> Ticket {
     // Register a load that may wait for the gate so unload and shutdown can cancel it.
     let mut st = state();
     st.next_ticket += 1;

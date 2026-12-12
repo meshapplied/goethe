@@ -116,11 +116,13 @@ class World:
     pkg_version: str = "9.9.9"
     serial: int = 7
     bad_sig: bool = False
-    pack_401: bool = False
+    pack_403: bool = False
     store_down: bool = False
     polls: int = 0
     heartbeats: int = 0
     requests: list[str] = field(default_factory=list)
+    pack_requests: list[tuple[str, set[str]]] = field(default_factory=list)
+    error_reports: list[dict] = field(default_factory=list)
 
     def start(self) -> World:
         self.key, self.pub = make_release_key(self.root / "keys")
@@ -304,9 +306,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(503, {"error": "store_unavailable"})
         if path == "/packs/v2/index.sig":
             return self.reply(200, (b"0" * 64 if w.bad_sig else sha(w.index()).encode()), "text/plain")
-        if w.pack_401 and path.startswith("/packs/v2/pack/"):
-            return self.reply(401, {"error": "unauthorized"})
+        if w.pack_403 and path.startswith("/packs/v2/pack/"):
+            return self.reply(403, {"error": "forbidden"})
         if m := re.fullmatch(r"/packs/v2/pack/(.+)", path):
+            w.pack_requests.append((path, {k.lower() for k in self.headers.keys()}))
             return (
                 self.reply(302, b"", extra={"Location": f"{w.url}/blob/{m.group(1)}"})
                 if m.group(1) in w.packs
@@ -383,6 +386,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, {"ok": True, "interval": 600})
         if self.path == "/api/device/logout":
             return self.reply(200, {})
+        if self.path == "/api/errors":
+            w.error_reports.append(body)
+            return self.reply(204, b"")
         self.reply(404)
 
 

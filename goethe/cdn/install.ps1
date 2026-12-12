@@ -183,12 +183,12 @@ function Register-ResumeAfterReboot {
     if (-not (Test-Path -LiteralPath $self)) {
         Die "could not save installer to $self for reboot resume; re-run after reboot with: irm https://goethe.sh/install | iex"
     }
-    # Quote each arg for RunOnce (auth keys must survive the reboot command line).
+    # Quote each arg for RunOnce with Windows command-line rules (powershell -File does not treat single quotes as quotes): double quotes, inner ones and the backslashes before them escaped.
     $parts = New-Object System.Collections.Generic.List[string]
     $parts.Add('--resume')
     foreach ($a in $LinuxArgs) {
         if ($a -match "[\s`"']") {
-            $parts.Add("'" + ($a -replace "'", "''") + "'")
+            $parts.Add('"' + (($a -replace '(\\*)"', '$1$1\"') -replace '(\\+)$', '$1$1') + '"')
         } else {
             $parts.Add($a)
         }
@@ -378,7 +378,7 @@ if ! command -v goethe >/dev/null 2>&1; then
 fi
 echo "goethe $(goethe --version 2>/dev/null | head -n1)"
 echo "Next:  goethe up && goethe api expose local"
-echo "From Windows:  curl.exe -k https://127.0.0.1:8443/  (HTTPS; allowlist via expose local)"
+echo "From Windows:  curl.exe http://127.0.0.1:8443/  (plain HTTP on loopback; allowlist via expose local)"
 echo "GPU driver stays on Windows (580+). Never install a Linux NVIDIA driver in WSL."
 echo
 exec goethe
@@ -437,7 +437,7 @@ function Main {
     Write-Goethe 'install finished (Linux install.sh completed inside WSL)'
     Write-Goethe 'next:  wsl -d Ubuntu-24.04 -- goethe up'
     Write-Goethe 'then:  wsl -d Ubuntu-24.04 -- goethe api expose local'
-    Write-Goethe 'from Windows use HTTPS:  curl.exe -k https://127.0.0.1:8443/'
+    Write-Goethe 'from Windows (plain HTTP on loopback):  curl.exe http://127.0.0.1:8443/'
     try {
         Open-GoetheTerminal
     } catch {

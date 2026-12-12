@@ -13,6 +13,7 @@ Goethe turns a machine into your own API, compatible with OpenAI, Anthropic and 
 - [CLI](#cli)
 - [Add models](#add-models)
 - [Load and run](#load-and-run)
+- [Attach an engine you run](#attach-an-engine-you-run)
 - [Share the API](#share-the-api)
 - [Hardware requirements](#hardware-requirements)
 - [Software requirements](#software-requirements)
@@ -34,7 +35,7 @@ Goethe turns a machine into your own API, compatible with OpenAI, Anthropic and 
 
 ```bash
 curl -fsSL https://goethe.sh/install | bash
-goethe login
+goethe login   # optional: links this machine to the Goethe console
 goethe
 ```
 
@@ -48,10 +49,10 @@ WSL limits to know:
 
 - The GPU comes from the **Windows** NVIDIA driver **580 or newer**. Never install a Linux NVIDIA driver inside WSL.
 - After a driver change on Windows, run `wsl --shutdown` (or terminate the distro), then reopen WSL.
-- In WSL: `goethe up` and `goethe api expose local`. From Windows use HTTPS: `curl.exe -k https://127.0.0.1:8443/`.
+- In WSL: `goethe up` and `goethe api expose local`. From Windows, loopback is plain HTTP: `curl.exe http://127.0.0.1:8443/`.
 - Some WSL GPUs lack full NVML topology. If doctor or GPU placement looks thin, that is a WSL limit, not a broken install.
 
-`goethe login` links the machine to the Goethe console, which also unlocks optimised kernels; it is optional. `goethe` on its own starts Goethe and, while nothing is installed, walks you through three steps: install a model, serve it through the API, and configure who can reach it. You can stop after any step and continue later with `goethe`. If you prefer plain commands:
+`goethe login` links the machine to the Goethe console; it is optional, and optimised kernels install without it. `goethe` on its own starts Goethe and, while nothing is installed, walks you through three steps: install a model, serve it through the API, and configure who can reach it. You can stop after any step and continue later with `goethe`. If you prefer plain commands:
 
 ```bash
 # 1. Start Goethe and load a model
@@ -122,17 +123,19 @@ The API is at `https://<address>:<port>/v1`. It speaks three schemas at once, so
 | `GET /model/info`, `GET /model_group/info` | Models in LiteLLM's format |
 | `GET /health` | Up check, no key needed |
 
-Send the key in whichever header your client uses: `Authorization: Bearer <key>` (OpenAI), `x-api-key` (Anthropic), `x-litellm-api-key` (LiteLLM), `api-key` (Azure style). `X-Goethe-Key` works with every client and wins when a request also carries a vendor credential; the other headers count only when the value starts with `goethe_sk_`. Keys in the URL (`?key=`) are refused because URLs end up in access logs.
+Send the key in whichever header your client uses: `Authorization: Bearer <key>` (OpenAI), `x-api-key` (Anthropic), `x-litellm-api-key` (LiteLLM), `api-key` (Azure style). `X-Goethe-Key` works with every client and wins when a request also carries a vendor credential; the other headers count only when the value starts with `goethe_sk_` (a node key) or `goethe_ck_` (a workspace key from the console). Keys in the URL (`?key=`) are refused because URLs end up in access logs.
 
-The API uses HTTPS with a certificate Goethe creates for itself. Clients either skip verification (`curl -k`, `verify=False`) or trust `<goethe folder>/nginx/certs/server.crt`.
+On this machine (127.0.0.1, the default bind) the API is plain HTTP whatever the bind: no certificate, no `-k` or `verify=False` needed. Any other address (a LAN, VPN or public address, after `goethe api expose`) is HTTPS with a certificate Goethe creates for itself; clients either skip verification (`curl -k`, `verify=False`) or trust `<goethe folder>/nginx/certs/server.crt`.
 
 ### curl
 
 ```bash
-curl -k https://<address>:8443/v1/chat/completions \
+curl http://127.0.0.1:8443/v1/chat/completions \
   -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
   -d '{"model":"zai-org/GLM-5.3-Flash","messages":[{"role":"user","content":"Hello!"}],"max_tokens":128}'
 ```
+
+From another address, add `-k` (or `--cacert <goethe folder>/nginx/certs/server.crt`) and use `https://`.
 
 ### OpenAI SDK
 
@@ -191,11 +194,13 @@ Or add Goethe to a LiteLLM proxy's `config.yaml` as an OpenAI-compatible backend
 
 ### Other tools
 
-Open WebUI, LangChain, LlamaIndex, coding assistants and any tool that takes a custom OpenAI or Anthropic endpoint work the same way: set the base URL to `https://<address>:<port>/v1` (Anthropic clients: without `/v1`), your Goethe key, and a model name from `goethe api`. If a tool can't skip certificate checks, add Goethe's certificate to the system's trusted certificates.
+Open WebUI, LangChain, LlamaIndex, coding assistants and any tool that takes a custom OpenAI or Anthropic endpoint work the same way: set the base URL to `http://127.0.0.1:<port>/v1` on the same machine (no certificate setup needed), or `https://<address>:<port>/v1` for any other address (Anthropic clients: without `/v1`), your Goethe key, and a model name from `goethe api`. For a remote HTTPS address, if a tool can't skip certificate checks, add Goethe's certificate to the system's trusted certificates.
+
+**AI agents:** the goethe folder holds an `AGENTS.md` for coding agents (Claude Code, Codex, Cursor and similar): how to run goethe from a script, call the API, troubleshoot, and answer questions about privacy. Goethe rewrites it on every install and update, so it matches the installed version; point your agent at it, or copy it into your project.
 
 ### Limits
 
-- Each client address can send up to 20 requests per second.
+- Each client address can send up to 100 requests per second (bursts up to twice that).
 - Each key has its own per-minute limit, set with `--rpm`.
 - Request bodies can be up to 10 MB.
 - When a model unloads, requests in progress finish first; new requests get `503` with a `Retry-After` header.
@@ -247,6 +252,7 @@ Models that were loaded when Goethe stopped come back when it starts again, incl
 | `goethe load …` | Load and wait until ready (`--gpu`, `--tp`, `--ctx`, `--max-conc`, `--replica`, `--dry-run`) |
 | `goethe unload …` | Stop a model (`--all`, `--force`) |
 | `goethe run [MODEL] [INPUT]` | Try a loaded model by hand: text to a text model (a chat without INPUT, else one reply) or an embedding model (dims, norm, first values); an audio file (.wav, .flac, .mp3, .ogg, .m4a) to a speech model (its transcript; without INPUT it records from the microphone until Enter, with arecord, parecord or ffmpeg) |
+| `goethe launch [AGENT] [MODEL]` | Run claude, codex or opencode (or any command after `--`) on a loaded model with a key of its own that is deleted when it exits |
 | `goethe ps` | Running instances, GPUs and speed |
 | `goethe logs <target>` | A model, `goethed` or `gateway`; `-f`, `-n` |
 
@@ -286,11 +292,11 @@ goethe install zai-org/GLM-5.3-Flash --load     # download and load in one step
 
 The model id is the Hugging Face repo name. Any [supported model](#supported-models) on Hugging Face works, not only the catalog. Useful flags: `--load`, `--ctx`, `--max-conc`, `--trust-remote-code` (only for models you trust) and `--hf-token`.
 
-**Optimised kernels:** some models have a kernel pack: the optimised kernels for every supported GPU microarchitecture, with the model's quantizations and configs (NVIDIA CUDA for now; other platforms such as AMD ROCm later). Packs are available to nodes logged in to the Goethe console (`goethe login`), and `goethe install` uses them automatically. A node that is not logged in is asked to log in, or continues with SGLang. `goethe models` marks the models that have optimised kernels for your machine.
+**Optimised kernels:** some models have a kernel pack: the optimised kernels for every supported GPU microarchitecture, with the model's quantizations and configs (NVIDIA CUDA for now; other platforms such as AMD ROCm later). Packs are available to every machine, logged in or not, and `goethe install` uses them automatically. `goethe models` and the install menu list the models that have optimised kernels for your GPU first, under Featured models.
 
 **GGUF models:** a Hugging Face GGUF repo (`org/model-GGUF`, or `org/model-GGUF:Q8_0` for one quant) is served by llama.cpp on one GPU; a GGUF with a mean, cls or last pooling type is served as an embedding model (`goethe run <model> "text"`). If a model's kernel pack cannot open or does not run on your GPU, goethe says why in one line and serves the model with its plain runtime instead (`GOETHE_ALLOW_FALLBACK=0` makes that an error). A model that has only a pack, and none for your GPU, is refused before anything is downloaded.
 
-**Which engine serves a model:** goethe decides before downloading anything. On a node logged in to the console, a goethe kernel pack for the model and your GPU is used automatically. Otherwise SGLang serves it when SGLang supports its architecture and quantization; else llama.cpp serves the repo's GGUF files, or the GGUF build Hugging Face lists for the model (the publisher's own `<model>-GGUF` repo first), and the name you typed becomes an alias of it. A model none of them serves is refused with each engine's reason. On a Mac llama.cpp serves every model. `goethe models` shows the engine of each model in its ENGINE column.
+**Which engine serves a model:** goethe decides before downloading anything. A goethe kernel pack for the model and your GPU is used automatically. Otherwise SGLang serves it when SGLang supports its architecture and quantization; else llama.cpp serves the repo's GGUF files, or the GGUF build Hugging Face lists for the model (the publisher's own `<model>-GGUF` repo first), and the name you typed becomes an alias of it. A model none of them serves is refused with each engine's reason. On a Mac llama.cpp serves every model. `goethe models` shows the engine of each model in its ENGINE column.
 
 **Gated or private models:** accept the license on the model's Hugging Face page, create a read token at huggingface.co/settings/tokens, then run `goethe install <org>/<model> --hf-token` and type the token when asked. It is used for that download only and never stored. In the guided `goethe` setup, choose "A private or gated model".
 
@@ -351,6 +357,21 @@ goethe unload zai-org/GLM-5.3-Flash --force   # stop now
 ```
 
 **Sharing a GPU with other software:** if a GPU is already used by other programs, Goethe lists them and asks before loading next to them. It never stops processes it did not start. Add `--yes` in scripts. To keep Goethe off a GPU, use `goethe gpu deny gpu0`: no new model goes on it, while a model already there keeps serving, also after a restart; `goethe gpu allow gpu0` allows it again.
+
+## Attach an engine you run
+
+An inference engine you started yourself (vLLM, SGLang, llama-server, Ollama or any OpenAI-compatible server) can sit behind the same gateway, so its models get Goethe's keys, model scopes, rate limits, metrics and aliases:
+
+```bash
+ollama serve                                         # listens on 127.0.0.1:11434
+goethe attach ollama --url http://127.0.0.1:11434
+goethe models alias set qwen ollama/qwen3:1.7b       # optional short name
+```
+
+- Each model the engine lists is served as `<name>/<model>`, only on the API routes the engine answers; another route is refused with `upstream_route`. The model list is read at attach: a model the engine serves later needs `goethe detach ollama` and `goethe attach` again.
+- The engine must answer plain http without an API key, on this machine or a private network. Bind it to 127.0.0.1, so clients reach it only through Goethe; `goethe attach` and `goethe doctor` warn when it also listens on a network address.
+- Goethe does not start, stop, size or update the engine. `goethe ps` shows it `UP` or `DOWN`; requests to an engine that stopped get `upstream_down` until it answers again. Attachments stay across `goethe down` and `up`.
+- `goethe detach ollama` takes it off the gateway again.
 
 ## Share the API
 
@@ -444,7 +465,7 @@ GeForce and TITAN cards need driver 580 or newer. Check the driver with `nvidia-
 - Disk space for your models, plus about 2 GB for Goethe itself and about 8 GB more for SGLang, which installs once, with the first model that needs it.
 - No CUDA toolkit: Goethe brings its own CUDA runtime and compiler.
 
-`GOETHE_VERSION=0.3.3` (or `bash -s -- --version 0.3.3`) installs one release instead of the newest. Running the installer again repairs or upgrades an install.
+`GOETHE_VERSION=0.3.3` (or `bash -s -- --version 0.3.3`) installs one release instead of the newest. Running the installer again repairs or upgrades an install. Without a pinned version it never installs a release older than the installed one (`INSTALL_DOWNGRADE`): pin the release, or set `GOETHE_ALLOW_DOWNGRADE=1`, to go back on purpose.
 
 The installer changes nothing outside Goethe's folder except the links to `goethe` and `goethed` (and, after asking, a PATH line in your shell's startup file). When the machine needs a driver or compiler fix, it runs `goethe doctor --fix`, which asks before each change; run it yourself any time. `GOETHE_INSTALL_DRIVER=1` and `GOETHE_INSTALL_DEPS=1` answer yes in advance, `=0` no. Inside a container it never touches the driver, which belongs to the host. A GPU problem never stops the install; `goethe doctor` names the fix afterwards:
 
@@ -479,7 +500,7 @@ Goethe recognises the cloud provider or container it runs in, keeps its files on
 
 ## Supported models
 
-Goethe serves models in the Hugging Face format (`config.json` plus `.safetensors` weights), across more than 200 architectures:
+Goethe serves models in the Hugging Face format (the model config file plus `.safetensors` weights), across more than 200 architectures:
 
 | Family | Examples |
 |---|---|
@@ -504,13 +525,13 @@ Dense, mixture-of-experts, hybrid (linear attention and Mamba) and vision-langua
 | INT8 (W8A8) | 8-bit integer |
 | Mixed precision | NVFP4 and FP8 in one model |
 
-The format is detected from the model files. `.bin` (PyTorch pickle) weights are not supported; use the safetensors release of the model. GGUF models run with [optimised kernels](#add-models) (goethe-engine, logged-in nodes), or otherwise with llama.cpp when `llama-server` is in `engines/llama.cpp/bin` inside Goethe's folder (or named by `LLAMA_SERVER`): `goethe install` fetches one quantization (Q4_K_M, else Q8_0) and runs it on one GPU. `goethe install` says before downloading anything when a model is not supported.
+The format is detected from the model files. `.bin` (PyTorch pickle) weights are not supported; use the safetensors release of the model. GGUF models run with [optimised kernels](#add-models) (goethe-engine) when a pack exists for them, or otherwise with llama.cpp, which goethe downloads on first use (the pinned release, verified against its sha256) into `engines/llama.cpp/bin` inside Goethe's folder, unless `LLAMA_SERVER` names one already installed: `goethe install` fetches one quantization (Q4_K_M, else Q8_0) and runs it on one GPU. `goethe install` says before downloading anything when a model is not supported.
 
 ## Settings
 
 ### goethe.toml
 
-The API port can be set by hand in `GOETHE_HOME/goethe.toml`. It is optional; without it Goethe keeps its built-in default, and `GOETHE_PUBLIC_PORT` wins over the file. An unknown key or a bad value is reported and ignored; Goethe starts with the defaults. `goethed` and `goethe` read the file at startup, so a change needs `goethe down && goethe up`. Network exposure is not a file setting: use `goethe api expose`.
+The API port can be set by hand in the goethe config file. It is optional; without it Goethe keeps its built-in default, and `GOETHE_PUBLIC_PORT` wins over the file. An unknown key or a bad value is reported and ignored; Goethe starts with the defaults. `goethed` and `goethe` read the file at startup, so a change needs `goethe down && goethe up`. Network exposure is not a file setting: use `goethe api expose`.
 
 ```toml
 [api]
@@ -519,7 +540,7 @@ port = 8443
 
 | Command | What it does |
 |---|---|
-| `goethe config path` | Print the path to `goethe.toml` |
+| `goethe config path` | Print the path to the goethe config file |
 | `goethe config status` | The effective API port and whether it comes from the environment variable, the file, or Goethe's default |
 | `goethe config edit` | Open it in `$EDITOR`, writing a commented template first if it does not exist |
 
@@ -563,7 +584,9 @@ Optional. Set them in your shell, or in `goethe.env` inside Goethe's folder so t
 | No connection | Wrong address or port, `http` instead of `https`, or a firewall | Use the address from `goethe api` |
 | `403` | Your address isn't allowed | `goethe api allow add <your-ip>` |
 | `401` | Missing or wrong key | Send the key, for example `Authorization: Bearer <key>` |
-| `404 Model Not Found` | Unknown model, or the key isn't allowed that model | Use a name from `goethe api` |
+| `403 model_not_allowed` | The key isn't allowed that model | Use a key for that model, or change its `--models` |
+| `403 key_not_for_node` | A workspace key (`goethe_ck_`) for another cluster | Use a key for this node's cluster |
+| `404 Model Not Found` | Unknown model | Use a name from `goethe api` |
 | `429` | Too many requests | Slow down, or raise the key's `--rpm` |
 | `503` | The model isn't ready, or is unloading | Wait, or check `goethe ps` |
 

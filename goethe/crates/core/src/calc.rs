@@ -80,6 +80,11 @@ pub fn mem_fraction_from_free(need: &Need, min_free_gb: f64, context_gb: f64) ->
     Ok((need.pool() / (min_free_gb - context_gb).max(need.pool())).min(MAX_MEM_FRACTION))
 }
 
+pub fn held_back_gb(total_gb: f64, mem_fraction: Option<f64>) -> f64 {
+    // What a pinned memory fraction F keeps out of a load: (1 - F) x total, so the fit fills F x total minus what others hold; unpinned, nothing (the load fills the card).
+    mem_fraction.map_or(0.0, |f| (1.0 - f) * total_gb)
+}
+
 pub fn learned_overhead(used_gb: f64, need: &Need, learned_gb: f64) -> Option<f64> {
     // The learned overhead after a load: raised when real per-GPU use beats the budget by more than the slack (the excess is non-static), lowered when a learned figure overshoots the measurement by more than the slack.
     let over = used_gb - need.total();
@@ -126,6 +131,11 @@ mod tests {
     fn mem_fraction_rejects_when_budget_misses() {
         let err = mem_fraction_from_free(&need(45.0, 3.2, 1.8), 50.0, 0.0).unwrap_err();
         assert!(err.contains("missing"), "{err}");
+    }
+
+    #[test]
+    fn a_memory_fraction_holds_back_the_rest_of_the_card() {
+        assert_eq!([None, Some(1.0), Some(0.75)].map(|f| held_back_gb(32.0, f)), [0.0, 0.0, 8.0]);
     }
 
     #[test]

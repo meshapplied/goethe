@@ -1,4 +1,4 @@
-// Gated kernel-pack pull. goethe does network and auth; goethe-engine decides trust (signature, rollback, identity, arch).
+// Kernel-pack pull, for every machine (a logged-in node sends its token so the console counts its downloads); goethe does the network, goethe-engine decides trust (signature, rollback, identity, arch).
 
 use crate::engines::{goethe_engine::{PACK_FILE, PACK_VERIFY}, resolve_python};
 use crate::messages::{NOTHING_DOWNLOADED, ONLY_PACK};
@@ -15,10 +15,29 @@ pub trait Broker {
     fn range(&self, file: &str, off: u64, len: u64) -> Result<Vec<u8>, String>;
 }
 
-pub struct HttpBroker<'a> {
+pub struct HttpBroker {
     store: String,
-    token: &'a dyn Fn() -> Result<String, String>,
+    token: Option<String>,
     link: RefCell<Option<(String, String, Instant)>>,
+}
+
+pub struct Source {
+    pub platform_url: String,
+    pub(crate) token: Option<String>,
+}
+
+impl Source {
+    pub fn of(home: &Path) -> Result<Source, String> {
+        // Where packs come from: the platform this machine is linked to, with its node token, else the configured platform without one.
+        match crate::client::link::load_credentials(home) {
+            Ok(Some(c)) => Ok(Source { platform_url: c.platform_url, token: Some(c.token.expose().to_string()) }),
+            _ => Ok(Source { platform_url: crate::client::link::platform_url()?, token: None }),
+        }
+    }
+
+    pub fn broker(&self) -> HttpBroker {
+        HttpBroker::new(&self.platform_url, self.token.clone())
+    }
 }
 
 const LINK_REUSE: Duration = Duration::from_secs(240);
@@ -27,8 +46,8 @@ const MAX_MANIFEST: u64 = 16 << 20;
 const MAX_INDEX: u64 = 64 << 20;
 const MERGE_GAP: u64 = 1 << 20;
 
-impl<'a> HttpBroker<'a> {
-    pub fn new(store: &str, token: &'a dyn Fn() -> Result<String, String>) -> HttpBroker<'a> {
+impl HttpBroker {
+    pub fn new(store: &str, token: Option<String>) -> HttpBroker {
         HttpBroker { store: store.trim_end_matches('/').to_string(), token, link: RefCell::new(None) }
     }
 
@@ -37,14 +56,14 @@ impl<'a> HttpBroker<'a> {
     }
 
     fn platform(&self, path: &str) -> Result<ureq::Response, String> {
-        // One request to the platform with the node's token; a redirect comes back to the caller, which follows it without the token.
-        let token = (self.token)()?;
-        match Self::agent().get(&format!("{}{path}", self.store)).set("Authorization", &format!("Bearer {token}")).call() {
+        // One request to the platform, with the node's token when there is one; a redirect comes back to the caller, which follows it without the token.
+        let mut req = Self::agent().get(&format!("{}{path}", self.store));
+        if let Some(token) = &self.token {
+            req = req.set("Authorization", &format!("Bearer {token}"));
+        }
+        match req.call() {
             Ok(r) => Ok(r),
-            Err(ureq::Error::Status(401, _)) => {
-                Err("the console did not accept this node's login (logged out, removed, or its login expired); run goethe login".into())
-            }
-            Err(ureq::Error::Status(403, _)) => Err("the console refused the kernel pack for this workspace".into()),
+            Err(ureq::Error::Status(403, _)) => Err("the console refused the kernel pack".into()),
             Err(ureq::Error::Status(404, _)) => Err(format!("{path}: not in the pack store")),
             Err(ureq::Error::Status(429, _)) => Err("the console is rate limiting pack downloads; try again in a minute".into()),
             Err(ureq::Error::Status(c, _)) => Err(format!("{path}: HTTP {c}")),
@@ -87,7 +106,7 @@ impl<'a> HttpBroker<'a> {
     }
 }
 
-impl Broker for HttpBroker<'_> {
+impl Broker for HttpBroker {
     fn index(&self) -> Result<Vec<u8>, String> {
         self.bytes("/packs/v2/index.json")
     }
@@ -104,12 +123,12 @@ impl Broker for HttpBroker<'_> {
 
 const RETRY_DELAYS: [Duration; 2] = [Duration::from_secs(2), Duration::from_secs(6)];
 
-pub enum Attempt {
+pub(crate) enum Attempt {
     Again(String),
     Final(String),
 }
 
-pub fn retry<T>(delays: &[Duration], sleep: &dyn Fn(Duration), say: &mut dyn FnMut(String), mut f: impl FnMut() -> Result<T, Attempt>) -> Result<T, String> {
+pub(crate) fn retry<T>(delays: &[Duration], sleep: &dyn Fn(Duration), say: &mut dyn FnMut(String), mut f: impl FnMut() -> Result<T, Attempt>) -> Result<T, String> {
     // Up to delays.len() + 1 tries: a transient failure (network, timeout, 5xx) waits and tries again with one line each, a final one stops.
     for (i, delay) in delays.iter().enumerate() {
         match f() {
@@ -126,7 +145,7 @@ pub fn retry<T>(delays: &[Duration], sleep: &dyn Fn(Duration), say: &mut dyn FnM
     })
 }
 
-impl HttpBroker<'_> {
+impl HttpBroker {
     fn range_once(&self, file: &str, off: u64, len: u64) -> Result<Vec<u8>, Attempt> {
         // One try of a byte range: a stale download link is renewed once; network trouble and 429 or 5xx are worth another try, other answers are not.
         let mut fresh = false;
@@ -191,7 +210,7 @@ pub(crate) fn wait_until_runnable(script: &Path) {
     }
 }
 
-fn answered(args: &[String], code: i32) -> bool {
+pub(crate) fn answered(args: &[String], code: i32) -> bool {
     // Exit 3 is an answer only from pack match (no pack has these weights) and pack runs (this GPU runs none); from a verify it is a failure.
     let answers_no = args.first().is_some_and(|a| a == "pack") && args.get(1).is_some_and(|a| a == "match" || a == "runs");
     code == 0 || (code == 3 && answers_no)
@@ -226,7 +245,7 @@ pub struct Offer {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct Overlay {
+pub(crate) struct Overlay {
     pub file: String,
     pub base: String,
     pub size: u64,
@@ -244,19 +263,12 @@ pub struct Entry {
     pub aux: Value,
     pub drafter: Value,
     pub min_engine: (u64, u64, u64),
-    pub overlays: Vec<Overlay>,
+    pub(crate) overlays: Vec<Overlay>,
     pub untested: bool,
     pub max_ctx: Option<u64>,
     pub lanes: Option<u64>,
 }
 
-fn platform_base(home: &Path) -> Result<String, String> {
-    // The platform this machine talks to for packs: the one it is linked to, else the configured default.
-    match crate::client::link::load_credentials(home) {
-        Ok(Some(c)) => Ok(c.platform_url),
-        _ => crate::client::link::platform_url(),
-    }
-}
 
 pub fn catalog(home: &Path) -> Option<Vec<u8>> {
     // The platform's public pack index (unverified bytes), revalidated with its ETag and cached under packs/catalog. Only decides what to offer: everything installed is verified by goethe-engine against the signed index again. None when the platform is unreachable and nothing is cached; a failure is remembered for a few minutes.
@@ -274,7 +286,7 @@ pub fn catalog(home: &Path) -> Option<Vec<u8>> {
     if recent_miss || crate::hf::offline_mode() {
         return cached();
     }
-    let base = platform_base(home).ok()?;
+    let base = Source::of(home).ok()?.platform_url;
     let mut req = crate::net::agent().get(&format!("{}/packs/v2/index.json", base.trim_end_matches('/'))).timeout(std::time::Duration::from_secs(10));
     if let (Some(tag), true) = (std::fs::read_to_string(&etag).ok(), body.is_file()) {
         req = req.set("If-None-Match", tag.trim());
@@ -517,14 +529,14 @@ pub fn aux(e: &Entry) -> Option<(String, Option<String>, Vec<String>)> {
     (!files.is_empty()).then(|| (repo.to_string(), e.aux["revision"].as_str().map(String::from), files))
 }
 
-pub struct Drafter {
+pub(crate) struct Drafter {
     pub name: String,
     pub repo: String,
     pub revision: Option<String>,
     pub files: Vec<(String, u64, String)>,
 }
 
-pub fn drafter(e: &Entry) -> Option<Drafter> {
+pub(crate) fn drafter(e: &Entry) -> Option<Drafter> {
     // The speculative-decoding drafter the signed entry names: aux's rules, plus each file's bytes and sha256; any bad field drops it whole.
     let d = &e.drafter;
     let repo = d["repo"].as_str().filter(|r| crate::paths::validate_model_id(r).is_ok())?.to_string();
@@ -601,12 +613,21 @@ pub fn last_serial(home: &Path) -> u64 {
     std::fs::read_to_string(serial_path(home)).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0)
 }
 
+pub(crate) fn accepted_serial(code: i32, serial: Option<u64>, last: u64) -> Result<u64, String> {
+    // The serial of an index goethe-engine verified (exit 0) against the pinned keys and `last`, the last one installed; refused without one or below `last`, so a rolled-back index is never taken even from an engine that let it pass. Kani proves it (the trust proofs module).
+    match (code, serial) {
+        (0, Some(serial)) if serial >= last => Ok(serial),
+        (0, Some(_)) => Err("its serial is older than the one installed".to_string()),
+        _ => Err("the engine gave no serial".to_string()),
+    }
+}
+
 fn s(p: &Path) -> String {
     p.to_string_lossy().into_owned()
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct Variant {
+pub(crate) struct Variant {
     pub id: String,
     pub quant: String,
     pub files: Vec<String>,
@@ -619,7 +640,7 @@ pub struct Variant {
 pub struct Plan {
     pub entry: Entry,
     pub prefix: Vec<u8>,
-    pub variants: Vec<Variant>,
+    pub(crate) variants: Vec<Variant>,
     pub serial: u64,
 }
 
@@ -684,8 +705,10 @@ pub fn plan(home: &Path, model_id: &str, arch: &str, quant: Option<&str>, broker
     std::fs::write(&ix, &raw).map_err(|e| e.to_string())?;
     std::fs::write(&sg, broker.index_sig().map_err(PlanError::Unreachable)?).map_err(|e| e.to_string())?;
     let v = |x: &str| x.to_string();
-    let verified = run(&[v("index"), v("verify"), v("--index"), s(&ix), v("--sig"), s(&sg), v("--last-serial"), last_serial(home).to_string()])?.1;
-    let serial = serde_json::from_str::<Value>(&verified).map_err(|e| format!("index verify: {e}"))?["serial"].as_u64().ok_or("index verify: no serial")?;
+    let last = last_serial(home);
+    let (code, verified) = run(&[v("index"), v("verify"), v("--index"), s(&ix), v("--sig"), s(&sg), v("--last-serial"), last.to_string()])?;
+    let serial = serde_json::from_str::<Value>(&verified).map_err(|e| format!("index verify: {e}"))?["serial"].as_u64();
+    let serial = accepted_serial(code, serial, last).map_err(|e| format!("index verify: {e}"))?;
     let Some(entry) = best(&raw, model_id, &[arch.to_string()], crate::pyenv::ENGINE_VERSION) else { return Ok(None) };
     let (prefix, _) = fetch_prefix(broker, &entry)?;
     let tmp = crate::paths::private_dir_in(&work, "plan")?;
@@ -720,7 +743,7 @@ pub fn plan(home: &Path, model_id: &str, arch: &str, quant: Option<&str>, broker
     Ok(Some(Plan { entry, prefix, variants, serial }))
 }
 
-pub fn pick(variants: &[Variant], in_repo: impl Fn(&str) -> bool, fits: impl Fn(&[String]) -> bool) -> Result<&Variant, Option<String>> {
+pub(crate) fn pick(variants: &[Variant], in_repo: impl Fn(&str) -> bool, fits: impl Fn(&[String]) -> bool) -> Result<&Variant, Option<String>> {
     // The variant to download: among those this GPU runs with every file in the repo, the first that fits disk and VRAM, else the first. Err(Some(why)): this GPU runs none; Err(None): no runnable variant's files are in the repo. O(variants x files).
     let ok: Vec<&Variant> = variants.iter().filter(|v| v.why.is_none() && v.files.iter().all(|f| in_repo(f))).collect();
     ok.iter().find(|v| fits(&v.files)).or(ok.first()).copied().ok_or_else(|| variants.iter().find_map(|v| v.why.clone()))
@@ -887,7 +910,7 @@ pub fn finish_as(
     }
     let mut ok = verify().map_err(undo)?.1;
     if let Some(d) = drafter(e).filter(|d| dir.join("drafter").join(&d.files[0].0).is_file()) {
-        match d.files.iter().all(|(n, _, h)| crate::update::sha256_file(&dir.join("drafter").join(n)).ok().as_deref() == Some(h.as_str())) {
+        match d.files.iter().all(|(n, _, h)| crate::sha::sha256_file(&dir.join("drafter").join(n)).ok().as_deref() == Some(h.as_str())) {
             true => {
                 let mut v: Value = serde_json::from_str(&ok).map_err(|err| undo(format!("pack verify: {err}")))?;
                 v["drafter"] = d.files.iter().map(|(n, ..)| format!("drafter/{n}")).collect();
@@ -920,9 +943,7 @@ mod tests {
 
     const BLOB: &[u8] = b"kernel blob bytes";
 
-    fn sha(b: &[u8]) -> String {
-        crate::sha::digest_hex(b)
-    }
+    use crate::sha::digest_hex as sha;
 
     struct Pack {
         bytes: Vec<u8>,
@@ -1001,7 +1022,7 @@ mod tests {
         }
         fn range(&self, _: &str, off: u64, len: u64) -> Result<Vec<u8>, String> {
             if self.refuse {
-                return Err("the console did not accept this node's login".into());
+                return Err("the pack store refused the download".into());
             }
             self.ranges.borrow_mut().push((off, len));
             let mut b = self.pack.bytes[off as usize..(off + len) as usize].to_vec();
@@ -1281,6 +1302,20 @@ mod tests {
     }
 
     #[test]
+    fn an_index_older_than_the_installed_serial_is_refused_even_when_the_engine_passed_it() {
+        let (home, dir) = dirs();
+        let b = fake();
+        store_serial(home.path(), 8).unwrap();
+        let err = plan(home.path(), "org/m-gguf", "sm_120a", None, &b, &engine(&b.pack, &[])).unwrap_err();
+        assert_eq!(err, PlanError::Refused("index verify: its serial is older than the one installed".to_string()));
+        store_serial(home.path(), 7).unwrap();
+        assert!(plan(home.path(), "org/m-gguf", "sm_120a", None, &b, &engine(&b.pack, &[])).unwrap().is_some(), "the same serial again is taken");
+        assert_eq!(accepted_serial(0, None, 0), Err("the engine gave no serial".to_string()));
+        assert!(accepted_serial(3, Some(9), 0).is_err());
+        nothing_left(dir.path());
+    }
+
+    #[test]
     fn finish_fetches_only_the_needed_blob_and_verifies_and_stores_the_serial() {
         let (home, dir) = dirs();
         let b = fake();
@@ -1342,7 +1377,7 @@ mod tests {
             std::fs::write(dir.path().join(f), b"old").unwrap();
         }
         b.refuse = true;
-        assert!(finish(home.path(), dir.path(), "sm_120a", &p, &b, &engine(&b.pack, &[])).unwrap_err().contains("login"));
+        assert!(finish(home.path(), dir.path(), "sm_120a", &p, &b, &engine(&b.pack, &[])).unwrap_err().contains("refused"));
         nothing_left(dir.path());
         assert!(!home.path().join("packs/serial").exists());
     }
@@ -1445,8 +1480,7 @@ mod tests {
     fn the_token_goes_to_the_platform_and_the_range_request_to_the_link_without_it() {
         let (target, target_seen) = serve("HTTP/1.1 206 Partial Content\r\nContent-Length: 4\r\nConnection: close\r\n\r\nabcd".into());
         let (store, store_seen) = serve(format!("HTTP/1.1 302 Found\r\nLocation: {target}/blob\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"));
-        let tok = || Ok("SECRET".into());
-        let b = HttpBroker::new(&store, &tok);
+        let b = HttpBroker::new(&store, Some("SECRET".into()));
         assert_eq!(b.range("m.gcpack", 10, 4).unwrap(), b"abcd");
         let (s, t) = (store_seen.join().unwrap(), target_seen.join().unwrap());
         assert!(s.contains("GET /packs/v2/pack/m.gcpack") && s.contains("Bearer SECRET"));
@@ -1454,11 +1488,9 @@ mod tests {
     }
 
     #[test]
-    fn http_401_and_a_missing_login_are_errors() {
-        let (store, _h) = serve("HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into());
-        let tok = || Ok("bad".into());
-        assert!(HttpBroker::new(&store, &tok).index().unwrap_err().contains("goethe login"));
-        let none = || Err("not logged in".into());
-        assert!(HttpBroker::new("http://127.0.0.1:1", &none).range("m.gcpack", 0, 16).unwrap_err().contains("not logged in"));
+    fn a_machine_without_a_login_asks_without_a_token() {
+        let (store, seen) = serve("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}".into());
+        assert_eq!(HttpBroker::new(&store, None).index().unwrap(), b"{}");
+        assert!(!seen.join().unwrap().to_ascii_lowercase().contains("authorization"));
     }
 }
