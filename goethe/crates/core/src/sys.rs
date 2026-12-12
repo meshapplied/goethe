@@ -56,6 +56,33 @@ pub fn random_bytes(buf: &mut [u8]) {
     }
 }
 
+pub fn output_within(cmd: &mut std::process::Command, limit: std::time::Duration) -> std::io::Result<std::process::Output> {
+    // A command's status, stdout and stderr; past the limit it is killed and the error is TimedOut. Both pipes drain on threads so a full pipe never stalls it.
+    use std::process::Stdio;
+    let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    let drain = |pipe: Option<Box<dyn std::io::Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut v = Vec::new();
+            let _ = pipe.map(|mut p| p.read_to_end(&mut v));
+            v
+        })
+    };
+    let (out, err) = (drain(child.stdout.take().map(|p| Box::new(p) as _)), drain(child.stderr.take().map(|p| Box::new(p) as _)));
+    let deadline = std::time::Instant::now() + limit;
+    let status = loop {
+        match child.try_wait()? {
+            Some(s) => break s,
+            None if std::time::Instant::now() < deadline => std::thread::sleep(std::time::Duration::from_millis(20)),
+            None => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, format!("did not finish within {}s and was stopped", limit.as_secs())));
+            }
+        }
+    };
+    Ok(std::process::Output { status, stdout: out.join().unwrap_or_default(), stderr: err.join().unwrap_or_default() })
+}
+
 #[cfg(target_os = "linux")]
 mod imp {
     use super::{Memory, ProcStat};
