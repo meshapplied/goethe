@@ -78,6 +78,7 @@ pub mod watchdog_policy;
 pub mod watchdog_liveness;
 pub mod slots;
 pub mod snapshot;
+pub mod engine_heal;
 pub mod engine_overhead;
 pub mod startup_stall;
 pub mod key_usage;

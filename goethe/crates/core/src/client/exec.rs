@@ -19,16 +19,65 @@ static RUNNING: Mutex<Vec<Running>> = Mutex::new(Vec::new());
 
 struct Running {
     home: PathBuf,
-    kind: Kind,
+    lane: Lane,
     cmd_id: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Lane {
+    Read,
+    Write(Kind),
+    Install,
+    Free,
+}
+
+fn lane(a: &Action) -> Lane {
+    // Reads share up to four slots; a long install has its own slot so loads and its cancel still run; a cancel only signals, so it takes none.
+    match a {
+        Action::ModelInstall(_) => Lane::Install,
+        Action::ModelInstallCancel(_) => Lane::Free,
+        a if is_read(a.kind()) => Lane::Read,
+        a => Lane::Write(a.kind()),
+    }
 }
 
 pub struct Engines {
     pub load: fn(LoadParams) -> Result<Value, String>,
     pub unload: fn(&str) -> Result<(), String>,
+    pub cli: super::remote_cli::Runner,
 }
 
-const SUPERVISOR: Engines = Engines { load: supervisor_load, unload: supervisor_unload };
+const SUPERVISOR: Engines = Engines { load: supervisor_load, unload: supervisor_unload, cli: super::remote_cli::run };
+
+const ACTIONS: [&str; 22] = [
+    "status.read",
+    "models.catalog",
+    "doctor.read",
+    "logs.read",
+    "model.install",
+    "model.install.cancel",
+    "model.remove",
+    "model.load",
+    "model.unload",
+    "gpu.allow",
+    "gpu.deny",
+    "api.key.create",
+    "api.key.rotate",
+    "api.key.revoke",
+    "api.expose",
+    "api.allow",
+    "api.share",
+    "api.share.stop",
+    "goethe.update",
+    "goethe.update.rollback",
+    "trust.add",
+    "trust.remove",
+];
+
+pub fn actions() -> &'static [&'static str] {
+    // The catalog actions this goethe runs remotely, as the snapshot reports them (remote.actions).
+    &ACTIONS
+}
 
 fn supervisor_load(params: LoadParams) -> Result<Value, String> {
     // What goethed's load RPC runs, after the limits check the CLI makes first; nothing waits here, the console sees the instance come up in the state.
@@ -74,14 +123,18 @@ fn is_read(kind: Kind) -> bool {
     matches!(kind, Kind::Read | Kind::Data)
 }
 
-fn claim(home: &Path, kind: Kind, cmd_id: &str) -> Option<Claim> {
-    // Per home, one write of a kind at a time and up to four reads; None while that is taken.
+fn claim(home: &Path, lane: Lane, cmd_id: &str) -> Option<Claim> {
+    // Per home, one write of a kind at a time, one install, up to four reads and any number of cancels; None while that is taken.
     let mut running = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
-    let full = if is_read(kind) { running.iter().filter(|r| r.home == home && is_read(r.kind)).count() >= MAX_READS } else { running.iter().any(|r| r.home == home && r.kind == kind) };
+    let full = match lane {
+        Lane::Read => running.iter().filter(|r| r.home == home && r.lane == Lane::Read).count() >= MAX_READS,
+        Lane::Free => false,
+        other => running.iter().any(|r| r.home == home && r.lane == other),
+    };
     if full {
         return None;
     }
-    running.push(Running { home: home.to_path_buf(), kind, cmd_id: cmd_id.to_string() });
+    running.push(Running { home: home.to_path_buf(), lane, cmd_id: cmd_id.to_string() });
     Some(Claim { home: home.to_path_buf(), cmd_id: cmd_id.to_string() })
 }
 
@@ -105,7 +158,7 @@ fn handle_with(home: &Path, cmd_id: String, v2: bool, checked: Result<Verified, 
         Ok(v) => v,
         Err((r, msg)) => return refuse(home, &cmd_id, r, &msg, v2, emit),
     };
-    let kind = v.action.kind();
+    let lane = lane(&v.action);
     let accepted = CommandEvent::Accepted { cmd_id: cmd_id.clone() };
     let claimed = {
         let _guard = SEEN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -124,7 +177,7 @@ fn handle_with(home: &Path, cmd_id: String, v2: bool, checked: Result<Verified, 
                 let _ = save_seen(home, &seen);
                 Ok(Err(events))
             }
-            None => match claim(home, kind, &cmd_id) {
+            None => match claim(home, lane, &cmd_id) {
                 None => Err(Refusal::Busy),
                 Some(c) => {
                     keep(&mut seen, Seen { cmd_id: cmd_id.clone(), body_sha256: v.body_sha256.clone(), expires_ms: v.command.expires_ms, seen_ms: now_ms, events: vec![accepted.clone()] }, now_ms);
@@ -144,7 +197,7 @@ fn handle_with(home: &Path, cmd_id: String, v2: bool, checked: Result<Verified, 
     emit(accepted.clone());
     let progress = CommandEvent::Progress { cmd_id: cmd_id.clone(), phase: v.action.name().into(), pct: None, message: None, sealed: None };
     emit(progress.clone());
-    let done = match run(home, &v, engines, now_ms) {
+    let done = match run(home, &v, engines, now_ms, &cmd_id, emit) {
         Ok(result) => {
             crate::client::link::state_changed();
             sealed_done(&v, &cmd_id, true, result, None, None)
@@ -167,6 +220,7 @@ fn handle_with(home: &Path, cmd_id: String, v2: bool, checked: Result<Verified, 
         errcode::record_at(home, Code::RemoteStorage, &e);
     }
     emit(done);
+    super::remote_actions::after_done(home, &v.command.cmd_id);
 }
 
 fn is_v2(body_b64: &str) -> bool {
@@ -240,20 +294,7 @@ fn finish_checked(v: Verified) -> Result<Verified, (Refusal, String)> {
 }
 
 fn supported(a: &Action) -> bool {
-    matches!(
-        a,
-        Action::ModelLoad(_)
-            | Action::ModelUnload(_)
-            | Action::GpuAllow(_)
-            | Action::GpuDeny(_)
-            | Action::KeyCreate(_)
-            | Action::KeyRotate(_)
-            | Action::KeyRevoke(_)
-            | Action::TrustAdd(_)
-            | Action::TrustRemove(_)
-            | Action::StatusRead(_)
-            | Action::LogsRead(_)
-    )
+    ACTIONS.contains(&a.name())
 }
 
 fn not_admin(home: &Path, key_id: &str, why: &str) -> Result<(), Failure> {
@@ -298,7 +339,7 @@ fn refusal_text(r: Refusal) -> &'static str {
         Refusal::Sig => "signature or batch does not verify",
         Refusal::KeyUnknown => "passkey not pinned on this node",
         Refusal::KeyCap => "passkey not allowed this kind of change",
-        Refusal::Policy => "this node has not enabled this kind of change (goethe remote allow)",
+        Refusal::Policy => "Remote commands are off on this node (goethe remote on turns them on).",
         Refusal::Expired => "command expired or validity window too long",
         Refusal::Replay => "command id reused for a different command",
         Refusal::Busy => "a command of the same kind is already running",
@@ -366,9 +407,12 @@ fn db(home: &Path) -> Result<rusqlite::Connection, Failure> {
     crate::db::open(home).map_err(|e| fail(Code::RemoteDbOpen, e.to_string()))
 }
 
-fn run(home: &Path, v: &Verified, engines: &Engines, now_ms: u64) -> Result<Option<Value>, Failure> {
-    // One action, through the functions the CLI and goethed's local RPC call; the node never sees a raw key secret.
+fn run(home: &Path, v: &Verified, engines: &Engines, now_ms: u64, cmd_id: &str, emit: &mut dyn FnMut(CommandEvent)) -> Result<Option<Value>, Failure> {
+    // One action, through the functions the CLI and goethed's local RPC call, or the goethe command itself; the node never sees a raw key secret.
     let failed = |e: String| fail(Code::RemoteActionFailed, e);
+    if let Some(r) = super::remote_actions::run(home, &v.action, cmd_id, engines.cli, emit) {
+        return r.map_err(|(code, message)| fail(code, message));
+    }
     match &v.action {
         Action::ModelLoad(a) => {
             let params = load_params(a).map_err(|e| fail(Code::RemoteArgs, e))?;
@@ -396,7 +440,7 @@ fn run(home: &Path, v: &Verified, engines: &Engines, now_ms: u64) -> Result<Opti
         }
         Action::KeyCreate(a) => {
             let models = a.models.as_ref().map(|m| m.join(","));
-            let key_id = crate::security::create_key_from_hash(home, &a.name, &a.key_hash, &a.prefix, a.expires.as_deref(), models.as_deref())
+            let key_id = crate::security::create_key_from_hash(home, &a.name, &a.key_hash, &a.prefix, a.rpm.map(i64::from), a.expires.as_deref(), models.as_deref())
                 .map_err(|e| fail(Code::RemoteArgs, e))?;
             Ok(Some(json!({ "key_id": key_id })))
         }
@@ -450,7 +494,11 @@ mod tests {
         if instance_id == "inst-1" { Ok(()) } else { Err("unexpected instance".into()) }
     }
 
-    const FAKE: Engines = Engines { load: fake_load, unload: fake_unload };
+    fn fake_cli(_: &Path, args: &[String], _: &mut dyn FnMut(&str)) -> Result<super::super::remote_cli::Out, String> {
+        Ok(super::super::remote_cli::Out { ok: args.first().is_some_and(|a| a == "install"), stdout: String::new(), tail: "refused".into() })
+    }
+
+    const FAKE: Engines = Engines { load: fake_load, unload: fake_unload, cli: fake_cli };
 
     fn linked() -> tempfile::TempDir {
         let h = tempfile::tempdir().unwrap();
@@ -462,9 +510,6 @@ mod tests {
             linked_at: "2026-11-11T10:00:00Z".into(),
         };
         crate::client::link::save_credentials(h.path(), &c).unwrap();
-        for k in Kind::ALL {
-            remote::set_allowed(h.path(), k, true).unwrap();
-        }
         h
     }
 
@@ -561,8 +606,9 @@ mod tests {
         for code in ["REMOTE_SIG", "REMOTE_EXPIRED", "REMOTE_WRONG_NODE", "REMOTE_KEY_UNKNOWN", "REMOTE_KEY_CAP", "REMOTE_ARGS"] {
             assert!(log.contains(code), "{code} not logged");
         }
-        remote::set_allowed(h.path(), Kind::Change, false).unwrap();
+        remote::set_enabled(h.path(), false).unwrap();
         assert_eq!(refusal(&send(h.path(), &good, NOW)), Some(Refusal::Policy));
+        assert!(std::fs::read_to_string(h.path().join("errors.log")).unwrap().contains("Remote commands are off on this node (goethe remote on turns them on)."));
         assert_eq!(outcome(h.path(), "c1"), None, "a refused command leaves no outcome");
     }
 
@@ -570,19 +616,24 @@ mod tests {
     fn an_unlinked_node_refuses_everything_and_a_busy_kind_waits() {
         let h = tempfile::tempdir().unwrap();
         let pk = pinned(h.path(), Kind::Trust);
-        remote::set_allowed(h.path(), Kind::Change, true).unwrap();
         let signed = pk.sign(&[cmd("c1", "model.load", load("org/m"))]).remove(0);
         assert_eq!(refusal(&send(h.path(), &signed, NOW)), Some(Refusal::WrongNode));
         let h = linked();
         let pk = pinned(h.path(), Kind::Trust);
         let signed = pk.sign(&[cmd("c1", "model.load", load("org/m"))]).remove(0);
-        let held = claim(h.path(), Kind::Change, "other").unwrap();
+        let held = claim(h.path(), Lane::Write(Kind::Change), "other").unwrap();
         assert_eq!(refusal(&send(h.path(), &signed, NOW)), Some(Refusal::Busy));
         assert!(done(&send(h.path(), &pk.sign(&[cmd("c2", "trust.remove", json!({ "key_id": "kx" }))]).remove(0), NOW)).2.is_some(), "another kind still runs");
         drop(held);
         assert!(done(&send(h.path(), &signed, NOW)).0);
         let install = pk.sign(&[cmd("c3", "model.install", load("org/m"))]).remove(0);
-        assert_eq!(refusal(&send(h.path(), &install, NOW)), Some(Refusal::ActionUnknown));
+        let installing = claim(h.path(), Lane::Write(Kind::Change), "busy-load").unwrap();
+        assert_eq!(done(&send(h.path(), &install, NOW)), (true, Some(json!({ "model_id": "org/m" })), None), "an install has its own slot");
+        let cancel = pk.sign(&[cmd("c4", "model.install.cancel", json!({}))]).remove(0);
+        assert_eq!(done(&send(h.path(), &cancel, NOW)), (true, Some(json!({ "stopped": false })), None));
+        drop(installing);
+        let remove = pk.sign(&[cmd("c5", "model.remove", load("org/m"))]).remove(0);
+        assert_eq!(done(&send(h.path(), &remove, NOW)).2.as_deref(), Some("REMOTE_ACTION_FAILED"), "a failed goethe remove keeps its code");
     }
 
     #[test]
@@ -804,7 +855,7 @@ mod tests {
     #[test]
     fn a_v2_refusal_carries_the_code_only_no_free_text() {
         let h = linked();
-        remote::set_allowed(h.path(), Kind::Change, false).unwrap();
+        remote::set_enabled(h.path(), false).unwrap();
         let pk = pinned(h.path(), Kind::Trust);
         let reply = goethe_proto::SealKey::generate();
         let signed = pk.sign_v2(&[v2_command(Kind::Change, "model.load", load("org/m"), &reply.public_b64())]).remove(0);
@@ -937,14 +988,18 @@ mod tests {
     #[test]
     fn four_reads_run_at_once_and_writes_stay_one_per_kind() {
         let h = tempfile::tempdir().unwrap();
-        let reads: Vec<Claim> = (0..4).map(|i| claim(h.path(), if i % 2 == 0 { Kind::Read } else { Kind::Data }, &format!("r{i}")).unwrap()).collect();
-        assert!(claim(h.path(), Kind::Read, "r4").is_none(), "a fifth read waits");
-        let write = claim(h.path(), Kind::Change, "w1").unwrap();
-        assert!(claim(h.path(), Kind::Change, "w2").is_none());
+        let reads: Vec<Claim> = (0..4).map(|i| claim(h.path(), Lane::Read, &format!("r{i}")).unwrap()).collect();
+        assert!(claim(h.path(), Lane::Read, "r4").is_none(), "a fifth read waits");
+        let write = claim(h.path(), Lane::Write(Kind::Change), "w1").unwrap();
+        assert!(claim(h.path(), Lane::Write(Kind::Change), "w2").is_none());
+        let install = claim(h.path(), Lane::Install, "i1").unwrap();
+        assert!(claim(h.path(), Lane::Install, "i2").is_none(), "one install at a time");
+        assert!(claim(h.path(), Lane::Free, "x1").is_some() && claim(h.path(), Lane::Free, "x2").is_some(), "cancels never wait");
+        drop(install);
         assert!(is_running(h.path(), "r2") && !is_running(h.path(), "r4"));
         drop(reads);
         drop(write);
-        assert!(claim(h.path(), Kind::Read, "r4").is_some());
+        assert!(claim(h.path(), Lane::Read, "r4").is_some());
     }
 
     #[test]

@@ -125,6 +125,22 @@ impl Client {
         parse_heartbeat(&self.post("/api/device/heartbeat", snapshot, Some(token))?)
     }
 
+    pub(crate) fn install_key(&self, token: &Secret, body: &Value) -> Result<Option<Value>, ApiError> {
+        // POST /api/device/install-key: register (202 pending, 200 set) or pinned (204, no body); a non-empty answer must be a JSON object.
+        let resp = self.send(&self.base(), "/api/device/install-key", body.to_string().as_bytes(), Some(token))?;
+        if (300..400).contains(&resp.status()) {
+            return Err(ApiError::Malformed("install-key answered with a redirect".into()));
+        }
+        let text = read_capped(resp)?;
+        if text.trim().is_empty() {
+            return Ok(None);
+        }
+        match serde_json::from_str::<Value>(&text) {
+            Ok(v) if v.is_object() => Ok(Some(v)),
+            _ => Err(ApiError::Malformed("install-key did not return a JSON object".into())),
+        }
+    }
+
     pub fn token_lifetime(&self, token: &Secret, ttl_seconds: Option<u64>) -> Result<Option<String>, ApiError> {
         // This node's own token lifetime (None: no limit of its own); the reply names when the token now expires, if ever.
         let v = self.post("/api/device/token-lifetime", json!({ "ttl_seconds": ttl_seconds }).to_string().as_bytes(), Some(token))?;
@@ -262,6 +278,7 @@ pub(crate) struct HeartbeatReply {
     pub workspace_key: Option<Value>,
     pub api_keys: Option<Value>,
     pub cluster_id: Option<Option<String>>,
+    pub install_key: Option<crate::client::install_key::Reply>,
 }
 
 fn malformed(what: &str) -> ApiError {
@@ -390,7 +407,8 @@ fn parse_heartbeat(v: &Value) -> Result<HeartbeatReply, ApiError> {
         Some(Value::String(c)) if valid_id(c) => Some(Some(c.clone())),
         Some(_) => return Err(malformed("heartbeat cluster_id is not an id")),
     };
-    Ok(HeartbeatReply { interval, public_ip, stream_url, workspace_key, api_keys, cluster_id })
+    let install_key = crate::client::install_key::parse(v.get("install_key"));
+    Ok(HeartbeatReply { interval, public_ip, stream_url, workspace_key, api_keys, cluster_id, install_key })
 }
 
 #[cfg(test)]

@@ -1,4 +1,4 @@
-// GOETHE_HOME/remote.json: which kinds of console change this node accepts (all off until the owner allows one) and the pinned passkeys, with an append-only log of pins.
+// GOETHE_HOME/remote.json: whether this node runs signed console commands at all (on unless the owner turned it off) and the pinned passkeys, with an append-only log of pins.
 
 use goethe_proto::{key_fingerprint, Pairing, Policy, Remote, TrustEntry, CONSOLE_ORIGIN, RP_ID};
 pub use goethe_proto::Kind;
@@ -18,6 +18,9 @@ static LOCK: Mutex<()> = Mutex::new(());
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Stored {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    #[serde(default)]
     pub policy: Policy,
     pub trust: Vec<TrustEntry>,
     #[serde(default)]
@@ -40,17 +43,17 @@ pub fn path(home: &Path) -> PathBuf {
 }
 
 pub fn load(home: &Path) -> Result<Stored, String> {
-    // The stored policy and keys; a missing file is everything off and nothing pinned, a damaged or loose one is an error, never read. One open without following a symlink, then every check on that handle, so nothing can swap the file between check and read.
+    // The stored switch and keys; a missing file is on with nothing pinned, a damaged or loose one is an error, never read. One open without following a symlink, then every check on that handle, so nothing can swap the file between check and read.
     let p = path(home);
     let file = match std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(&p) {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Stored::default()),
-        Err(e) => return Err(format!("cannot read {}: {e}; remove it and allow kinds again", p.display())),
+        Err(e) => return Err(format!("cannot read {}: {e}; remove it and pin your keys again", p.display())),
     };
     let meta = file.metadata().map_err(|e| format!("cannot read {}: {e}", p.display()))?;
     let uid = unsafe { libc::geteuid() };
     if !meta.file_type().is_file() || meta.uid() != uid || meta.len() > MAX_BYTES {
-        return Err(format!("{} is not a regular file of yours under 256 KB; remove it and allow kinds again", p.display()));
+        return Err(format!("{} is not a regular file of yours under 256 KB; remove it and pin your keys again", p.display()));
     }
     if meta.mode() & 0o077 != 0 {
         return Err(format!("{} can be read or changed by other users; fix it with: chmod 600 {}", p.display(), p.display()));
@@ -58,9 +61,9 @@ pub fn load(home: &Path) -> Result<Stored, String> {
     let mut text = String::new();
     std::io::Read::read_to_string(&mut std::io::Read::take(file, MAX_BYTES + 1), &mut text).map_err(|e| format!("cannot read {}: {e}", p.display()))?;
     if text.len() as u64 > MAX_BYTES {
-        return Err(format!("{} is not a regular file of yours under 256 KB; remove it and allow kinds again", p.display()));
+        return Err(format!("{} is not a regular file of yours under 256 KB; remove it and pin your keys again", p.display()));
     }
-    serde_json::from_str(&text).map_err(|_| format!("{} is damaged; remove it and allow kinds again", p.display()))
+    serde_json::from_str(&text).map_err(|_| format!("{} is damaged; remove it and pin your keys again", p.display()))
 }
 
 fn save(home: &Path, s: &Stored) -> Result<(), String> {
@@ -78,25 +81,29 @@ fn change<T>(home: &Path, f: impl FnOnce(&mut Stored) -> Result<T, String>) -> R
     Ok(out)
 }
 
-pub fn status(home: &Path) -> Remote {
-    // Policy and pinned keys (public data only); an unreadable file counts as all off, nothing pinned.
-    let s = load(home).unwrap_or_default();
-    Remote { policy: s.policy, trust: s.trust }
+impl Stored {
+    pub fn enabled(&self) -> bool {
+        self.enabled.unwrap_or(true)
+    }
 }
 
-pub fn set_allowed(home: &Path, kind: Kind, on: bool) -> Result<(), String> {
+pub fn policy_for(on: bool) -> Policy {
+    // What the node reports and checks: every kind set to the one switch, so the server's early refusal and older consoles keep working.
+    Policy { read: on, change: on, network: on, keys: on, data: on, update: on, destructive: on, trust: on }
+}
+
+pub fn status(home: &Path) -> Remote {
+    // The switch as a policy, the pinned keys (public data only) and the actions this goethe runs; an unreadable file counts as off, nothing pinned.
+    let (on, trust) = match load(home) {
+        Ok(s) => (s.enabled(), s.trust),
+        Err(_) => (false, Vec::new()),
+    };
+    Remote { policy: policy_for(on), trust, actions: super::exec::actions().iter().map(|a| a.to_string()).collect() }
+}
+
+pub fn set_enabled(home: &Path, on: bool) -> Result<(), String> {
     change(home, |s| {
-        let p = s.policy;
-        s.policy = match kind {
-            Kind::Read => Policy { read: on, ..p },
-            Kind::Change => Policy { change: on, ..p },
-            Kind::Network => Policy { network: on, ..p },
-            Kind::Keys => Policy { keys: on, ..p },
-            Kind::Data => Policy { data: on, ..p },
-            Kind::Update => Policy { update: on, ..p },
-            Kind::Destructive => Policy { destructive: on, ..p },
-            Kind::Trust => Policy { trust: on, ..p },
-        };
+        s.enabled = Some(on);
         Ok(())
     })
 }
@@ -151,12 +158,12 @@ pub fn key_line(t: &TrustEntry) -> String {
 }
 
 pub fn status_text(home: &Path) -> Result<String, String> {
-    // goethe remote status: each kind on or off, then the pinned keys.
+    // goethe remote status: the switch, then the pinned keys.
     let s = load(home)?;
-    let mut out = String::from("Console changes this node accepts (goethe remote allow KIND turns one on):\n");
-    for k in Kind::ALL {
-        out.push_str(&format!("  {:<12} {}\n", k.name(), if s.policy.allows(k) { "on" } else { "off" }));
-    }
+    let mut out = match s.enabled() {
+        true => String::from("Remote commands: on (goethe remote off turns them off)\n"),
+        false => String::from("Remote commands: off (goethe remote on turns them on)\n"),
+    };
     out.push('\n');
     out.push_str(&trust_text(&s.trust));
     Ok(out)
@@ -200,29 +207,43 @@ mod tests {
     }
 
     #[test]
-    fn every_kind_starts_off_and_each_allow_persists_alone() {
+    fn remote_commands_start_on_and_one_switch_sets_every_kind() {
         let h = tempfile::tempdir().unwrap();
-        assert_eq!(status(h.path()).policy, Policy::default());
-        set_allowed(h.path(), Kind::Network, true).unwrap();
-        let p = status(h.path()).policy;
-        assert!(p.network && Kind::ALL.iter().filter(|k| p.allows(**k)).count() == 1);
+        assert_eq!(status(h.path()).policy, policy_for(true), "a fresh install is on");
+        assert!(status(h.path()).actions.iter().any(|a| a == "model.install"), "the snapshot names the actions this goethe runs");
+        set_enabled(h.path(), false).unwrap();
+        assert_eq!(status(h.path()).policy, Policy::default(), "off is every kind off");
         assert_eq!(std::fs::metadata(path(h.path())).unwrap().mode() & 0o777, 0o600);
-        set_allowed(h.path(), Kind::Network, false).unwrap();
-        assert_eq!(status(h.path()).policy, Policy::default());
-        assert!(status_text(h.path()).unwrap().contains("network      off"));
+        assert!(status_text(h.path()).unwrap().starts_with("Remote commands: off"));
+        set_enabled(h.path(), true).unwrap();
+        assert!(Kind::ALL.iter().all(|k| status(h.path()).policy.allows(*k)));
+        assert!(status_text(h.path()).unwrap().starts_with("Remote commands: on"));
+        assert!(std::fs::read_to_string(path(h.path())).unwrap().contains("\"enabled\": true"));
+    }
+
+    #[test]
+    fn a_file_written_by_an_older_goethe_with_every_kind_off_reads_as_on() {
+        let h = tempfile::tempdir().unwrap();
+        let old = r#"{"policy":{"change":false,"network":false,"keys":false,"update":false,"destructive":false,"trust":false},"trust":[]}"#;
+        crate::paths::write_private(&path(h.path()), old.as_bytes()).unwrap();
+        assert_eq!(status(h.path()).policy, policy_for(true));
+        pin(h.path(), Passkey::new("k1").trust("u1", Kind::Trust), LOCAL).unwrap();
+        assert!(!std::fs::read_to_string(path(h.path())).unwrap().contains("enabled"), "a pin leaves the switch unwritten");
+        assert_eq!(status(h.path()).policy, policy_for(true));
     }
 
     #[test]
     fn a_loose_or_damaged_file_fails_closed() {
         let h = tempfile::tempdir().unwrap();
-        set_allowed(h.path(), Kind::Change, true).unwrap();
+        set_enabled(h.path(), true).unwrap();
         std::fs::set_permissions(path(h.path()), std::fs::Permissions::from_mode(0o644)).unwrap();
         assert!(load(h.path()).unwrap_err().contains("chmod 600"));
         assert_eq!(status(h.path()).policy, Policy::default(), "an exposed file is not trusted");
-        assert!(set_allowed(h.path(), Kind::Change, true).is_err());
+        assert!(set_enabled(h.path(), true).is_err());
         std::fs::set_permissions(path(h.path()), std::fs::Permissions::from_mode(0o600)).unwrap();
         std::fs::write(path(h.path()), r#"{"policy":{"change":true}}"#).unwrap();
         assert!(load(h.path()).unwrap_err().contains("damaged"));
+        assert_eq!(status(h.path()).policy, Policy::default(), "a damaged file is off");
     }
 
     #[test]

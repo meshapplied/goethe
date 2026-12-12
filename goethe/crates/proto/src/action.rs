@@ -49,6 +49,8 @@ impl Kind {
 pub enum Action {
     #[serde(rename = "model.install")]
     ModelInstall(ModelInstall),
+    #[serde(rename = "model.install.cancel")]
+    ModelInstallCancel(Empty),
     #[serde(rename = "model.load")]
     ModelLoad(ModelLoad),
     #[serde(rename = "model.unload")]
@@ -71,6 +73,8 @@ pub enum Action {
     Allow(Allow),
     #[serde(rename = "api.share")]
     Share(Share),
+    #[serde(rename = "api.share.stop")]
+    ShareStop(Empty),
     #[serde(rename = "goethe.update")]
     Update(Update),
     #[serde(rename = "goethe.update.rollback")]
@@ -81,6 +85,10 @@ pub enum Action {
     TrustRemove(KeyRef),
     #[serde(rename = "status.read")]
     StatusRead(Empty),
+    #[serde(rename = "models.catalog")]
+    ModelsCatalog(Empty),
+    #[serde(rename = "doctor.read")]
+    DoctorRead(Empty),
     #[serde(rename = "logs.read")]
     LogsRead(LogsRead),
 }
@@ -204,6 +212,8 @@ pub struct KeyCreate {
     pub models: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rpm: Option<u32>,
     pub key_hash: String,
     pub prefix: String,
 }
@@ -289,10 +299,10 @@ impl Action {
     pub fn kind_of(name: &str) -> Option<Kind> {
         // The kind of change an action name belongs to; None for a name outside the catalog.
         Some(match name {
-            "status.read" => Kind::Read,
+            "status.read" | "models.catalog" | "doctor.read" => Kind::Read,
             "logs.read" => Kind::Data,
-            "model.install" | "model.load" | "model.unload" | "gpu.allow" | "gpu.deny" => Kind::Change,
-            "api.expose" | "api.allow" | "api.share" => Kind::Network,
+            "model.install" | "model.install.cancel" | "model.load" | "model.unload" | "gpu.allow" | "gpu.deny" => Kind::Change,
+            "api.expose" | "api.allow" | "api.share" | "api.share.stop" => Kind::Network,
             "api.key.create" | "api.key.rotate" | "api.key.revoke" => Kind::Keys,
             "goethe.update" | "goethe.update.rollback" => Kind::Update,
             "model.remove" => Kind::Destructive,
@@ -318,6 +328,7 @@ impl Action {
     pub fn name(&self) -> &'static str {
         match self {
             Action::ModelInstall(_) => "model.install",
+            Action::ModelInstallCancel(_) => "model.install.cancel",
             Action::ModelLoad(_) => "model.load",
             Action::ModelUnload(_) => "model.unload",
             Action::ModelRemove(_) => "model.remove",
@@ -329,11 +340,14 @@ impl Action {
             Action::Expose(_) => "api.expose",
             Action::Allow(_) => "api.allow",
             Action::Share(_) => "api.share",
+            Action::ShareStop(_) => "api.share.stop",
             Action::Update(_) => "goethe.update",
             Action::UpdateRollback(_) => "goethe.update.rollback",
             Action::TrustAdd(_) => "trust.add",
             Action::TrustRemove(_) => "trust.remove",
             Action::StatusRead(_) => "status.read",
+            Action::ModelsCatalog(_) => "models.catalog",
+            Action::DoctorRead(_) => "doctor.read",
             Action::LogsRead(_) => "logs.read",
         }
     }
@@ -353,7 +367,7 @@ impl Action {
             Action::KeyCreate(a) => !a.name.is_empty() && key_hash_valid(&a.key_hash) && prefix_valid(&a.prefix),
             Action::KeyRevoke(a) | Action::TrustRemove(a) => !a.key_id.is_empty(),
             Action::KeyRotate(a) => !a.key_id.is_empty() && key_hash_valid(&a.key_hash) && prefix_valid(&a.prefix),
-            Action::Expose(_) | Action::UpdateRollback(_) | Action::StatusRead(_) => true,
+            Action::Expose(_) | Action::UpdateRollback(_) | Action::StatusRead(_) | Action::ModelsCatalog(_) | Action::DoctorRead(_) | Action::ModelInstallCancel(_) | Action::ShareStop(_) => true,
             Action::LogsRead(a) => !a.target.is_empty() && (1..=LOG_LINES_MAX).contains(&a.lines),
             Action::Allow(a) => a.add.as_deref().unwrap_or_default().iter().all(|c| !everyone(c)),
             Action::Share(a) => {
@@ -414,7 +428,7 @@ mod tests {
     #[test]
     fn every_catalog_example_parses_with_its_kind_and_round_trips() {
         let good = entries(include_str!("../fixtures/actions.json"));
-        assert_eq!(good.len(), 20);
+        assert_eq!(good.len(), 24);
         for (name, args) in good {
             let action = Action::parse(&name, &args).unwrap_or_else(|| panic!("{name} should parse"));
             assert_eq!(action.name(), name);

@@ -448,7 +448,15 @@ fn heartbeat_text(st: &link::PlatformState, daemon_running: bool, now: chrono::D
 }
 
 pub fn status_lines(home: &Path, daemon_running: bool) -> Vec<String> {
-    // The lines goethe status prints under the API.
+    // The lines goethe status prints under the API, and the install key line while the console waits for its approval.
+    let mut lines = link_lines(home, daemon_running);
+    if let (Some(line), true) = (crate::client::install_key::status_line(home), lines.first().is_some_and(|l| l.contains("Linked"))) {
+        lines.push(paint(&line, Color::Yellow));
+    }
+    lines
+}
+
+fn link_lines(home: &Path, daemon_running: bool) -> Vec<String> {
     match link_state(home, daemon_running) {
         Link::NotLinked => vec![format!("Console: Not linked ({})", "goethe login")],
         Link::Unreadable(e) => vec![format!("Console: {} ({e})", paint("credentials not usable", Color::Red))],

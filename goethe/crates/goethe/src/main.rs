@@ -98,14 +98,14 @@ Public always needs --allow <their-ip>/32 and a confirm (--yes, or y on a termin
 
 goethe api expose alone shows where the API listens and who may connect.";
 
-const REMOTE_HELP: &str = "Console commands are signed with a person's passkey and checked here. This node runs one only when its kind is allowed and the passkey is pinned with a cap that covers it:
+const REMOTE_HELP: &str = "Console commands are signed with a person's passkey or browser key and checked here. This node runs one when remote commands are on (the default) and the key is pinned with a cap that covers it:
 
-\t→ goethe remote allow change
-\t→ goethe remote deny change
+\t→ goethe remote off
+\t→ goethe remote on
 \t→ goethe remote trust add <pairing>
 \t→ goethe remote trust remove <key-id>
 
-Kinds, least to most powerful: change, network, keys, update, destructive, trust. goethe remote alone shows the policy and the pinned passkeys.";
+goethe remote alone shows whether remote commands are on and the pinned keys.";
 
 const SHARE_HELP: &str = "Examples:
 
@@ -385,7 +385,7 @@ Without MODEL: the one loaded model, a pick list on a terminal when several are 
     },
     #[command(add = CmdMeta::destructive().says(&["log out", "sign out", "signout", "unlink", "disconnect"]), display_order = 20, about = "Unlink this node from the Goethe console and remove its local credentials.")]
     Logout,
-    #[command(hide = true, add = CmdMeta::read(), display_order = 20, args_conflicts_with_subcommands = true, about = "Which console changes this node accepts, and the passkeys allowed to sign them; every kind is off until allowed here.", after_help = REMOTE_HELP)]
+    #[command(hide = true, add = CmdMeta::read(), display_order = 20, args_conflicts_with_subcommands = true, about = "Whether this node runs signed console commands (on unless turned off), and the keys allowed to sign them.", after_help = REMOTE_HELP)]
     Remote {
         #[command(subcommand)]
         cmd: Option<RemoteCommands>,
@@ -509,26 +509,16 @@ enum UpdateCommands {
 
 #[derive(Subcommand)]
 enum RemoteCommands {
-    #[command(add = CmdMeta::network().says(&["enable", "accept", "permit"]), about = "Accept signed console commands of this kind: read, change, network, keys, data, update, destructive or trust.")]
-    Allow {
-        #[arg(value_name = "KIND", value_parser = remote_kinds(), help = "The kind of change: read, change (load, unload, GPUs), network, keys, data, update, destructive or trust (pin passkeys).")]
-        kind: String,
-    },
-    #[command(add = CmdMeta::change().says(&["disable", "refuse", "block"]), about = "Refuse console commands of this kind again.")]
-    Deny {
-        #[arg(value_name = "KIND", value_parser = remote_kinds(), help = "The kind of change: read, change, network, keys, data, update, destructive or trust.")]
-        kind: String,
-    },
-    #[command(add = CmdMeta::read(), about = "Each kind on or off, and the pinned keys.")]
+    #[command(add = CmdMeta::network().says(&["enable", "accept", "permit"]), about = "Run signed console commands again (the default).")]
+    On,
+    #[command(add = CmdMeta::change().says(&["disable", "refuse", "block"]), about = "Refuse every console command; the pinned keys stay.")]
+    Off,
+    #[command(add = CmdMeta::read(), about = "Whether remote commands are on, and the pinned keys.")]
     Status,
     #[command(add = CmdMeta::read(), about = "The passkeys this node trusts: list, add one from a pairing string, or remove one.")]
     Trust(TrustArgs),
     #[command(add = CmdMeta::change(), about = "Replace the key that seals console results to this node, on demand (it also rotates on goethe update).")]
     Reseal,
-}
-
-fn remote_kinds() -> clap::builder::PossibleValuesParser {
-    clap::builder::PossibleValuesParser::new(goethe_core::client::remote::Kind::ALL.map(|k| k.name()))
 }
 
 #[derive(clap::Args)]
@@ -1325,7 +1315,8 @@ fn main() {
                     yes,
                     allow_downgrade,
                 });
-                match (update, goethe_core::pack_update::run_all(check)) {
+                let packs = if goethe_core::update::packs_done() { Ok(()) } else { goethe_core::pack_update::run_all(check) };
+                match (update, packs) {
                     (Err(a), Err(b)) => Err(goethe_core::errcode::coded(goethe_core::errcode::Code::UpdateFailed, format!("{a}; {b}"))),
                     (Err(e), Ok(())) | (Ok(()), Err(e)) => Err(goethe_core::errcode::coded(goethe_core::errcode::Code::UpdateFailed, e)),
                     (Ok(()), Ok(())) => Ok(()),
@@ -1380,14 +1371,17 @@ fn record_uncoded(args: &[String], msg: &str) {
 }
 
 fn do_remote(cmd: Option<RemoteCommands>) -> Result<(), String> {
-    // goethe remote allow|deny KIND and trust list|add|remove edit GOETHE_HOME/remote.json; nothing, or status, shows it.
+    // goethe remote on|off and trust list|add|remove edit GOETHE_HOME/remote.json; nothing, or status, shows it.
     use goethe_core::client::remote;
     let home = goethe_home();
-    let kind = |k: &str| remote::Kind::parse(k).unwrap_or_else(|| usage(format!("{k} is not a kind of change")));
     let now = goethe_core::sys::unix_ms();
+    let told = |on: bool| {
+        goethe_core::client::link::poke_daemon();
+        println!("{}", if on { "Remote commands: on. This node runs console commands signed by a pinned key whose cap covers them." } else { "Remote commands: off. This node refuses every console command (goethe remote on turns them on)." });
+    };
     match cmd {
-        Some(RemoteCommands::Allow { kind: k }) => remote::set_allowed(&home, kind(&k), true).map(|()| println!("This node now accepts {k} commands signed by a pinned key whose cap allows them.")),
-        Some(RemoteCommands::Deny { kind: k }) => remote::set_allowed(&home, kind(&k), false).map(|()| println!("This node refuses {k} commands from the console.")),
+        Some(RemoteCommands::On) => remote::set_enabled(&home, true).map(|()| told(true)),
+        Some(RemoteCommands::Off) => remote::set_enabled(&home, false).map(|()| told(false)),
         Some(RemoteCommands::Trust(TrustArgs { cmd: Some(TrustCommands::Add { pairing }) })) => remote::add_pairing(&home, &pairing, now).map(|t| println!("Pinned {}", remote::key_line(&t))),
         Some(RemoteCommands::Trust(TrustArgs { cmd: Some(TrustCommands::Remove { key_id }) })) => remote::unpin(&home, &key_id, remote::LOCAL, now).map(|t| println!("Removed {}", remote::key_line(&t))),
         Some(RemoteCommands::Trust(_)) => remote::load(&home).map(|s| print!("{}", remote::trust_text(&s.trust))),

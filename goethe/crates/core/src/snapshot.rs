@@ -703,7 +703,7 @@ mod tests {
             "sent_at", "reason", "goethe_version", "kind", "cloud", "container", "virt", "form_factor", "started_at", "install_channel", "driver",
             "cuda", "scopes", "until", "sm", "backend", "memory", "runtime", "instance_id", "status", "runtime_version", "prefix", "expires",
             "engine", "variant", "api_key_id", "user_id", "modality", "network_path", "finish_reason", "context_length_bucket", "code", "v",
-            "key_id", "public_key", "added_by", "cap", "entry_b64", "sig_b64", "ws", "scope", "ref", "enc", "ct", "component",
+            "key_id", "public_key", "added_by", "cap", "entry_b64", "sig_b64", "ws", "scope", "ref", "enc", "ct", "component", "actions",
         ];
         let host = crate::client::link::hostname();
         assert!(!serde_json::to_string(v).unwrap().contains(&format!("\"{host}\"")), "the hostname is class P");
