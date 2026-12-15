@@ -75,7 +75,7 @@ def lint_python(path: Path, text: str) -> None:
         if ds.end_lineno != ds.lineno:
             flag(path, ds.lineno, "module docstring must be one line")
     for node in ast.walk(tree):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
             b = node.body
             if (
                 b
