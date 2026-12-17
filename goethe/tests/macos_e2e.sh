@@ -40,9 +40,7 @@ export GOETHE_RELEASE_PUB="${WORK}/test_pub.pem"
 (cd "${ROOT}" && cargo run --release --locked -q -p goethe-core --example registry -- build registry.src.json "${CDN}/v1/registry.json")
 openssl dgst -sha256 -sign "${WORK}/test.key" -out "${CDN}/v1/registry.json.sig" "${CDN}/v1/registry.json"
 bash "${ROOT}/packaging/subst_install_pubkey.sh" "${ROOT}/cdn/install.sh" "${WORK}/test_pub.pem" "${CDN}/install.sh"
-(cd "${CDN}" && find . -type f ! -name SHA256SUMS ! -name SHA256SUMS.sig | sed 's|^\./||' | LC_ALL=C sort | while read -r f; do
-  echo "$(shasum -a 256 "${f}" | awk '{print $1}')  ${f}"
-done >SHA256SUMS)
+bash "${ROOT}/packaging/write_sha256sums.sh" "${CDN}"
 openssl dgst -sha256 -sign "${WORK}/test.key" -out "${CDN}/SHA256SUMS.sig" "${CDN}/SHA256SUMS"
 
 echo "== installer"

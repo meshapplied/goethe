@@ -49,7 +49,7 @@ jobs:
           [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || { echo "::error::version must be X.Y.Z"; exit 1; }
           gh release download "v$VERSION" --repo "$GITHUB_REPOSITORY" --pattern "goethe-cdn-$VERSION.tar.zst"
           mkdir pkg && zstd -dc "goethe-cdn-$VERSION.tar.zst" | tar -C pkg -xf -
-          openssl dgst -sha256 -verify goethe/packaging/release_pub.pem -signature pkg/cdn/SHA256SUMS.sig pkg/cdn/SHA256SUMS
+          bash goethe/packaging/verify_release_sig.sh goethe/packaging/release_pub.pem pkg/cdn/SHA256SUMS.sig pkg/cdn/SHA256SUMS
           (cd pkg/cdn && sha256sum -c --quiet SHA256SUMS)
           test "$(cat pkg/cdn/VERSION)" = "$VERSION"
           echo "REVISION=$(gh api "repos/$GITHUB_REPOSITORY/commits/v$VERSION" --jq .sha)" >>"$GITHUB_ENV"
