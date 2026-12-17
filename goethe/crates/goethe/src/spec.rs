@@ -435,7 +435,7 @@ fn example_path(root: &Command, example: &str) -> Result<Vec<String>, String> {
 
 #[cfg(test)]
 pub fn reference() -> Result<Node, String> {
-    // The whole CLI with its examples: what docs/cli.json holds.
+    // The whole CLI with its examples: what the docs/cli.md coverage test walks.
     use clap::CommandFactory;
     let root = crate::Cli::command();
     let mut doc = node(&root, "goethe");
@@ -646,18 +646,6 @@ mod tests {
                 Never(why) => assert!(!why.is_empty()),
             }
         }
-    }
-
-    #[test]
-    fn cli_json_is_current() {
-        // docs/cli.json is generated from the CLI; a CLI change without a refreshed file fails here.
-        let want = serde_json::to_string_pretty(&reference().expect("every example parses")).expect("serializable") + "\n";
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../docs/cli.json");
-        if std::env::var_os("GOETHE_WRITE_CLI_JSON").is_some() {
-            std::fs::write(&path, &want).expect("write docs/cli.json");
-        }
-        let have = std::fs::read_to_string(&path).unwrap_or_default();
-        assert!(have == want, "docs/cli.json is out of date; refresh it with: GOETHE_WRITE_CLI_JSON=1 cargo test -p goethe cli_json");
     }
 
     #[test]

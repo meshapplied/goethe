@@ -31,5 +31,5 @@ How to work on Goethe with a coding agent: what is where, the rules a change mus
 - A single area: `cd goethe && cargo test -p goethe-core --lib -- <filter>`
 - Trust decisions (release key, pack index serial): `cd goethe && cargo kani -p goethe-core` proves the trust proof harnesses (install once: `cargo install --locked kani-verifier && cargo kani setup`).
 - `bash goethe/tests/gate.sh <n>` for a stage (no GPU needed).
-- Regenerate `docs/cli.json` after a CLI change: `GOETHE_WRITE_CLI_JSON=1 cargo test -p goethe cli_json`.
+- After a CLI change, update `docs/cli.md` by hand; `cargo test -p goethe cli_md` fails on a command or flag it does not name.
 - Add a test for each new rule and break the rule once to watch it fail.
