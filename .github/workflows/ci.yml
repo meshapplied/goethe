@@ -22,33 +22,38 @@ jobs:
     timeout-minutes: 5
     outputs:
       rust: ${{ steps.flags.outputs.rust }}
+      crates: ${{ steps.flags.outputs.crates }}
       e2e: ${{ steps.flags.outputs.e2e }}
       image: ${{ steps.flags.outputs.image }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
-      - name: What the pull request touches (push/schedule/dispatch runs everything but the image, which runs nightly)
+      - name: What the pull request touches (push/schedule/dispatch runs everything but the image, which runs nightly; docs and test-only changes skip the proofs and the registry build)
         id: flags
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
-          # Path buckets: unit/clippy, heavy e2e, and the container image.
-          rust=true e2e=true image=false
+          # Path buckets: unit/clippy, the Rust sources themselves (proofs, registry build), heavy e2e, and the container image.
+          rust=true crates=true e2e=true image=false
           [[ "${GITHUB_EVENT_NAME}" == schedule ]] && image=true
           if [[ -n "${BASE}" ]]; then
-            rust=false e2e=false image=false
+            rust=false crates=false e2e=false image=false
             while IFS= read -r f; do
               [[ -z "$f" ]] && continue
               case "$f" in
                 goethe/packaging/Dockerfile|goethe/packaging/build_image_tree.sh|goethe/tests/image_smoke.sh|goethe/crates/goethe/src/container.rs)
-                  rust=true; e2e=true; image=true ;;
+                  rust=true; crates=true; e2e=true; image=true ;;
                 .github/*)
+                  rust=true; crates=true; e2e=true ;;
+                goethe/tests/*)
                   rust=true; e2e=true ;;
-                goethe/tests/*|goethe/pyenv/*|goethe/cdn/*|goethe/packaging/*|goethe/nginx/*|goethe/goethe-engine/*|goethe/llama-cpp/*|goethe/sglang/*)
-                  rust=true; e2e=true ;;
+                goethe/pyenv/*|goethe/cdn/*|goethe/packaging/*|goethe/nginx/*|goethe/goethe-engine/*|goethe/llama-cpp/*|goethe/sglang/*)
+                  rust=true; crates=true; e2e=true ;;
                 goethe/crates/*|goethe/Cargo.toml|goethe/Cargo.lock|goethe/rust-toolchain*)
-                  rust=true; e2e=true ;;
+                  rust=true; crates=true; e2e=true ;;
+                goethe/registry.src.json)
+                  rust=true; crates=true ;;
                 goethe/*|README.md|docs/*|install.sh)
                   rust=true ;;
               esac
@@ -56,10 +61,11 @@ jobs:
           fi
           {
             echo "rust=${rust}"
+            echo "crates=${crates}"
             echo "e2e=${e2e}"
             echo "image=${image}"
           } >>"${GITHUB_OUTPUT}"
-          echo "rust=${rust} e2e=${e2e} image=${image}"
+          echo "rust=${rust} crates=${crates} e2e=${e2e} image=${image}"
 
   lint:
     runs-on: ubuntu-24.04
@@ -72,11 +78,19 @@ jobs:
           for f in goethe/packaging/*.sh; do [[ "$f" == */nginx_versions.sh ]] || set -- "$@" "$f"; done
           shellcheck -S warning install.sh goethe/cdn/install.sh goethe/tests/accept.sh goethe/crates/core/src/fix_driver.sh \
             goethe/pyenv/*.sh goethe/sglang/*.sh goethe/llama-cpp/*.sh "$@"
+      - name: Shellcheck the test runners (scenarios.sh redirects as the calling user and prints a tilde on purpose)
+        run: |
+          shellcheck -S warning goethe/tests/gate.sh goethe/tests/macos_e2e.sh goethe/tests/image_smoke.sh goethe/tests/vm/run.sh \
+            goethe/tests/vm/inside.sh goethe/tests/net/run.sh goethe/tests/mutants/run.sh
+          shellcheck -S warning -e SC2024,SC2088 goethe/tests/vm/scenarios.sh
       - name: Every mutation patch still applies (the nightly re-introduces each shipped bug; a moved line must update its patch in the same pull request)
         run: for p in goethe/tests/mutants/*.patch; do git apply --check "$p" || { echo "::error::$p no longer applies; regenerate it against this tree"; exit 1; }; done
       - name: Style lint (headers, function comments, no dashes or emojis, leak guard, pinned ruff with the repo rules)
         working-directory: goethe
         run: python3 tests/lint_style.py
+      - name: The pack coverage page generator, on fixture indexes
+        working-directory: goethe
+        run: python3 tests/pack_coverage_test.py
       - name: Shell syntax of installer and packaging scripts
         working-directory: goethe
         run: |
@@ -176,7 +190,7 @@ jobs:
 
   registry:
     needs: changes
-    if: ${{ needs.changes.outputs.rust == 'true' }}
+    if: ${{ needs.changes.outputs.crates == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     defaults:
@@ -207,7 +221,7 @@ jobs:
   # Kani proves the trust decisions (release key, pack index serial) in goethe/crates/core/src/trust_proofs.rs.
   kani:
     needs: changes
-    if: ${{ needs.changes.outputs.rust == 'true' }}
+    if: ${{ needs.changes.outputs.crates == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -326,8 +340,8 @@ jobs:
             | select(.value.result != "success")
             | select((.value.result == "skipped" and (
                 (.key == "engine-test" and $f.rust != "true")
-                or (.key == "registry" and $f.rust != "true")
-                or (.key == "kani" and $f.rust != "true")
+                or (.key == "registry" and $f.crates != "true")
+                or (.key == "kani" and $f.crates != "true")
                 or (.key == "e2e-user" and $f.e2e != "true")
                 or (.key == "image" and $f.image != "true")
               )) | not)
