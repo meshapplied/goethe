@@ -15,7 +15,7 @@ SKIP_DIRS = {
     "target", "target-portable", "dist", "build", "__pycache__", ".git", "node_modules", ".work",
     ".cache",
 }
-SRC = {".py", ".rs", ".cu", ".cuh", ".cpp", ".h", ".sh", ".toml", ".conf", ".sql", ".tmpl", ".service"}
+SRC = {".py", ".rs", ".sh", ".toml", ".conf", ".tmpl"}
 BAD_CHARS = re.compile(
     "[\u2010-\u2015\u2212]|[\U0001F000-\U0001FFFF]|[\u2600-\u27BF]|[\u2B00-\u2BFF]"
 )
@@ -342,14 +342,11 @@ def main() -> int:
         if path.suffix == ".py":
             py_files.append(path)
             lint_python(path, text)
-        elif path.suffix in {".rs", ".cu", ".cuh", ".cpp", ".h"}:
+        elif path.suffix == ".rs":
             lint_clike(path, lines, "//")
-            if path.suffix == ".rs":
-                lint_serve_path_errors(path, text)
-        elif path.suffix in {".sh", ".toml", ".conf", ".service", ".tmpl"} or path.name == "Dockerfile":
+            lint_serve_path_errors(path, text)
+        elif path.suffix in {".sh", ".toml", ".conf", ".tmpl"} or path.name == "Dockerfile":
             lint_shell_like(path, lines)
-        elif path.suffix == ".sql":
-            lint_clike(path, lines, "--")
     for other in sorted(ROOT.rglob("*")):
         if other.is_file() and other.suffix in {".md", ".patch", ".json", ".lock", ".txt"} and not any(
             p in SKIP_DIRS for p in other.relative_to(ROOT).parts

@@ -80,7 +80,7 @@ jobs:
       - name: Shell syntax of installer and packaging scripts
         working-directory: goethe
         run: |
-          for f in cdn/install.sh packaging/*.sh tests/gate.sh tests/*.sh; do bash -n "$f"; done
+          for f in cdn/install.sh packaging/*.sh tests/*.sh; do bash -n "$f"; done
           test -f cdn/install.ps1
           python3 -c "
           p=open('cdn/install.ps1','rb').read()
@@ -303,7 +303,7 @@ jobs:
       - name: The image without a GPU (start, health, GOETHE_SETUP, API key, refusals, restart, stop)
         run: bash goethe/tests/image_smoke.sh goethe:ci
 
-  # The one check the main ruleset requires. It needs every other job (package-smoke runs only on main/nightly and is exempt),
+  # The one check the main ruleset requires. It needs every other job (package-smoke and mutants run only nightly or on dispatch and are exempt),
   # fails when a job exists that it does not list (a new job cannot be forgotten: add it to `needs`), and accepts a skipped job
   # only when the `changes` flag that gates it is false; a failed `changes` job or any other skip fails it.
   gate:
