@@ -19,7 +19,7 @@ A self-hosted inference engine. It turns this machine's GPUs into one OpenAI-, A
 
 ```bash
 goethe up                                      # start goethe and the gateway; also at every boot
-goethe status                                  # running? GPUs and loaded models
+goethe status                                  # running? API address, keys and served models
 goethe api --json                              # API address, exposure and keys
 goethe models recommend --json                 # models that fit this machine's GPUs, featured (kernel pack) first
 goethe install org/model --load --yes          # download, pick the engine, load (a GGUF repo: org/model-GGUF[:Q8_0])

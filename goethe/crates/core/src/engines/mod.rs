@@ -2,7 +2,6 @@
 
 pub mod goethe_engine;
 pub mod llama_cpp;
-pub mod ninfer;
 pub mod sglang;
 
 use std::ffi::OsString;
@@ -20,7 +19,7 @@ pub struct Engine {
     pub command: fn(&EngineSpec) -> Result<Command, String>,
 }
 
-const ENGINES: &[&Engine] = &[&goethe_engine::ENGINE, &ninfer::ENGINE, &sglang::SGLANG, &llama_cpp::ENGINE];
+const ENGINES: &[&Engine] = &[&goethe_engine::ENGINE, &sglang::SGLANG, &llama_cpp::ENGINE];
 
 pub const TEXT_ROUTES: &[&str] = &["/chat/completions", "/completions", "/embeddings", "/responses", "/rerank", "/messages", "/messages/count_tokens"];
 
@@ -389,7 +388,6 @@ mod tests {
     fn light_engines_pay_half_a_gig_on_cuda_sglang_pays_base() {
         assert!((by_id("llama.cpp").unwrap().overhead_gb - crate::calc::LIGHT_OVERHEAD_GB).abs() < 1e-9);
         assert!((by_id("goethe-engine").unwrap().overhead_gb - crate::calc::LIGHT_OVERHEAD_GB).abs() < 1e-9);
-        assert!((by_id("ninfer").unwrap().overhead_gb - crate::calc::LIGHT_OVERHEAD_GB).abs() < 1e-9);
         assert!((by_id("sglang").unwrap().overhead_gb - crate::calc::BASE_OVERHEAD_GB).abs() < 1e-9);
     }
 
@@ -412,11 +410,12 @@ mod tests {
     #[test]
     fn every_runtime_a_card_was_ever_written_with_resolves_and_an_unknown_one_is_refused() {
         assert_eq!(of_card(&toml::from_str("").unwrap()).unwrap().id, "sglang");
-        for id in ["sglang", "ninfer", "goethe-engine", "llama.cpp"] {
+        for id in ["sglang", "goethe-engine", "llama.cpp"] {
             assert_eq!(of_card(&toml::from_str(&format!("runtime = \"{id}\"")).unwrap()).unwrap().id, id);
         }
         assert!(args(&spec_cmd("", 1)).iter().any(|a| a == "goethe_sglang_boot"));
         assert!(of_card(&toml::from_str("runtime = \"vllm\"").unwrap()).map(|e| e.id).unwrap_err().contains("not one goethe runs"));
+        assert!(of_card(&toml::from_str("runtime = \"ninfer\"").unwrap()).is_err(), "NInfer cards (up to 0.4.1) say so instead of starting SGLang");
     }
 
     #[test]

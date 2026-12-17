@@ -1,4 +1,4 @@
-// goethed load, unload, adoption and watchdog supervision of SGLang engines.
+// goethed load, unload, adoption and watchdog supervision of engines (goethe-engine, SGLang, llama.cpp).
 
 use crate::autostart;
 use crate::calc::{self, mem_fraction_from_free, shortfall, Need};
@@ -28,16 +28,14 @@ use std::sync::{Arc, Mutex, OnceLock, TryLockError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-#[path = "supervisor_load.rs"]
-mod supervisor_load;
-use supervisor_load::{launch_finish, spawn_engine, stop_one};
+mod load;
+use load::{launch_finish, spawn_engine, stop_one};
 #[cfg(test)]
-use supervisor_load::tree_cpu_ticks;
+use load::tree_cpu_ticks;
 
-#[path = "supervisor_lifecycle.rs"]
-mod supervisor_lifecycle;
-pub use supervisor_lifecycle::{graceful_shutdown, handle_ps, handle_unload, handle_unload_instance, reconcile_on_start};
-use supervisor_lifecycle::stop_processes;
+mod lifecycle;
+pub use lifecycle::{graceful_shutdown, handle_ps, handle_unload, handle_unload_instance, reconcile_on_start};
+use lifecycle::stop_processes;
 
 static SLOT_LOCKS: OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = OnceLock::new();
 static WATCHDOG_TICK_LOCK: Mutex<()> = Mutex::new(());

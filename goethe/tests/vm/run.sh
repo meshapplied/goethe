@@ -39,9 +39,7 @@ package() {
 }
 
 sign() {
-  (cd "$1" && find . -type f ! -name SHA256SUMS ! -name SHA256SUMS.sig ! -path './v/*' | sed 's|^\./||' | LC_ALL=C sort | while read -r f; do
-    echo "$(sha256sum "${f}" | awk '{print $1}')  ${f}"
-  done >SHA256SUMS)
+  bash "${ROOT}/packaging/write_sha256sums.sh" "$1" ! -path './v/*'
   openssl dgst -sha256 -sign "${WORK}/keys/test.key" -out "$1/SHA256SUMS.sig" "$1/SHA256SUMS"
 }
 

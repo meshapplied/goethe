@@ -1,4 +1,4 @@
-// First start of a new goethed: an older goethe's updater compared the engine against its own pin, so the installed goethe-engine can lag this build's pin; bring it there once, in the background, with clear log lines.
+// First start of a new goethed: an older goethe's updater compared the engine against its own pin, so the installed goethe-engine can lag this build's pin; bring it there once, in the background, with clear log lines. A shim for nodes updated by goethe 0.4.0 or older: remove in 0.6.0.
 
 use std::path::Path;
 use std::process::{Command, Stdio};

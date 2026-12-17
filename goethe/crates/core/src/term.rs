@@ -157,6 +157,11 @@ fn render_table(header: &[String], rows: &[Vec<String>], color: bool) -> String 
     out
 }
 
+pub fn gb(mb: u64) -> String {
+    // A memory size given in MB, as the tables show it.
+    format!("{:.1} GB", mb as f64 / 1024.0)
+}
+
 const BAR_CELLS: usize = 20;
 
 pub fn bar(percent: u32) -> String {

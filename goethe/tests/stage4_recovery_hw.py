@@ -32,7 +32,7 @@ from lib.goethe_test import (
     wait_until,
 )
 
-MODEL = os.environ.get("GOETHE_RECOVERY_MODEL", "meshapplied/Qwen3.8-27B-NVFP4-NInfer")
+MODEL = os.environ.get("GOETHE_RECOVERY_MODEL", "nvidia/Qwen3.8-27B-NVFP4")
 SCRUB = ("desired_loads", "loaded_instances", "watchdog_restarts", "api_keys", "key_usage")
 
 
