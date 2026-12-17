@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- The NInfer engine is gone: no catalog model used it, and its patch kit added 1.8 MB to every binary. A card with `runtime = "ninfer"` is refused with the engines goethe runs; `goethe uninstall` still removes NInfer weights an older `goethe install` linked into `~/.cache/goethe/nvfp4`. `goethe ps` loses its PREFIX column and the four request-log fields in `--json`, which only that engine filled.
+- `goethe remote` (on, off, status, trust, reseal) is documented in the command reference; it stays out of `goethe --help`.
+- `remote.json` no longer stores the per-kind policy block that 0.4.1 stopped reading; a file written by 0.4.0 still loads.
+- A workspace without a paid plan is no longer a case the node handles: the 402 answer of older servers is gone, like the plans.
+- `docs/cli.json` is removed; `docs/cli.md` is the command reference, and a test keeps every command and flag in it.
+
 ## 0.4.1 (2026-12-12)
 
 - Remote commands from the console are one switch, on by default: `goethe remote off` refuses every console command and `goethe remote on` turns them back on (also on nodes that had every kind off under 0.4.0 and older). `goethe remote allow KIND` and `deny KIND` are gone. Every command still needs a pinned passkey or browser key whose cap covers it.
@@ -40,12 +48,12 @@
   - Speculative decoding now batches: 2, 4 or 8 concurrent requests each draft 4 tokens and are verified in one step, with every request getting exactly the tokens it would get alone.
 - Per model, goethe uses the newest kernel pack its goethe-engine can run, and `goethe update` no longer offers a pack the installed engine cannot run, so a pack that needs a newer engine can be published next to the older one.
 - goethe-engine 0.3.14: `pack check` proves that a pair sampling with rejection keeps the model's own distribution (a chi-square test on the device), and pack index entries carry each variant's maximum context and lanes.
-- The container image is published by its own workflow after a release (same ghcr.io tags; the cosign identity for new images is the image workflow, as the verify command in the user guide shows).
+- The container image is published by its own workflow after a release (same ghcr.io tags; the cosign identity for new images is `image.yml`, as the verify command in the user guide shows).
 - `X-Goethe-Key` authenticates every API route and wins over other headers. Otherwise the first of `Authorization: Bearer`, `x-litellm-api-key`, `x-api-key` and `api-key` that holds a `goethe_sk_` key is used, so a vendor credential in another header is skipped, never taken for a goethe key.
 - Remote `api.key.create` and `api.key.rotate` carry only `key_hash` (sha256) and `prefix`: the console's browser makes the secret, the node never sees it, and nothing is sealed any more (the one-time browser key and sealed reply are gone). The node refuses any other shape, still never creates an admin key remotely and still refuses to rotate one.
 - Pattern aliases: `goethe models alias set 'claude-haiku-*' <model>` sends every matching name to that model. A pattern is a prefix and one trailing `*`; an exact alias wins over a pattern, and the longest matching prefix wins. `goethe models alias` shows each alias's type.
 - `GET /v1/models` lists the loaded models and the exact aliases the key may use (pattern aliases resolve but are not listed).
-- The goethe config file in `GOETHE_HOME` holds the API port (`[api] port`). The environment variable wins over the file, the file over the default; unknown keys and bad values are reported with key and line, and Goethe starts with the defaults. `goethe config path`, `goethe config status` (`--json`) and `goethe config edit` (creates a commented template). Read at start, no hot reload. Network exposure stays a command (`goethe api expose`).
+- `goethe.toml` in `GOETHE_HOME` holds the API port (`[api] port`). The environment variable wins over the file, the file over the default; unknown keys and bad values are reported with key and line, and Goethe starts with the defaults. `goethe config path`, `goethe config status` (`--json`) and `goethe config edit` (creates a commented template). Read at start, no hot reload. Network exposure stays a command (`goethe api expose`).
 - `url` 2.5.9 (RUSTSEC-2026-0592).
 
 ## 0.3.7 (2026-11-28)
@@ -147,7 +155,7 @@
 - Speech models served by llama.cpp (an audio projector next to the weights) take `goethe run MODEL clip.wav`. `llama-server` comes from the pinned upstream release; the CUDA runtime libraries are fetched only when the host lacks them.
 - `goethe update` also refreshes kernel packs of installed models when the index has a newer one: only the blocks the installed pack lacks are fetched, the new pack is verified and swapped in atomically, and the old one is kept for `goethe update rollback`. A running model keeps its pack until reload; `goethe load` says once a day when a newer pack exists.
 - `goethe remove` of a local-folder install removes its whole managed folder (never your source folder), and installing the same folder again replaces it. Installing a gated Hugging Face id that is already installed says so instead of asking for a token.
-- Security and robustness fixes found by review, each reproduced first: a model repo can no longer write the goethe card file or `.goethe_*` files into the install (its card could set `LD_PRELOAD`, extra arguments and `--trust-remote-code`); a hostile file listing can no longer point outside the model folder (it made verification delete a file elsewhere); a hostile GGUF header (huge string, layer count or nesting) is refused instead of aborting `goethe install`; kernel-pack byte ranges from a hostile container are checked instead of wrapping; ids that share a folder (`x/y` and `x__y`) no longer take it over from each other; concurrent installs of one model are serialized per id; the install script no longer puts the package token on `curl`'s command line; a symlink named `goethe_card.toml.tmp` in a cloned model folder can no longer make goethe overwrite a file outside the install; temporary files for registry checks and recordings are private and unpredictable (a planted symlink could redirect them onto another file); downloads of package lists, binaries and indexes are size-limited and streamed to disk instead of buffered in memory.
+- Security and robustness fixes found by review, each reproduced first: a model repo can no longer write `goethe_card.toml` or `.goethe_*` files into the install (its card could set `LD_PRELOAD`, extra arguments and `--trust-remote-code`); a hostile file listing can no longer point outside the model folder (it made verification delete a file elsewhere); a hostile GGUF header (huge string, layer count or nesting) is refused instead of aborting `goethe install`; kernel-pack byte ranges from a hostile container are checked instead of wrapping; ids that share a folder (`x/y` and `x__y`) no longer take it over from each other; concurrent installs of one model are serialized per id; `install.sh` no longer puts the package token on `curl`'s command line; a symlink named `goethe_card.toml.tmp` in a cloned model folder can no longer make goethe overwrite a file outside the install; temporary files for registry checks and recordings are private and unpredictable (a planted symlink could redirect them onto another file); downloads of package lists, binaries and indexes are size-limited and streamed to disk instead of buffered in memory.
 - First-run fixes: Ctrl-C, SIGTERM or a kill of `goethe install` now stops the Hugging Face downloader too (own process group, parent-death signal) and says `interrupted; partial files kept, run the same command to resume`; an unreachable Hugging Face or a dead proxy prints one line (`cannot reach huggingface.co (network or proxy): ...`) instead of a Python traceback, and an install that downloaded nothing leaves no empty model folder; `goethe models` lists gated catalog models marked as needing a token, and the gated message, the list note and `goethe doctor` say the same two ways in (accept the license and use `--hf-token`, or `goethe install DIR --name ID` for weights you already have); `goethe --help` and `goethe start` name the model `goethe models recommend` ranks first for this machine (the smallest catalog model when none fits) instead of a fixed one; `goethe doctor` adds `goethe gpu --deny gpuN keeps a card free for other workloads` when a GPU has foreign processes or little free memory.
 - A kernel-pack install checks the per-GPU budget before it downloads a weight: from the model config and the listed size of the weights it computes the plan `goethe load` will use (the pack runtime's own learned figures, never llama.cpp's), prints the fit line with its headroom, and refuses with the card, its free memory and how much is missing when no GPU set fits, instead of failing at load after 20 GB.
 - `goethe update` with a build newer than the published release (dev builds, the days before a release) is no longer an error: the version guard belongs to goethe and goethed alone, which are kept with one line (`goethe 0.3.3 is newer than the published 0.3.2; keeping it`) while `update engine` and the kernel-pack refresh go on; `--allow-downgrade` installs the older binaries only when not updating engines alone, so `update engine --allow-downgrade` can no longer overwrite newer binaries. A failed update step no longer skips the kernel-pack refresh.
@@ -155,7 +163,7 @@
 - A pack no allowed GPU can run (its manifest's architecture, SM count or shared memory) is refused before the engine layer or any weight is downloaded, with one line and exit 3.
 - Install and load use one memory plan, so the fit line before a download matches the load that follows; a download-only install (`--no-load`) checks the card's total memory, and a busy GPU is named as busy.
 - A failed step prints one error line and the path of its log; underlying output goes to `<home>/logs` and shows with `-v`. Long steps print a heartbeat (verifying, starting the engine, loading, warming up) and a pack download that fails transiently is retried.
-- CI runs on pull requests into dev and finishes in about three minutes; the full package build runs on main and nightly. the acceptance script installs, runs and removes each release model and fails any that is not served by its kernel pack.
+- CI runs on pull requests into dev and finishes in about three minutes; the full package build runs on main and nightly. `goethe/tests/accept.sh` installs, runs and removes each release model and fails any that is not served by its kernel pack.
 
 ## 0.3.2 (2026-11-16)
 
@@ -197,7 +205,7 @@
 
 - `goethe learn on|off [--model ...]` lets a session keep what context compaction would drop: the user's rules and corrections, facts from chat, the goal, decisions and mistakes. A small per-session note goes into the prompt after each compaction, for any model, on chat completions, Anthropic Messages and Responses. Sessions are told apart by `X-Session-Id`. Off by default; see `docs/learn.md`.
 - `goethe gpu` updates live on a terminal until `q` and shows each GPU's process ids, Goethe's in green and others in red, and a bar of memory bandwidth use that turns blue past 70 %. The SM column is gone. Piped or with `--json` it prints once; the JSON adds `processes` and `memory_util_percent`.
-- `goethe hw profile` no longer prints GPU links, NUMA nodes or processes; they stay in `--json` and the hardware state config file.
+- `goethe hw profile` no longer prints GPU links, NUMA nodes or processes; they stay in `--json` and `hardware_state.json`.
 
 ## 0.1.8 (2026-11-06)
 
@@ -218,7 +226,7 @@
 - `goethe unload` waits up to 30 s for the GPU memory to be released, so an immediate `goethe load` no longer sees the old engine as a foreign process.
 - A warm-up request runs before a model is reported RUNNING, so the first client request does not wait for first-use kernel builds.
 - The gateway allows 100 requests per second (burst 200) and 512 open connections per client address, configurable with `GOETHE_GATEWAY_RATE_PER_IP` and `GOETHE_GATEWAY_CONN_PER_IP`; before, more than 32 concurrent streams from one machine got 429.
-- `docs/registry.md`: what a registry entry must pass; the mixed load script: mixed prompt-length load test.
+- `docs/registry.md`: what a registry entry must pass; `goethe/tests/load/mixed_load.py`: mixed prompt-length load test.
 
 ## 0.1.6 (2026-10-27)
 
@@ -239,7 +247,7 @@
 - Qwen3.5-family NVFP4 models (Qwen3.8-27B, Flash-Next, Qwen3.5-397B) load on Ampere, Ada and Hopper: SGLang enabled a Blackwell-only fused FP4 activation kernel even when Marlin serves the layers, failing with `Invalid backend: 80`; Goethe now sets `SGLANG_DISABLE_SILU_FP4_QUANT_FUSION=1` on GPUs whose NVFP4 path is Marlin.
 - Checkpoints with packed FP4 experts (DeepSeek-V4/V4.1, MiMo) need extra memory while loading, when SGLang reorders each layer's experts: the memory spec carries this load peak (7 layers' worth, measured on a B200), the fit check requires weights plus peak, and a load that runs out of memory anyway says so and names the missing amount from PyTorch's message instead of a flat 4 GB guess. DeepSeek-V4-Flash on one B200 is now refused up front with the advice to split it across GPUs.
 - Verified on RunPod, one GPU each, about $6 in all: RTX 3090 (8.6), RTX 4090 (8.9), A100 (8.0), H100 (9.0) and B200 (10.0), drivers 580.65 and 595.91, containers without systemd. Published and local installers, upgrade, `goethe doctor` (RunPod detected with its proxy URL), BF16, NVFP4 (Marlin on 8.x and 9.0, native on 10.0), the hybrid Qwen3.8-27B NVFP4 with 8 parallel requests and Gemma 4 26B with its pinned window pool, all answering through the gateway, each within 0.1 GB of its budget and within 2% of its planned KV tokens.
-- Memory is sized the way SGLang allocates it, for every model, from its config file: one memory spec per model (the memory spec module) that `goethe load`, `goethe models`, `goethe recommend` and catalog entries share. It covers the full-attention KV pool (K and V head sizes, per-GPU-generation layouts: DeepSeek-style sparse attention keeps FP8 latents on SM 10 and up, GLM-5.2 a 656-byte row on SM 12, the 132-byte index keys), MiniMax's sparse index cache, sliding-window pools (sized from what the running requests need and pinned with `--swa-full-tokens-ratio` and `--chunked-prefill-size`, instead of SGLang's default 80% share), linear-attention and Mamba state (5 slots per request on SGLang's extra-buffer models, 3 otherwise, plus the padding slot), DeepSeek-V4's compressed pools and per-request state, V4.1's window cap, and the request table. This fixes hybrid models being capped at a fraction of their parallel requests (16 slots allowed Qwen3.8-27B only 3 of 8).
+- Memory is sized the way SGLang allocates it, for every model, from its `config.json`: one memory spec per model (`memory_spec.rs`) that `goethe load`, `goethe models`, `goethe recommend` and catalog entries share. It covers the full-attention KV pool (K and V head sizes, per-GPU-generation layouts: DeepSeek-style sparse attention keeps FP8 latents on SM 10 and up, GLM-5.2 a 656-byte row on SM 12, the 132-byte index keys), MiniMax's sparse index cache, sliding-window pools (sized from what the running requests need and pinned with `--swa-full-tokens-ratio` and `--chunked-prefill-size`, instead of SGLang's default 80% share), linear-attention and Mamba state (5 slots per request on SGLang's extra-buffer models, 3 otherwise, plus the padding slot), DeepSeek-V4's compressed pools and per-request state, V4.1's window cap, and the request table. This fixes hybrid models being capped at a fraction of their parallel requests (16 slots allowed Qwen3.8-27B only 3 of 8).
 - After each load Goethe learns how much the weights really take and how much the engine's CUDA context takes on that GPU type, and uses both on the next load, so the KV pools get the tokens they were planned for. Gemma 4 26B-A4B on an RTX PRO 6000: planned 262,144 full and 64,640 window tokens, SGLang allocated 260,585 and 64,255 (99.4%) at 68.95 GB against a 68.9 GB budget.
 - Catalog: added MiMo-V2.6 Pro and Flash (RL), DeepSeek-V4.1-Flash-1017, DeepSeek-V4-Flash-0731, GLM-5.3-Flash, Ling-3.1-flash, Ling-3.0-flash, Qwen3.8-27B, Kimi-K2.6, Kimi-K2.7-Code, Nemotron-3.5-Super-VL-120B-A12B, Muse-Glimmer-30B and Gemma-4-26B-A4B, and re-measured Qwen3.8-Flash-Next, GLM-5.2 and MiniMax-M3. Each lists the GPU generations this SGLang build can run it on (for example DeepSeek-V4 and GLM-5.2 need Hopper or Blackwell, GLM-5.3-Flash data-center Blackwell, Ling-3.1 and Nemotron Ada or newer) and carries its memory spec; MiMo gets the MXFP4 MoE runner it needs. Removed the models above 1.2T parameters: Kimi-K3, its NVFP4 build, DeepSeek-V4-Pro-0813 and DeepSeek-V4-Pro-NVFP4. Muse-Spark-Open is not added: the bundled SGLang has no implementation of its architecture.
 
@@ -248,7 +256,7 @@
 - GPUs are named as `goethe gpu` lists them: `goethe load --model <id> --gpu gpu3`, or `--gpu gpu2 gpu3` to split a model across both (the number of GPUs is the tensor-parallel size), also on `install` and `config`. A count the model cannot be split over is refused with the counts that work, and when the named GPUs are too few the error names a `--gpu` list that fits. The older `--gpus 2,3` still works.
 - Memory budgets are accurate for long contexts and hybrid models. The KV cache holds one request at the full context, or every parallel request at a quarter of it, instead of four full contexts. Hybrid models (Qwen3.5, Qwen3-Next and other linear-attention or Mamba models) budget their linear-attention state and pass the slot count to SGLang (`--max-mamba-cache-size`); before, SGLang gave about half of the KV budget to that state on its own.
 
-- Third-party notices: `THIRD_PARTY_NOTICES.md` lists the main components (SGLang, shipped in a modified build, PyTorch, FlashInfer, Triton, Transformers, the NVIDIA CUDA libraries, uv, CPython, nginx, SQLite) and every Python package and Rust crate with its version and license, with notes on the NVIDIA, LGPL and MPL components. `THIRD_PARTY_LICENSES.txt` carries the license texts of the Rust crates compiled into goethe and goethed. Both ship in the signed package with Goethe's `LICENSE`, and the installer places them in `$GOETHE_HOME`. the third party script regenerates them, and CI checks that they match `Cargo.lock` and `requirements.lock`.
+- Third-party notices: `THIRD_PARTY_NOTICES.md` lists the main components (SGLang, shipped in a modified build, PyTorch, FlashInfer, Triton, Transformers, the NVIDIA CUDA libraries, uv, CPython, nginx, SQLite) and every Python package and Rust crate with its version and license, with notes on the NVIDIA, LGPL and MPL components. `THIRD_PARTY_LICENSES.txt` carries the license texts of the Rust crates compiled into goethe and goethed. Both ship in the signed package with Goethe's `LICENSE`, and the installer places them in `$GOETHE_HOME`. `goethe/packaging/third_party.py` regenerates them, and CI checks that they match `Cargo.lock` and `requirements.lock`.
 - `goethe uninstall` now deletes the models Goethe installed, with the same rules as `goethe remove`: downloads and managed copies are deleted, models registered from a folder elsewhere or the Hugging Face cache lose only Goethe's links, and a folder of your own files inside the models directory is kept and named. The plan lists the models and the space they free, also with `--yes`. `--keep-models` keeps them; the old `--purge-models` still works.
 
 ## 0.1.4 (2026-10-25)
@@ -281,15 +289,20 @@
 
 - GPU support covers Ampere (8.0, 8.6), Hopper (9.0) and data-center Blackwell (10.0, 10.3) next to consumer Blackwell (12.0, 12.1), from one architecture table. Machines with mixed GPU architectures work: placement only uses GPUs a model runs on, a tensor-parallel group never mixes architectures, `--gpus` sets that mix them are refused with the reason, and `goethe doctor` lists the architectures. Engines build run-time kernels for their own target (`TORCH_CUDA_ARCH_LIST`, `sm_90a`/`sm_100a` style) with one JIT cache per architecture. Cards record the compute capabilities of their catalog entry. The Marlin weight copy is budgeted only on GPUs that keep one (12.x); `goethe recommend` used to add it on 10.x too.
 
+## 0.1.0 (2026-10-23)
+
+- `ternary_runtime` and MoE ternary packs on Hugging Face.
+- `nvfp4-kernels/`: pinned NInfer, Qwen3.8-27B NVFP4 fetch and benchmark on one RTX 5090.
+
 ## Earlier, unversioned
 
 - Drop standing comments outside function bodies; keep file-top lines and docstrings only.
 
 - `docs/HUB_CARDS.md` records the Hub card contract for the Ternary-Latest ids.
 
-- the image build script builds `goethe:pack` from a packaging tarball. The image does not compile NInfer.
+- `nvfp4-kernels/image.sh` builds `goethe:pack` from a `pack.sh` tarball. The image does not compile NInfer.
 
-- Flash-Next NVFP4 weight-only (compressed-tensors): SGLang patch in `nvfp4-kernels/patches/` and serve example the nvfp4 weight only config file, with tests.
+- Flash-Next NVFP4 weight-only (compressed-tensors): SGLang patch in `nvfp4-kernels/patches/` and serve example `examples/nvfp4-weight-only.toml`, with tests.
 
 - OpenAI and Responses tool names may be 128 characters, the same limit the Anthropic adapter already had. A fit that cannot boot prints one line instead of a traceback.
 
@@ -299,12 +312,7 @@
 - DeepSeek-V4.1 Ternary performance: agentic **194** tok/s (conc=1 TP4) and cold prefill/long-ctx latency tables.
 - Flash-Next Ternary performance: agentic **168** tok/s (conc=1 TP1) and cold prefill/long-ctx latency tables.
 - Flash-Next NVFP4 performance: agentic **184** tok/s (conc=1) and cold prefill/long-ctx latency tables.
-- `nvfp4-kernels/`: patched NInfer tile for the down projection and a draft-shortlist patch for the model file, applied by the install script and the fetch model script (about 5 % faster decode).
-- Passive lineup README; serve via [`examples/`](examples/) (ternary + Flash-Next NVFP4).
+- `nvfp4-kernels/`: patched NInfer tile for the down projection and a draft-shortlist patch for the model file, applied by `install.sh` and `fetch_model.sh` (about 5 % faster decode).
+- Passive lineup README; serve via `examples/` (ternary + Flash-Next NVFP4).
 - SGLang patch: skip ternary for DSpark/NEXTN draft stages and mismatched expert counts.
 - Current Hub ids in docs and examples.
-
-## 0.1.0
-
-- `ternary_runtime` and MoE ternary packs on Hugging Face.
-- `nvfp4-kernels/`: pinned NInfer, Qwen3.8-27B NVFP4 fetch and benchmark on one RTX 5090.
