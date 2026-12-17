@@ -4,8 +4,9 @@
 set -euo pipefail
 
 REPO="$(git rev-parse --show-toplevel)"
-CRATES=(core goethe goethed proto)
-PACKAGES=(goethe-core goethe goethed goethe-proto)
+# goethe-proto is the wire contract and keeps its own version: bump it by hand in the change that alters the contract.
+CRATES=(core goethe goethed)
+PACKAGES=(goethe-core goethe goethed)
 
 usage() {
   cat >&2 <<'EOF'
