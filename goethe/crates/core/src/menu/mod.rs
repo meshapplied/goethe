@@ -6,11 +6,10 @@ use crate::paths::goethe_home;
 use crate::term::{paint, Color, RawMode};
 use std::io::{IsTerminal, Write};
 
-#[path = "menu_draw.rs"]
-mod menu_draw;
-use menu_draw::{brand, columns, drop_mark, example_below, fine_bar, gb, gray, hl, mark, name_style, screen, sgr, themes_line, GAP};
+mod draw;
+use draw::{brand, columns, drop_mark, example_below, fine_bar, gb, gray, hl, mark, name_style, screen, sgr, themes_line, GAP};
 #[cfg(test)]
-use menu_draw::{plain, LOGO, SITE};
+use draw::{plain, LOGO, SITE};
 
 enum Flow {
     Stay,

@@ -12,16 +12,14 @@ use crate::sglang_infer as sgl;
 
 pub use crate::install_gguf::{gguf_need_mb, pick_fitting};
 
-#[path = "install_pack_fit.rs"]
-mod install_pack_fit;
-use install_pack_fit::{pack_fit, pack_marlin_gb, PackWeights};
-#[path = "install_offer.rs"]
-mod install_offer;
-use install_offer::{pack_decision, structure_offer};
+mod pack_fit;
+use pack_fit::{pack_fit, pack_marlin_gb, PackWeights};
+mod offer;
+use offer::{pack_decision, structure_offer};
 #[cfg(test)]
-use install_offer::{offer_for, stale_skip, Looked, OfferDeps};
+use offer::{offer_for, stale_skip, Looked, OfferDeps};
 #[cfg(test)]
-use install_pack_fit::pack_input;
+use pack_fit::pack_input;
 use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -1142,7 +1140,7 @@ fn pack_card(home: &Path, p: &mut Planned, arch: &str, variant: &str, (cli_ctx, 
         return Err(crate::errcode::coded(crate::errcode::Code::ModelFit, why));
     }
     p.ctx = p.ctx.min(max);
-    if install_pack_fit::reasons(&p.extra, &p.dir, crate::packs::turn_reasons(&p.dir, &run)) {
+    if pack_fit::reasons(&p.extra, &p.dir, crate::packs::turn_reasons(&p.dir, &run)) {
         p.table.insert("reasoning".into(), toml::Value::Boolean(true));
     }
     p.extra.clear();
@@ -1892,7 +1890,7 @@ mod tests {
 
     #[test]
     fn the_catalog_marks_the_pack_only_models() {
-        let src: Value = serde_json::from_str(include_str!("../../../registry.src.json")).unwrap();
+        let src: Value = serde_json::from_str(include_str!("../../../../registry.src.json")).unwrap();
         assert!(src["models"].as_array().unwrap().iter().any(|m| m["id"] == "nvidia/Qwen3.8-27B-NVFP4" && m["pack_only"] == true));
     }
 
@@ -2236,7 +2234,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let conc = |pin: Option<u64>, lanes: Option<u64>| {
             let opts = InstallOpts { model_id: "org/m".into(), ctx: Some(4096), max_conc: pin, ..Default::default() };
-            install_pack_fit::pack_input(&llama_cfg(), None, &opts, "sm_120a", &PackWeights { bytes: 1 << 30, marlin_gb: 0.0, ctx_cap: None, lanes }, home.path()).unwrap().0.max_conc
+            pack_fit::pack_input(&llama_cfg(), None, &opts, "sm_120a", &PackWeights { bytes: 1 << 30, marlin_gb: 0.0, ctx_cap: None, lanes }, home.path()).unwrap().0.max_conc
         };
         assert_eq!((conc(None, Some(1)), conc(Some(4), Some(1)), conc(None, None)), (1, 4, crate::chooser::DEFAULT_CONC));
     }

@@ -276,9 +276,9 @@ def lint_leaks() -> None:
 
 
 SERVE_PATH_FILES = {
-    "crates/core/src/supervisor.rs",
-    "crates/core/src/supervisor_load.rs",
-    "crates/core/src/supervisor_lifecycle.rs",
+    "crates/core/src/supervisor/mod.rs",
+    "crates/core/src/supervisor/load.rs",
+    "crates/core/src/supervisor/lifecycle.rs",
     "crates/goethed/src/mux.rs",
     "crates/core/src/nginx.rs",
 }

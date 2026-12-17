@@ -1,6 +1,6 @@
-diff --git a/goethe/crates/core/src/install.rs b/goethe/crates/core/src/install.rs
---- a/goethe/crates/core/src/install.rs
-+++ b/goethe/crates/core/src/install.rs
+diff --git a/goethe/crates/core/src/install/mod.rs b/goethe/crates/core/src/install/mod.rs
+--- a/goethe/crates/core/src/install/mod.rs
++++ b/goethe/crates/core/src/install/mod.rs
 @@ -282,8 +282,7 @@
              let plan = match crate::packs::plan(home, &opts.model_id, &choice.offer.arch, opts.quant.as_deref(), &broker, &crate::packs::python_runner(home)) {
                  Ok(Some(plan)) => plan,
