@@ -1,4 +1,4 @@
-// goethed load, unload, adoption and watchdog supervision of SGLang engines.
+// goethed load, unload, adoption and watchdog supervision of engines (goethe-engine, SGLang, llama.cpp).
 
 use crate::autostart;
 use crate::calc::{self, mem_fraction_from_free, shortfall, Need};
