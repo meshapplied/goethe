@@ -28,14 +28,14 @@ Exit codes:
 
 ## Contents
 
-- [Start and stop](#start-and-stop): `goethe`, `start`, `up`, `status`, `down`
+- [Start and stop](#start-and-stop): `goethe`, `ask`, `start`, `up`, `status`, `down`
 - [Models](#models): `install`, `models`, `models recommend`, `models scan`, `models alias`, `remove`
-- [Running models](#running-models): `load`, `unload`, `run`, `launch`, `ps`, `logs`, `attach`, `detach`
-- [API access](#api-access): `api`, `api keys`, `api expose`, `api allow`, `api domain`, `api share`
+- [Running models](#running-models): `load`, `unload`, `run`, `launch`, `metrics`, `ps`, `logs`, `attach`, `detach`
+- [API access](#api-access): `api`, `api keys`, `api expose`, `api allow`, `api domain`, `api share`, gateway rules
 - [Learning and traces](#learning-and-traces): `learn`, `trace`
 - [GPUs and system](#gpus-and-system): `gpu`, `doctor`, `update`, `uninstall`, `completion`, `--version`
 - [Settings](#settings): `config path`, `config status`, `config edit`
-- [Console](#console): `login`, `logout`
+- [Console](#console): `remote`, `login`, `logout`
 
 ## Start and stop
 
@@ -54,6 +54,21 @@ On a terminal, plain `goethe` opens the menu on its own screen:
 | Ask (experimental) | Describe what you want in natural language; goethe turns it into Goethe commands, checks them and runs them. Also `goethe ask REQUEST` |
 
 ↑↓ move, Enter opens, ← goes back, `q` quits. On the main menu 1, 2 and 3 pick a color theme (default, sea, earth); the choice is remembered. Without a terminal, `goethe` prints the commands.
+
+### `goethe ask [REQUEST]`
+
+Experimental. Turns a request in natural language into Goethe commands, checks each one by parsing it exactly as `goethe` would, and runs them; it never runs a shell. `goethe ? REQUEST` and Ask on the main menu are the same thing. Plans that only read run at once; a plan that changes something needs `--yes`.
+
+| Option | Description |
+|---|---|
+| `--yes` | Run plans that change things |
+| `--dry-run` | Print the commands instead of running them |
+| `--no-input` | Never ask; exit 3 if a detail or a confirmation is missing |
+| `--json` | Print the plan, or what it still needs, as JSON |
+| `--dump-catalog` | Print the commands Ask chooses from, as JSON |
+| `--verbose` | Say how commands are ranked |
+
+It exits 0 when the plan ran, was printed or was stopped on request, 1 when a command failed, 2 when the request is not about Goethe or holds shell characters, and 3 when a detail or a confirmation is missing.
 
 ### `goethe start`
 
@@ -146,7 +161,7 @@ Short model names for clients. Changing what an alias points to moves every clie
 
 `GET /v1/models` lists every model a key may use alongside the exact aliases that currently reach one of them; patterns resolve but are not listed.
 
-To change the settings a model loads with, use [`goethe load`](#goethe-load---) with `--save`.
+To change the settings a model loads with, use [`goethe load`](#goethe-load-model----engine-options) with `--save`.
 
 ### `goethe remove <model>...`
 
@@ -189,6 +204,8 @@ goethe load zai-org/GLM-5.3-Flash -- --chunked-prefill-size 4096
 goethe load zai-org/GLM-5.3-Flash --ctx 32768 --save --dry-run   # only store the defaults
 goethe load zai-org/GLM-5.3-Flash --dry-run                      # where would it go?
 ```
+
+How the memory is sized: without `--gpu` or `--tp`, Goethe takes the smallest split that fits, preferring GPUs without other programs, then the most free VRAM, then GPUs on one NUMA node; when nothing fits it shrinks the context, then the concurrency, then fails with the exact shortfall. The decision is printed with the budget in parts, for example `auto: tp=2 on GPUs 2,3: 33.4 GB per GPU (weights 23.6 + KV 8.0 + overhead 1.8)`. The KV part holds max(ctx, max_conc x ctx / 4) tokens: one request at the full context, or every parallel request at a quarter of it. Every model's pools come from its memory spec (`memory_spec.rs`, from `config.json` or the catalog entry): sliding-window models add `sliding-window KV` sized from what max_conc requests need (passed as `--swa-full-tokens-ratio`, with `--chunked-prefill-size 8192`), hybrid models add `per-request state` for 5 slots per request on SGLang's extra-buffer architectures (3 otherwise) plus one padding slot (passed as `--max-mamba-cache-size`), and DeepSeek-V4 adds its per-request compression state. After a load Goethe learns the real weight size and the engine's CUDA context per GPU type, so later loads hit the planned token counts. `goethe load <id> --dry-run [--tp N]` shows where a load would go right now without loading anything.
 
 ### `goethe unload`
 
@@ -413,6 +430,19 @@ The recipient verifies the gateway with the certificate goethe prints, `GOETHE_H
 - **Client address required:** every shared key has an allowlist (`--allow`, or addresses kept from the last share of those keys). Nginx admits only that union and always ends with `deny all`. Every address (`0.0.0.0/0`) needs `--dangerously-allow-all-inbound`; this machine's own public IP is refused as `--allow`. Goethe also checks the client on every public request.
 - **Checks before opening:** nothing changes unless every check passes: the gateway and goethed are running, the keys are valid, and the port is free and is not the normal gateway's port. If nginx does not accept the new listener, the previous state is restored.
 
+### Gateway rules
+
+What the gateway does on every request, whichever command set it up.
+
+- **Transport.** nginx speaks plain HTTP on loopback (no `-k` or `--cacert` needed) and TLS with a self-signed certificate on every other address. It listens on 127.0.0.1 until `goethe api expose` moves it, and admits only the addresses in `goethe api allow`. Moving between loopback and another address restarts nginx (a few seconds without the gateway).
+- **Routes.** OpenAI (`/v1/chat/completions`, `/v1/completions`, `/v1/responses`, `/v1/embeddings`, `/v1/rerank`, `/v1/audio/transcriptions`, `/v1/models`), Anthropic (`/v1/messages`, `/v1/messages/count_tokens`) and LiteLLM's spellings (the same routes without `/v1`, `/model/info`, `/model_group/info`, `/health/liveliness`, `/health/readiness`). Errors are OpenAI-style JSON, Anthropic-style on `/v1/messages`.
+- **Keys.** `X-Goethe-Key` wins; otherwise the first of `Authorization: Bearer`, `x-litellm-api-key`, `x-api-key` and `api-key` that holds a Goethe key, so a vendor credential beside it is skipped. Keys are stored hashed and usage is counted per key.
+- **Scoped keys.** A key made with `--models` sees only those models in `/v1/models`. A request for another model gets 403 `model_not_allowed`; a model that is not loaded gets 404 `Model Not Found`.
+- **Limits.** nginx limits every client address on all routes (100 requests/s, burst 200, 512 open connections; `GOETHE_GATEWAY_RATE_PER_IP` and `GOETHE_GATEWAY_CONN_PER_IP` change them). Per-key `--rpm` limits are enforced behind it (120 by default, `--rpm 0` is unlimited). Request bodies are capped at `GOETHE_MAX_BODY_MB` (default 10).
+- **Health.** `/health` is public, `/health/ready?model=<id>` answers 200 only when that model's engine answers, and `/health/admin` (admin key only; other callers get 404) returns GPU VRAM, instances with in-flight counts and inactive models.
+- **Metrics.** Prometheus metrics are at `http://127.0.0.1:<mux port>/metrics` on loopback, and at the gateway's `/metrics` only for an admin key (`goethe api keys create NAME --admin`).
+- **Engines.** Engines listen on loopback only and each gets its own random API key, so a local process cannot use an engine without going through the gateway.
+
 ## Learning and traces
 
 ### `goethe trace [on | off | status]`
@@ -469,7 +499,7 @@ The GPU table of the menu's Status page: per GPU the VRAM in use, a 10-block bar
 
 ### `goethe doctor`
 
-Checks the machine and the setup: GPU and driver, compiler, FFmpeg, Python environment, gateway, ports and keys. Each problem comes with its fix. With `--hardware` it prints the hardware profile instead: GPUs, CPU, memory, disk, OS, container and cloud provider. GPU links, NUMA nodes and processes are in `--json` and the hardware state config file; `goethe gpu` shows the processes. To see where `goethe load` would place a model right now, and the memory it needs, use `goethe load <model> --dry-run`. `goethe doctor MODEL` prints one block for a model instead: its kernel pack for this GPU architecture and tier, and whether it fits. `--deep` (alone or with a model) also runs one CUDA kernel (a tiny torch op) in the engine's Python environment, WARNs with `DOCTOR_CUDA_KERNEL` on failure, and shows INFO and skips it when there is no GPU or no engine layer with torch.
+Checks the machine and the setup: GPU and driver, compiler, FFmpeg, Python environment, gateway, ports and keys. Each problem comes with its fix. With `--hardware` it prints the hardware profile instead: GPUs, CPU, memory, disk, OS, container and cloud provider. GPU links, NUMA nodes and processes are in `--json` and `hardware_state.json`; `goethe gpu` shows the processes. To see where `goethe load` would place a model right now, and the memory it needs, use `goethe load <model> --dry-run`. `goethe doctor MODEL` prints one block for a model instead: its kernel pack for this GPU architecture and tier, and whether it fits. `--deep` (alone or with a model) also runs one CUDA kernel (a tiny torch op) in the engine's Python environment, WARNs with `DOCTOR_CUDA_KERNEL` on failure, and shows INFO and skips it when there is no GPU or no engine layer with torch.
 
 | Option | Description |
 |---|---|
@@ -483,27 +513,6 @@ Checks the machine and the setup: GPU and driver, compiler, FFmpeg, Python envir
 | `--explain CODE` | Print what an error code means and the next step, e.g. `MODEL_FIT`; the full table is `docs/errors.md` |
 | `--report` | Print a redacted block to paste when asking for help: error codes, versions, GPU, the last 20 errors |
 
-## Settings
-
-### `goethe config`
-
-The API port can be set by hand in the goethe config file. It is optional; without it Goethe keeps its built-in default, and `GOETHE_PUBLIC_PORT` wins over the file. An unknown key or a bad value is reported and ignored; Goethe starts with the defaults. `goethed` and `goethe` read the file at startup, so a change needs `goethe down && goethe up`. Network exposure is not a file setting: use `goethe api expose`.
-
-```toml
-[api]
-port = 8443
-```
-
-| Command | Description |
-|---|---|
-| `goethe config path` | Print the path to the goethe config file (it need not exist yet) |
-| `goethe config status` | The effective API port, marked `env`, `file` or `default` |
-| `goethe config edit` | Open the goethe config file in `$EDITOR` (`vi` if unset), writing a commented template first if the file does not exist yet |
-
-| Option | Description |
-|---|---|
-| `--json` | With `status` (or no subcommand), JSON output |
-
 ### `goethe update [engine | rollback]`
 
 Installs the latest Goethe. Loaded models keep serving. It then checks the kernel pack of each installed model against the signed index: when the pack changed, only the blocks the installed pack lacks are downloaded, the new pack is verified and swapped in, and the previous one is kept for one rollback. A loaded model keeps its old pack until reloaded. `goethe load` says once a day when a newer pack exists.
@@ -515,8 +524,6 @@ Installs the latest Goethe. Loaded models keep serving. It then checks the kerne
 | `goethe update rollback` | Put the previous kernel pack of every model that has one back |
 
 When `goethe update` replaces goethe and goethed, the new goethe then brings goethe-engine and the kernel packs to its own pins (`goethe update engine`), so one run ends fully current. A new goethed also heals what an older updater left behind on its first start: it restarts an nginx master that still runs the previous nginx binary or a config rendered by the previous template (a reload alone could keep the old config), and when the installed goethe-engine is not the version it pins it runs `goethe update engine --yes` in the background, with its lines in `goethe logs goethed`.
-
-CLI help text stays the source of truth for flags and examples. A later pass can regenerate the command tables from clap while keeping the prose paragraphs above hand-written.
 
 | Option | Description |
 |---|---|
@@ -551,6 +558,27 @@ fish and bash with the bash-completion package load the script from their own co
 
 Prints the version, and the upgrade command when a newer version is available. `goethe --build-info` adds the commit and build date.
 
+## Settings
+
+### `goethe config`
+
+The API port can be set by hand in `GOETHE_HOME/goethe.toml`. It is optional; without it Goethe keeps its built-in default, and `GOETHE_PUBLIC_PORT` wins over the file. An unknown key or a bad value is reported and ignored; Goethe starts with the defaults. `goethed` and `goethe` read the file at startup, so a change needs `goethe down && goethe up`. Network exposure is not a file setting: use `goethe api expose`.
+
+```toml
+[api]
+port = 8443
+```
+
+| Command | Description |
+|---|---|
+| `goethe config path` | Print the path to `goethe.toml` (it need not exist yet) |
+| `goethe config status` | The effective API port, marked `env`, `file` or `default` |
+| `goethe config edit` | Open `goethe.toml` in `$EDITOR` (`vi` if unset), writing a commented template first if the file does not exist yet |
+
+| Option | Description |
+|---|---|
+| `--json` | With `status` (or no subcommand), JSON output |
+
 ## Console
 
 Linking is optional. A node that is not linked never sends heartbeats or analytics to the console, but it still reaches other Goethe services on its own: Hugging Face (`huggingface.co`, or `HF_ENDPOINT`) to download model weights, `pkg.goethe.sh` (or `GOETHE_PKG_URL`/`GOETHE_REGISTRY_URL`) for updates (goethed reads the published `VERSION` at most once a day for the "update available" line), the signed kernel pack index and the packs themselves, the platform's `/api/errors` (see the error rows below), and the platform's `/api/ip` (or `GOETHE_PUBLIC_IP_URL`) to learn its public address when opening the public gateway (`goethe api share`). None of these calls require a link. A linked node's goethed also sends a health snapshot every 10 seconds, and right after a model loads or unloads: OS, environment (bare metal, VM, container, cloud), the address scopes it has (no addresses), whether the gateway and the public gateway are open and their ports, GPUs with memory use, installed and loaded models, the node's API key inventory (id, prefix, model scope, expiry; the names are sealed, the raw key never leaves), the finished minutes of the [usage log](#usage-log) the console has not confirmed yet (per model, GPU and host; never per API key, never prompt or reply text), and error rows. It never sends API key secrets, engine keys, prompts, traces, environment variables or command lines. Inference never depends on the console.
@@ -566,6 +594,20 @@ Rows are per clock minute, kept 48 hours, and are rolled into hourly rows kept 9
 Signed console commands run on a linked node by default. `goethe remote off` refuses every one of them (the console then shows `Remote commands are off on this node (goethe remote on turns them on).`), `goethe remote on` turns them back on, and `goethe remote` shows the switch and the pinned keys. A command still runs only when a pinned passkey or browser key whose cap covers it signed it, for this node and within its time window. The node tells the console which actions it runs (the snapshot's `remote.actions`): status, logs, models catalog, doctor, install (with download progress; a cancel stops it like ^C and keeps the partial download), remove, load, unload, GPUs, API keys, expose, allow, share and share stop, update and pack rollback, and pinning keys. Each runs the same code as the goethe command the console shows for it. A remote `goethe update` answers once everything is staged, then goethed restarts on the new version.
 
 A node linked before the console recorded install keys sends its key when the heartbeat says it is missing; `goethe status` shows `Console: install key waiting for approval in the console (fingerprint ...)` until the workspace owner approves it in the console with a passkey or browser key. The node pins the approver's key only when their signature over this node's install key verifies, as at link time.
+
+### `goethe remote`
+
+Whether this node runs signed console commands, and the keys allowed to sign them. The command is left out of `goethe --help`, because the console and `goethe login` normally do all of this; it works like any other command.
+
+| Command | Description |
+|---|---|
+| `goethe remote` | Show whether remote commands are on, and the pinned keys (also `goethe remote status`) |
+| `goethe remote on` | Run signed console commands again (the default) |
+| `goethe remote off` | Refuse every console command; the pinned keys stay |
+| `goethe remote trust` | List the pinned keys: key id, kind, user, cap and fingerprint (also `goethe remote trust list`) |
+| `goethe remote trust add <pairing>` | Pin a passkey from the pairing string the console shows; its signature is checked first |
+| `goethe remote trust remove <key-id>` | Stop trusting a pinned key |
+| `goethe remote reseal` | Replace the key that seals console results to this node, on demand (it also rotates on `goethe update`) |
 
 ### `goethe login`
 
@@ -583,7 +625,7 @@ A link pins one person's key, so the console's commands and workspace key are tr
 
 The credentials and the heartbeat state live in `GOETHE_HOME/platform/` (directory 0700, files 0600). Goethe refuses a credentials file or folder other users can read, a symlink, or one you do not own, and says how to fix it; it also refuses a `GOETHE_HOME` that every user can write to (a group-writable one is fine). When the console revokes the node (for example after it is removed there), heartbeats stop and `goethe status` says `Revoked` until the next `goethe login`.
 
-What the heartbeat sends in clear is analytics only: numbers, versions, ids, fixed names (such as `install_channel`: `stable`, `dev` or `local`), product names (OS, CPU, GPU, model ids; a model not from the catalog is marked `custom`), and scrubbed error rows. Counters of the CLI commands run, of API paths, and of the SDK each request came from (`openai-python`, `curl`, `other`...) go with it; the raw User-Agent never leaves the node. The hostname, API key names, network addresses, the gateway's URL, bind address and interface, and GPU UUIDs and PCI bus ids are sealed to the workspace key: only the workspace's members can read them in the console, never Goethe's servers. Linking does not send the hostname either. The node uses a workspace key only when a passkey pinned on it signed it for this workspace, and never goes back to an older version; it keeps the record in the workspace key config file (0600). Until it has one, it sends none of the sealed fields, and a refused key is logged once under `PRIVATE_KEY_UNTRUSTED`. `goethe status` and the other commands still show everything on the machine itself.
+What the heartbeat sends in clear is analytics only: numbers, versions, ids, fixed names (such as `install_channel`: `stable`, `dev` or `local`), product names (OS, CPU, GPU, model ids; a model not from the catalog is marked `custom`), and scrubbed error rows. Counters of the CLI commands run, of API paths, and of the SDK each request came from (`openai-python`, `curl`, `other`...) go with it; the raw User-Agent never leaves the node. The hostname, API key names, network addresses, the gateway's URL, bind address and interface, and GPU UUIDs and PCI bus ids are sealed to the workspace key: only the workspace's members can read them in the console, never Goethe's servers. Linking does not send the hostname either. The node uses a workspace key only when a passkey pinned on it signed it for this workspace, and never goes back to an older version; it keeps the record in `GOETHE_HOME/workspace_key.json` (0600). Until it has one, it sends none of the sealed fields, and a refused key is logged once under `PRIVATE_KEY_UNTRUSTED`. `goethe status` and the other commands still show everything on the machine itself.
 
 Error rows are `{t, code, v, component, detail}`: a fixed code (such as `MODEL_DOWNLOAD`, `ENGINE_EXIT` when an engine ends without being asked, `CRASH_PANIC` when goethe or goethed panics, `CRASH_RESTART` when goethed starts after an unclean stop, `DOCTOR_<CHECK>` for each failed or warned `goethe doctor` check), the Goethe version, the part that failed (`cli`, `daemon`, `engine`, `doctor`, `install`, `remote`, `link`...) and one detail line that Goethe can read to fix the product. The detail is scrubbed on the node before it is written to `GOETHE_HOME/errors.log`: IP and MAC addresses, the hostname, the user name and home directory, paths (only a goethe source file's name stays), URLs (scheme only), emails and anything shaped like a token or key become placeholders, and it is cut to 500 characters. The same row is written at most once an hour (a doctor finding once a day), and the log keeps at most 64 KB. A linked node sends its rows with the heartbeat. Any other machine, and the installer when it fails, sends them to the platform's public `/api/errors`: only the rows above, the OS (`linux`, `macos` or `wsl`) and the CPU arch; no hostname, node id, account or any other id, and Goethe keeps only a daily count of each distinct row. `GOETHE_NO_ERROR_REPORTS=1` turns that off; the rows are still written to `errors.log`.
 
