@@ -1,0 +1,57 @@
+# Opens a PR to dev when docs/pack-coverage.md no longer matches the published kernel pack index (checked with the pinned goethe-engine first).
+name: pack-coverage
+on:
+  schedule:
+    - cron: "47 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  page:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: dev
+      - name: The published pack index, verified as goethe does (signature by a pinned key, schema, not expired)
+        run: |
+          . goethe/goethe-engine/PIN
+          wheel="$RUNNER_TEMP/$(basename "$GOETHE_ENGINE_WHEEL_URL")"
+          curl -fsSL -o "$wheel" "$GOETHE_ENGINE_WHEEL_URL"
+          echo "$GOETHE_ENGINE_WHEEL_SHA256  $wheel" | sha256sum -c --quiet
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet "$wheel"
+          curl -fsSL -o "$RUNNER_TEMP/index.json" https://goethe.sh/packs/v2/index.json
+          curl -fsSL -o "$RUNNER_TEMP/index.sig" https://goethe.sh/packs/v2/index.sig
+          "$RUNNER_TEMP/venv/bin/python" -m goethe_engine index verify --index "$RUNNER_TEMP/index.json" --sig "$RUNNER_TEMP/index.sig" --last-serial 0
+      - name: The page from it
+        id: page
+        run: |
+          python3 goethe/packaging/gen_pack_coverage.py "$RUNNER_TEMP/index.json"
+          if git diff --quiet -- docs/pack-coverage.md; then
+            echo "docs/pack-coverage.md is current"
+            exit 0
+          fi
+          serial="$(python3 -c 'import json,sys; print(int(json.load(open(sys.argv[1]))["serial"]))' "$RUNNER_TEMP/index.json")"
+          if git ls-remote --exit-code --heads origin "pack-coverage-$serial" >/dev/null; then
+            echo "pack-coverage-$serial already open"
+            exit 0
+          fi
+          echo "serial=$serial" >>"$GITHUB_OUTPUT"
+      - name: Pull request
+        if: steps.page.outputs.serial
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SERIAL: ${{ steps.page.outputs.serial }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "pack-coverage-$SERIAL"
+          git commit -am "Pack coverage page for index serial $SERIAL"
+          git push origin "pack-coverage-$SERIAL"
+          gh pr create --base dev --head "pack-coverage-$SERIAL" --title "Pack coverage page for index serial $SERIAL" \
+            --body "The published kernel pack index is at serial $SERIAL; this regenerates docs/pack-coverage.md from it (packaging/gen_pack_coverage.py)."
