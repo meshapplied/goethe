@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
-# Release in two commands: prepare opens the version bump PR from main, tag starts the release workflow once it is merged.
+# Release in two commands: prepare opens the version bump PR from main, tag starts the release workflow once it is merged. goethe-proto is the wire contract and keeps its own version, bumped by hand in the change that alters the contract.
 
 set -euo pipefail
 
 REPO="$(git rev-parse --show-toplevel)"
-# goethe-proto is the wire contract and keeps its own version: bump it by hand in the change that alters the contract.
 CRATES=(core goethe goethed)
 PACKAGES=(goethe-core goethe goethed)
 
