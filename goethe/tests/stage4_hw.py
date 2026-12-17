@@ -109,7 +109,7 @@ def main() -> None:
         raise Skip("set GOETHE_TEST_REAL=1 for hardware supervisor gate")
     goethe = require_cli("goethe")
     require_cli("goethed")
-    default_model = "meshapplied/Qwen3.8-27B-NVFP4-NInfer"
+    default_model = "nvidia/Qwen3.8-27B-NVFP4"
     models = [m.strip() for m in os.environ.get("GOETHE_TEST_REAL_MODELS", default_model).split(",") if m.strip()]
     primary = models[0]
     gpus = test_gpus()

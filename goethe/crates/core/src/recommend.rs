@@ -274,10 +274,7 @@ pub fn preview(home: &Path, model: &RegistryModel) -> Result<Option<String>, Str
 }
 
 pub fn cannot_run(home: &Path, model: &RegistryModel) -> Option<String> {
-    // Why a model the GPUs could hold still cannot run on this machine: NInfer without a ninfer-serve build, or a pack-only model no kernel pack of which runs here (install's own checks).
-    if model.effective_runtime() == crate::engines::ninfer::ENGINE.id {
-        return crate::engines::ninfer::ninfer_bin().err().map(|_| "needs a ninfer-serve build (NINFER_SERVE, or ~/.cache/goethe/nvfp4/ninfer)".to_string());
-    }
+    // Why a model the GPUs could hold still cannot run on this machine: a pack-only model no kernel pack of which runs here (install's own checks).
     if model.pack_only == Some(true) {
         return crate::install::pack_refused_here(home, &model.id);
     }

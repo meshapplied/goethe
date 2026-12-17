@@ -147,7 +147,7 @@ mod tests {
         let a = args(Some(goethe_proto::Numerics::Tolerance));
         assert_eq!(a[a.iter().position(|x| x == "--numerics").unwrap() + 1], "tolerance");
         assert!(!args(None).iter().any(|x| x == "--numerics"));
-        for plain in ["sglang", "llama.cpp", "ninfer"] {
+        for plain in ["sglang", "llama.cpp"] {
             let card: toml::Value = toml::from_str(&format!("runtime = \"{plain}\"")).unwrap();
             let e = command(&EngineSpec { numerics: Some(goethe_proto::Numerics::Invariant), ..test_spec(d.path(), &card, &[3]) }).unwrap_err();
             assert!(e.contains("--numerics invariant needs a kernel pack"), "{plain}: {e}");
