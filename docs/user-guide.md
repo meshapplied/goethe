@@ -260,7 +260,7 @@ Models that were loaded when Goethe stopped come back when it starts again, incl
 
 | Command | What it does |
 |---|---|
-| `goethe api expose` | Local, VPN or public access, or one address to listen on (`local`, `vpn`, `public`, `0.0.0.0`, `wg0`) |
+| `goethe api expose` | Local, VPN or public access, or one address or interface to listen on (`local`, `vpn`, `public`, `192.168.1.20`, `wg0`) |
 | `goethe api` | Address, authentication, keys and a curl example |
 | `goethe api keys` | List keys; `create`, `revoke`, `--rpm`, `--expires`, `--models`, `--admin`; on a terminal alone, a menu |
 | `goethe api allow` | `add` / `remove` client addresses |
@@ -459,6 +459,8 @@ Goethe ships its own CUDA 13 runtime, so the machine only needs the NVIDIA drive
 
 GeForce and TITAN cards need driver 580 or newer. Check the driver with `nvidia-smi`. Enough GPU memory for the model is the other requirement; `goethe models recommend` lists what fits.
 
+The llama.cpp build Goethe downloads for GGUF models uses CUDA 12.8 libraries; NVIDIA lists the minimum driver of each CUDA release in its [CUDA compatibility table](https://docs.nvidia.com/cuda/cuda-toolkit-release-notes/index.html). Drivers older than the 580 line above are unverified with Goethe.
+
 ## Software requirements
 
 - Linux on x86_64 or ARM64 with glibc 2.30 or newer, for example Ubuntu 20.04+ or Debian 11+, or a Mac with Apple Silicon and macOS 14+.
@@ -501,7 +503,7 @@ Goethe recognises the cloud provider or container it runs in, keeps its files on
 
 ## Supported models
 
-Goethe serves models in the Hugging Face format (the model config file plus `.safetensors` weights), across more than 200 architectures:
+Goethe serves models in the Hugging Face format (`config.json` plus `.safetensors` weights), across more than 200 architectures:
 
 | Family | Examples |
 |---|---|
@@ -532,7 +534,7 @@ The format is detected from the model files. `.bin` (PyTorch pickle) weights are
 
 ### goethe.toml
 
-The API port can be set by hand in the goethe config file. It is optional; without it Goethe keeps its built-in default, and `GOETHE_PUBLIC_PORT` wins over the file. An unknown key or a bad value is reported and ignored; Goethe starts with the defaults. `goethed` and `goethe` read the file at startup, so a change needs `goethe down && goethe up`. Network exposure is not a file setting: use `goethe api expose`.
+The API port can be set by hand in `GOETHE_HOME/goethe.toml`. It is optional; without it Goethe keeps its built-in default, and `GOETHE_PUBLIC_PORT` wins over the file. An unknown key or a bad value is reported and ignored; Goethe starts with the defaults. `goethed` and `goethe` read the file at startup, so a change needs `goethe down && goethe up`. Network exposure is not a file setting: use `goethe api expose`.
 
 ```toml
 [api]
@@ -541,13 +543,13 @@ port = 8443
 
 | Command | What it does |
 |---|---|
-| `goethe config path` | Print the path to the goethe config file |
+| `goethe config path` | Print the path to `goethe.toml` |
 | `goethe config status` | The effective API port and whether it comes from the environment variable, the file, or Goethe's default |
 | `goethe config edit` | Open it in `$EDITOR`, writing a commented template first if it does not exist |
 
 ### Environment variables
 
-Optional. Set them in your shell, or in `goethe.env` inside Goethe's folder so the background service picks them up.
+Optional. Set them in the shell that runs `goethe up`. When Goethe runs as a systemd service, put them in `goethe.env` inside Goethe's folder (`KEY=VALUE` lines): the service loads that file, the `goethe` command does not.
 
 | Variable | What it changes |
 |---|---|
