@@ -217,15 +217,27 @@ pub(crate) fn answered(args: &[String], code: i32) -> bool {
 }
 
 pub fn python_runner(home: &Path) -> impl Fn(&[String]) -> Result<(i32, String), String> {
+    // Each call is bounded: the engine reads only signatures, manifests and pack blobs (published packs are under 1 GB, never weights), so minutes mean a hung engine or driver.
+    runner_within(home, ENGINE_CALL_LIMIT)
+}
+
+fn runner_within(home: &Path, limit: Duration) -> impl Fn(&[String]) -> Result<(i32, String), String> {
     // The interpreter is looked up on every call: a runner made before the engine layer is installed uses the py-env python once it exists.
     let home = home.to_path_buf();
     move |args| {
         let py = resolve_python(&home);
-        let out = Command::new(&py).args(["-m", "goethe_engine"]).args(args).output().map_err(|e| format!("{}: {e}", py.display()))?;
+        let name = args.iter().take(2).cloned().collect::<Vec<_>>().join(" ");
+        let out = match crate::sys::output_within(Command::new(&py).args(["-m", "goethe_engine"]).args(args), limit) {
+            Ok(out) => out,
+            Err(e) if e.kind() == std::io::ErrorKind::TimedOut => {
+                return Err(crate::errcode::coded(crate::errcode::Code::EngineTimeout, format!("goethe-engine {name} {e}; run goethe doctor --deep, then try again")));
+            }
+            Err(e) => return Err(format!("{}: {e}", py.display())),
+        };
         let err = String::from_utf8_lossy(&out.stderr);
         let code = out.status.code().unwrap_or(-1);
         if !answered(args, code) {
-            return Err(format!("goethe-engine {}: exit {code}: {}", args.iter().take(2).cloned().collect::<Vec<_>>().join(" "), err.trim()));
+            return Err(format!("goethe-engine {name}: exit {code}: {}", err.trim()));
         }
         Ok((code, String::from_utf8_lossy(&out.stdout).into_owned()))
     }
@@ -235,6 +247,7 @@ const INDEX_VERSION: u64 = 3;
 const ENGINE_ABI_MAJOR: u64 = 3;
 const ENGINE_RUNTIMES: &[(&str, u64)] = &[("gc-c", 1)];
 const CATALOG_MISS_SECS: u64 = 300;
+const ENGINE_CALL_LIMIT: Duration = Duration::from_secs(300);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Offer {
@@ -1112,12 +1125,12 @@ mod tests {
         assert!(read_capped(std::io::repeat(b'x'), 1 << 20).unwrap_err().contains("longer than"));
     }
 
-    fn py_env_python(home: &Path) {
-        // A real on-disk layout: home/py-env/bin/python, a script that names itself for `-m goethe_engine ...`.
+    fn py_env_python(home: &Path, body: &str) {
+        // A real on-disk layout: home/py-env/bin/python, a shell script with this body.
         use std::os::unix::fs::PermissionsExt;
         let bin = home.join("py-env/bin");
         std::fs::create_dir_all(&bin).unwrap();
-        std::fs::write(bin.join("python"), "#!/bin/sh\necho \"py-env python: $*\"\n").unwrap();
+        std::fs::write(bin.join("python"), format!("#!/bin/sh\n{body}\n")).unwrap();
         std::fs::set_permissions(bin.join("python"), std::fs::Permissions::from_mode(0o755)).unwrap();
         wait_until_runnable(&bin.join("python"));
     }
@@ -1126,9 +1139,19 @@ mod tests {
     fn a_runner_made_before_the_engine_layer_exists_uses_its_python_once_it_does() {
         let home = tempfile::tempdir().unwrap();
         let run = python_runner(home.path());
-        py_env_python(home.path());
+        py_env_python(home.path(), r#"echo "py-env python: $*""#);
         let (code, out) = run(&["pack".to_string(), "match".to_string()]).unwrap();
         assert_eq!((code, out.trim()), (0, "py-env python: -m goethe_engine pack match"));
+    }
+
+    #[test]
+    fn a_hung_engine_call_is_stopped_at_the_limit() {
+        let home = tempfile::tempdir().unwrap();
+        py_env_python(home.path(), "[ $# -eq 0 ] || exec sleep 5");
+        let started = Instant::now();
+        let err = runner_within(home.path(), Duration::from_millis(300))(&["pack".to_string(), "plan".to_string()]).unwrap_err();
+        assert!(started.elapsed() < Duration::from_secs(4), "the call ends at the limit, not when the engine does");
+        assert!(err.starts_with("goethe-engine pack plan did not finish within"), "{err}");
     }
 
     #[test]

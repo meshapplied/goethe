@@ -4,8 +4,8 @@ use std::fmt;
 use std::net::{IpAddr, Ipv4Addr};
 #[cfg(target_os = "linux")]
 use std::path::Path;
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::process::Command;
+use std::time::Duration;
 
 #[cfg(target_os = "linux")]
 const ARPHRD_NONE: &str = "65534";
@@ -127,25 +127,8 @@ pub fn parse_proc_route(text: &str) -> Vec<Route> {
 }
 
 fn output_within(cmd: &mut Command, limit: Duration) -> Option<String> {
-    // A command's stdout when it exits successfully within the limit; it is killed otherwise.
-    let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
-    let mut pipe = child.stdout.take()?;
-    let reader = std::thread::spawn(move || {
-        let mut out = String::new();
-        std::io::Read::read_to_string(&mut pipe, &mut out).ok().map(|_| out)
-    });
-    let deadline = Instant::now() + limit;
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) if status.success() => return reader.join().ok().flatten(),
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
-            }
-        }
-    }
+    // A command's stdout when it exits successfully within the limit.
+    crate::sys::output_within(cmd, limit).ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
 }
 
 pub fn parse_netstat(text: &str) -> Vec<Route> {
