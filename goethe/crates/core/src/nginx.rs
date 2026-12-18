@@ -506,10 +506,7 @@ fn write_configs(home: &Path, bin: &Path) -> Result<(), String> {
     let dir = nginx_prefix(home);
     private_dir(&dir, true)?;
     private_dir(&dir.join("logs"), true)?;
-    let allow = dir.join("allowlist.conf");
-    if !allow.is_file() {
-        write_private(&allow, b"# managed by goethe api allow\n")?;
-    }
+    crate::security::first_allowlist(home)?;
     let keys = dir.join("api_keys.conf");
     if !keys.is_file() {
         write_private(&keys, b"")?;
