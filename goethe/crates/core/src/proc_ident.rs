@@ -8,7 +8,8 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 pub const INSTANCE_ENV: &str = "GOETHE_INSTANCE_ID";
-const TERM_GRACE: Duration = Duration::from_secs(3);
+// The engine's drain on SIGTERM is at most 30 s (goethe-engine serve.py DRAIN_S); KILL must come after it.
+const TERM_GRACE: Duration = Duration::from_secs(35);
 const KILL_WAIT: Duration = Duration::from_secs(2);
 const POLL: Duration = Duration::from_millis(20);
 
@@ -281,7 +282,11 @@ pub struct Stopped {
 }
 
 pub fn terminate(ids: &[Identity]) -> Stopped {
-    // TERM verified leaders, wait TERM_GRACE, then KILL verified leftovers; reports our pids and who survived.
+    terminate_within(ids, TERM_GRACE)
+}
+
+fn terminate_within(ids: &[Identity], grace: Duration) -> Stopped {
+    // TERM verified leaders, wait the grace, then KILL verified leftovers; reports our pids and who survived.
     let first = members(ids);
     for (n, id) in ids.iter().enumerate() {
         if leader_alive(id) {
@@ -292,7 +297,7 @@ pub fn terminate(ids: &[Identity]) -> Stopped {
             }
         }
     }
-    wait_gone(ids, &first, Instant::now() + TERM_GRACE);
+    wait_gone(ids, &first, Instant::now() + grace);
     let left: Vec<(usize, i32, u64)> = members(ids)
         .into_iter()
         .filter(|&(_, p, t)| running(p, t))
@@ -420,12 +425,17 @@ mod tests {
             .enumerate()
             .map(|(n, c)| capture(&format!("inst-test-reap-{n}"), c.id() as i32).expect("identity"))
             .collect();
-        let stopped = terminate(&ids);
+        let stopped = terminate_within(&ids, Duration::from_millis(300));
         assert!(stopped.survivors.is_empty());
         for id in &ids {
             let left = crate::sys::stat(id.pid).is_some_and(|s| s.start_ticks == id.start_ticks);
             assert!(!left, "leader {} was left behind (alive or zombie)", id.pid);
         }
+    }
+
+    #[test]
+    fn the_term_grace_outlasts_the_engine_drain() {
+        assert!(TERM_GRACE > Duration::from_secs(30), "goethe-engine drains for up to 30 s after SIGTERM");
     }
 
     #[test]
