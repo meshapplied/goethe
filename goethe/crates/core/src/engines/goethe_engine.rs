@@ -45,6 +45,8 @@ fn goethe_engine_command(spec: &EngineSpec) -> Result<Command, String> {
         .arg(spec.max_conc.to_string())
         .arg("--served-model-name")
         .arg(spec.served_name)
+        .arg("--request-timeout") // the mux's own limit, so a wedged request frees its lane instead of waiting forever
+        .arg(crate::nginx::UPSTREAM_TIMEOUT.as_secs().to_string())
         .arg("--pack")
         .arg(dir.join(PACK_FILE))
         .arg("--weights")
@@ -135,6 +137,7 @@ mod tests {
         assert_eq!(a[at("--weights") + 1..at("--tokenizer")], [format!("{dir}/t.gguf"), format!("{dir}/d.gguf")]);
         assert_eq!(a[at("--tokenizer") + 1], dir);
         assert_eq!(a[at("--max-running-requests") + 1], "4");
+        assert_eq!(a[at("--request-timeout") + 1], "3600");
         assert!(!a.iter().any(|x| x == "--api-key" || x.contains("kkkk")), "the engine key never goes on argv: {a:?}");
         assert!(c.get_envs().any(|(k, v)| k == "GOETHE_ENGINE_API_KEY" && v.is_some_and(|v| v.len() == 32)));
     }
