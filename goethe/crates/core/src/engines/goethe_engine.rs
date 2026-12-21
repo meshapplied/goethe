@@ -45,7 +45,7 @@ fn goethe_engine_command(spec: &EngineSpec) -> Result<Command, String> {
         .arg(spec.max_conc.to_string())
         .arg("--served-model-name")
         .arg(spec.served_name)
-        .arg("--request-timeout") // the mux's own limit, so a wedged request frees its lane instead of waiting forever
+        .arg("--request-timeout")
         .arg(crate::nginx::UPSTREAM_TIMEOUT.as_secs().to_string())
         .arg("--pack")
         .arg(dir.join(PACK_FILE))

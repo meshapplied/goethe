@@ -8,7 +8,6 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 pub const INSTANCE_ENV: &str = "GOETHE_INSTANCE_ID";
-// The engine's drain on SIGTERM is at most 30 s (goethe-engine serve.py DRAIN_S); KILL must come after it.
 const TERM_GRACE: Duration = Duration::from_secs(35);
 const KILL_WAIT: Duration = Duration::from_secs(2);
 const POLL: Duration = Duration::from_millis(20);
