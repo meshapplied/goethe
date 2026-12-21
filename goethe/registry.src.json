@@ -123,9 +123,7 @@
    "revision": "482ca0f3832238542f8f5295dde86b5f22711d80",
    "static_vram_gb": 20.99,
    "supported_sm": [
-    "8.6",
-    "12.0",
-    "12.1"
+    "12.0"
    ],
    "extra_sglang_args": [
     "--quantization",
