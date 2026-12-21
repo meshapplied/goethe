@@ -1,7 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.4.3 (2026-12-21)
 
+- goethe-engine 0.4.0 is the pinned engine: a device fault stops the engine once and fails every waiting request, the waiting queue and idle connections are bounded, requests in flight finish on a stop, and every request has an id and a watchdog.
+- `goethe receipt verify FILE` checks a response receipt offline against the signed pack index.
+- A fresh install allows this machine: the first gateway start of a new home puts `127.0.0.1` on the allowlist, so `goethe install MODEL --load` and `goethe launch` work without `goethe api expose local`. Every request still needs a key, a removed entry stays removed, and existing installs are unchanged.
+- Every goethe-engine pack and index call ends after 300 seconds: a hung engine or driver no longer hangs `goethe install` or `goethe update`. The call fails with the new code `ENGINE_TIMEOUT`.
+- Stopping a model waits 35 seconds after TERM so the engine finishes its drain, and the engine gets the gateway's own request time limit.
 - The NInfer engine is gone: no catalog model used it, and its patch kit added 1.8 MB to every binary. A card with `runtime = "ninfer"` is refused with the engines goethe runs; `goethe uninstall` still removes NInfer weights an older `goethe install` linked into `~/.cache/goethe/nvfp4`. `goethe ps` loses its PREFIX column and the four request-log fields in `--json`, which only that engine filled.
 - `goethe remote` (on, off, status, trust, reseal) is documented in the command reference; it stays out of `goethe --help`.
 - `remote.json` no longer stores the per-kind policy block that 0.4.1 stopped reading; a file written by 0.4.0 still loads.
