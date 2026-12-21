@@ -1,4 +1,4 @@
-# goethe-proto: the wire contract between goethed, the platform and the console.
+# goethe-proto: the wire contract between goethed, the platform and the console. Its version is its own (not the release's): bump it when the contract changes.
 
 [package]
 name = "goethe-proto"

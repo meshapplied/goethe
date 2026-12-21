@@ -12,16 +12,14 @@ use crate::sglang_infer as sgl;
 
 pub use crate::install_gguf::{gguf_need_mb, pick_fitting};
 
-#[path = "install_pack_fit.rs"]
-mod install_pack_fit;
-use install_pack_fit::{pack_fit, pack_marlin_gb, PackWeights};
-#[path = "install_offer.rs"]
-mod install_offer;
-use install_offer::{pack_decision, structure_offer};
+mod pack_fit;
+use pack_fit::{pack_fit, pack_marlin_gb, PackWeights};
+mod offer;
+use offer::{pack_decision, structure_offer};
 #[cfg(test)]
-use install_offer::{offer_for, stale_skip, Looked, OfferDeps};
+use offer::{offer_for, stale_skip, Looked, OfferDeps};
 #[cfg(test)]
-use install_pack_fit::pack_input;
+use pack_fit::pack_input;
 use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -248,25 +246,6 @@ fn install_hub(home: &Path, opts: &InstallOpts) -> Result<Target, String> {
     let entry = find_model(&fetch(&registry_url())?, &opts.model_id).cloned();
     let card_dir = model_dir(home, &opts.model_id);
     dir_owner_is(&card_dir, &opts.model_id)?;
-    if entry.as_ref().is_some_and(|e| e.effective_runtime() == crate::engines::ninfer::ENGINE.id) {
-        let file = crate::engines::ninfer::acquire_ninfer(&card_dir)?;
-        fs::create_dir_all(&card_dir).map_err(|e| e.to_string())?;
-        let dest = card_dir.join(crate::engines::ninfer::NINFER_FILE);
-        if fs::canonicalize(&dest).ok().as_deref() != Some(file.as_path()) {
-            if dest.symlink_metadata().is_ok() {
-                fs::remove_file(&dest).map_err(|e| e.to_string())?;
-            }
-            std::os::unix::fs::symlink(&file, &dest).map_err(|e| format!("link {}: {e}", dest.display()))?;
-        }
-        return Ok(Target {
-            model_id: opts.model_id.clone(),
-            card_dir,
-            entry,
-            managed: false,
-            source_dir: file.parent().map(|p| p.to_path_buf()),
-            pack: None,
-        });
-    }
     if entry.as_ref().is_some_and(|e| e.manual_download.unwrap_or(false)) {
         return Err(format!(
             "the weights of {} are not on Hugging Face, so goethe cannot download them. Put the model folder \
@@ -1161,7 +1140,7 @@ fn pack_card(home: &Path, p: &mut Planned, arch: &str, variant: &str, (cli_ctx, 
         return Err(crate::errcode::coded(crate::errcode::Code::ModelFit, why));
     }
     p.ctx = p.ctx.min(max);
-    if install_pack_fit::reasons(&p.extra, &p.dir, crate::packs::turn_reasons(&p.dir, &run)) {
+    if pack_fit::reasons(&p.extra, &p.dir, crate::packs::turn_reasons(&p.dir, &run)) {
         p.table.insert("reasoning".into(), toml::Value::Boolean(true));
     }
     p.extra.clear();
@@ -1199,30 +1178,6 @@ pub fn plan_in_place(home: &Path, model_id: &str, dir: &Path, entry: Option<Regi
         pack: None,
     };
     plan(home, &opts, &t)
-}
-
-fn plan_ninfer(home: &Path, opts: &InstallOpts, t: &Target) -> Result<Planned, String> {
-    // The pinned artifact is the model and its catalog entry the facts (the artifact has no config.json). The card says runtime ninfer so load does not start SGLang.
-    let dir = &t.card_dir;
-    let path = crate::engines::ninfer::ninfer_in(dir).ok_or_else(crate::engines::ninfer::ninfer_reject)?;
-    if fs::metadata(&path).map_err(|e| e.to_string())?.len() != crate::engines::ninfer::NINFER_BYTES {
-        return Err(crate::engines::ninfer::ninfer_reject());
-    }
-    let e = t.entry.as_ref().filter(|e| e.effective_runtime() == crate::engines::ninfer::ENGINE.id).ok_or_else(|| {
-        format!("{}: {} has no config.json, so its facts come from its catalog entry; install it by that entry's id", t.model_id, crate::engines::ninfer::NINFER_FILE)
-    })?;
-    let facts = model_facts::ModelFacts {
-        architecture: e.architecture.clone(),
-        static_vram_gb: e.static_vram_gb,
-        kv_elems_per_token: e.effective_kv_elems().unwrap_or(0),
-        max_ctx: e.effective_max_ctx(),
-        num_attention_heads: e.num_attention_heads.unwrap_or(0),
-        num_kv_heads: e.num_kv_heads.unwrap_or(0),
-        attention: e.attention.clone().unwrap_or_default(),
-        swa_kv_elems_per_request: 0,
-        linear_state_bytes_per_request: 0,
-    };
-    plan_engine(home, opts, t, facts, crate::engines::ninfer::ENGINE.id, ("fp8_e4m3", 1), Some("nvfp4".into()))
 }
 
 fn plan_gguf(home: &Path, opts: &InstallOpts, t: &Target) -> Result<Planned, String> {
@@ -1314,9 +1269,6 @@ fn plan_engine(
 fn plan(home: &Path, opts: &InstallOpts, t: &Target) -> Result<Planned, String> {
     // Compute the card (merged with an existing one unless --force), facts and VRAM; write nothing.
     let dir = &t.card_dir;
-    if crate::engines::ninfer::ninfer_in(dir).is_some() {
-        return plan_ninfer(home, opts, t);
-    }
     let pack = dir.join(PACK_FILE).is_file() || t.pack.is_some();
     if !pack && !model_facts::weight_files(dir).is_ok_and(|w| !w.is_empty()) && !crate::engines::llama_cpp::gguf_paths(dir).is_empty() {
         return plan_gguf(home, opts, t);
@@ -1938,7 +1890,7 @@ mod tests {
 
     #[test]
     fn the_catalog_marks_the_pack_only_models() {
-        let src: Value = serde_json::from_str(include_str!("../../../registry.src.json")).unwrap();
+        let src: Value = serde_json::from_str(include_str!("../../../../registry.src.json")).unwrap();
         assert!(src["models"].as_array().unwrap().iter().any(|m| m["id"] == "nvidia/Qwen3.8-27B-NVFP4" && m["pack_only"] == true));
     }
 
@@ -2282,7 +2234,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let conc = |pin: Option<u64>, lanes: Option<u64>| {
             let opts = InstallOpts { model_id: "org/m".into(), ctx: Some(4096), max_conc: pin, ..Default::default() };
-            install_pack_fit::pack_input(&llama_cfg(), None, &opts, "sm_120a", &PackWeights { bytes: 1 << 30, marlin_gb: 0.0, ctx_cap: None, lanes }, home.path()).unwrap().0.max_conc
+            pack_fit::pack_input(&llama_cfg(), None, &opts, "sm_120a", &PackWeights { bytes: 1 << 30, marlin_gb: 0.0, ctx_cap: None, lanes }, home.path()).unwrap().0.max_conc
         };
         assert_eq!((conc(None, Some(1)), conc(Some(4), Some(1)), conc(None, None)), (1, 4, crate::chooser::DEFAULT_CONC));
     }
@@ -2434,19 +2386,12 @@ mod tests {
     }
 
     #[test]
-    fn a_gguf_only_dir_becomes_a_llama_cpp_card_with_ninfer_row_units() {
+    fn a_gguf_only_dir_becomes_a_llama_cpp_card_with_f16_kv() {
         let (home, dir) = gguf_home(true);
         let p = plan_in_place(home.path(), "org/m-GGUF", &dir, None).unwrap();
         assert_eq!(p.table.get("runtime").and_then(|v| v.as_str()), Some("llama.cpp"));
         assert_eq!(p.table.get("gguf").and_then(|v| v.as_str()), Some("m-Q4_K_M.gguf"));
         commit(home.path(), &p, "installed", &mut Vec::new()).unwrap();
-        let nin = home.path().join("models/n");
-        fs::create_dir_all(&nin).unwrap();
-        fs::File::create(nin.join(crate::engines::ninfer::NINFER_FILE)).unwrap().set_len(crate::engines::ninfer::NINFER_BYTES).unwrap();
-        assert!(plan_in_place(home.path(), "org/n", &nin, None).err().unwrap_or_default().contains("catalog entry"), "no config.json and no entry: no guessed facts");
-        let entry: RegistryModel = serde_json::from_value(serde_json::json!({"id": "org/n", "static_vram_gb": 23.5, "kv_elems_per_token": 32768, "max_ctx": 100000,
-            "num_attention_heads": 24, "num_kv_heads": 4, "attention": "hybrid", "runtime": "ninfer"})).unwrap();
-        commit(home.path(), &plan_in_place(home.path(), "org/n", &nin, Some(entry)).unwrap(), "installed", &mut Vec::new()).unwrap();
         let con = db::open(home.path()).unwrap();
         let row = |id: &str| {
             con.query_row(
@@ -2457,8 +2402,6 @@ mod tests {
             .unwrap()
         };
         assert_eq!(row("org/m-GGUF"), (768 * 2, 768, 4096, 4, true, 4), "f16 KV: two bytes per element");
-        let (bytes, elems, ..) = row("org/n");
-        assert_eq!(bytes, elems, "fp8 KV: one byte per element");
     }
 
     #[test]

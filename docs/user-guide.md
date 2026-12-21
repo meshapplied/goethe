@@ -26,7 +26,7 @@ Goethe turns a machine into your own API, compatible with OpenAI, Anthropic and 
 
 - **Easy to serve.** Every model you load is served at the same URL; a request picks its model by name.
 - **Fast.** Use the custom kernel attachments to accelerate and optimise model capability.
-- **A private API for your team.** One key per person or app; nothing reaches the API until you allow it.
+- **A private API for your team.** One key per person or app; nothing from another machine reaches the API until you allow it.
 - **Home or office over a VPN.** Serve from a GPU box and use it from your laptop through your VPN.
 - **Your own apps and tools.** Point OpenAI, Anthropic or LiteLLM clients, Open WebUI, coding assistants and similar tools at hardware you control.
 - **Many models, many GPUs.** Compare models by name on the same address, split large models across GPUs, or run on cloud GPUs when you need them.
@@ -260,7 +260,7 @@ Models that were loaded when Goethe stopped come back when it starts again, incl
 
 | Command | What it does |
 |---|---|
-| `goethe api expose` | Local, VPN or public access, or one address to listen on (`local`, `vpn`, `public`, `0.0.0.0`, `wg0`) |
+| `goethe api expose` | Local, VPN or public access, or one address or interface to listen on (`local`, `vpn`, `public`, `192.168.1.20`, `wg0`) |
 | `goethe api` | Address, authentication, keys and a curl example |
 | `goethe api keys` | List keys; `create`, `revoke`, `--rpm`, `--expires`, `--models`, `--admin`; on a terminal alone, a menu |
 | `goethe api allow` | `add` / `remove` client addresses |
@@ -293,7 +293,7 @@ goethe install zai-org/GLM-5.3-Flash --load     # download and load in one step
 
 The model id is the Hugging Face repo name. Any [supported model](#supported-models) on Hugging Face works, not only the catalog. Useful flags: `--load`, `--ctx`, `--max-conc`, `--trust-remote-code` (only for models you trust) and `--hf-token`.
 
-**Optimised kernels:** some models have a kernel pack: the optimised kernels for every supported GPU microarchitecture, with the model's quantizations and configs (NVIDIA CUDA for now; other platforms such as AMD ROCm later). Packs are available to every machine, logged in or not, and `goethe install` uses them automatically. `goethe models` and the install menu list the models that have optimised kernels for your GPU first, under Featured models.
+**Optimised kernels:** some models have a kernel pack: the optimised kernels for the GPU microarchitectures each pack lists (today mostly Blackwell 12.0, the RTX 5090 and RTX PRO 6000; [docs/support-matrix.md](support-matrix.md) has the table, and a GPU without a pack runs the model on its plain runtime), with the model's quantizations and configs (NVIDIA CUDA for now; other platforms such as AMD ROCm later). Packs are available to every machine, logged in or not, and `goethe install` uses them automatically. `goethe models` and the install menu list the models that have optimised kernels for your GPU first, under Featured models.
 
 **GGUF models:** a Hugging Face GGUF repo (`org/model-GGUF`, or `org/model-GGUF:Q8_0` for one quant) is served by llama.cpp on one GPU; a GGUF with a mean, cls or last pooling type is served as an embedding model (`goethe run <model> "text"`). If a model's kernel pack cannot open or does not run on your GPU, goethe says why in one line and serves the model with its plain runtime instead (`GOETHE_ALLOW_FALLBACK=0` makes that an error). A model that has only a pack, and none for your GPU, is refused before anything is downloaded.
 
@@ -402,7 +402,7 @@ Every request needs a valid key; without one the API answers `401`. A key can ex
 
 ### Allowed addresses
 
-On top of keys, only allowed client addresses can connect. `goethe api expose` sets this up; to change it by hand:
+On top of keys, only allowed client addresses can connect. The first start allows this machine (`127.0.0.1/32`); every other address is refused until you allow it. `goethe api expose` sets this up; to change it by hand:
 
 ```bash
 goethe api allow
@@ -459,6 +459,8 @@ Goethe ships its own CUDA 13 runtime, so the machine only needs the NVIDIA drive
 
 GeForce and TITAN cards need driver 580 or newer. Check the driver with `nvidia-smi`. Enough GPU memory for the model is the other requirement; `goethe models recommend` lists what fits.
 
+The llama.cpp build Goethe downloads for GGUF models uses CUDA 12.8 libraries; NVIDIA lists the minimum driver of each CUDA release in its [CUDA compatibility table](https://docs.nvidia.com/cuda/cuda-toolkit-release-notes/index.html). Drivers older than the 580 line above are unverified with Goethe.
+
 ## Software requirements
 
 - Linux on x86_64 or ARM64 with glibc 2.30 or newer, for example Ubuntu 20.04+ or Debian 11+, or a Mac with Apple Silicon and macOS 14+.
@@ -501,7 +503,7 @@ Goethe recognises the cloud provider or container it runs in, keeps its files on
 
 ## Supported models
 
-Goethe serves models in the Hugging Face format (the model config file plus `.safetensors` weights), across more than 200 architectures:
+Goethe serves models in the Hugging Face format (`config.json` plus `.safetensors` weights), across more than 200 architectures:
 
 | Family | Examples |
 |---|---|
@@ -526,13 +528,13 @@ Dense, mixture-of-experts, hybrid (linear attention and Mamba) and vision-langua
 | INT8 (W8A8) | 8-bit integer |
 | Mixed precision | NVFP4 and FP8 in one model |
 
-The format is detected from the model files. `.bin` (PyTorch pickle) weights are not supported; use the safetensors release of the model. GGUF models run with [optimised kernels](#add-models) (goethe-engine) when a pack exists for them, or otherwise with llama.cpp, which goethe downloads on first use (the pinned release, verified against its sha256) into `engines/llama.cpp/bin` inside Goethe's folder, unless `LLAMA_SERVER` names one already installed: `goethe install` fetches one quantization (Q4_K_M, else Q8_0) and runs it on one GPU. `goethe install` says before downloading anything when a model is not supported.
+The format is detected from the model files. `.bin` (PyTorch pickle) weights are not supported; use the safetensors release of the model. GGUF models run with [optimised kernels](#add-models) (goethe-engine) when a pack exists for them, or otherwise with llama.cpp, which goethe downloads on first use (the pinned release, verified against its sha256) into `engines/llama.cpp/bin` inside Goethe's folder, unless `LLAMA_SERVER` names one already installed: `goethe install` fetches one quantization (the one you name, else Q4_K_M, else Q8_0; on a Mac the first of Q4_K_M, Q4_0, MXFP4 and Q8_0 that fits its memory, else the largest that fits) and runs it on one GPU. `goethe install` says before downloading anything when a model is not supported.
 
 ## Settings
 
 ### goethe.toml
 
-The API port can be set by hand in the goethe config file. It is optional; without it Goethe keeps its built-in default, and `GOETHE_PUBLIC_PORT` wins over the file. An unknown key or a bad value is reported and ignored; Goethe starts with the defaults. `goethed` and `goethe` read the file at startup, so a change needs `goethe down && goethe up`. Network exposure is not a file setting: use `goethe api expose`.
+The API port can be set by hand in `GOETHE_HOME/goethe.toml`. It is optional; without it Goethe keeps its built-in default, and `GOETHE_PUBLIC_PORT` wins over the file. An unknown key or a bad value is reported and ignored; Goethe starts with the defaults. `goethed` and `goethe` read the file at startup, so a change needs `goethe down && goethe up`. Network exposure is not a file setting: use `goethe api expose`.
 
 ```toml
 [api]
@@ -541,13 +543,13 @@ port = 8443
 
 | Command | What it does |
 |---|---|
-| `goethe config path` | Print the path to the goethe config file |
+| `goethe config path` | Print the path to `goethe.toml` |
 | `goethe config status` | The effective API port and whether it comes from the environment variable, the file, or Goethe's default |
 | `goethe config edit` | Open it in `$EDITOR`, writing a commented template first if it does not exist |
 
 ### Environment variables
 
-Optional. Set them in your shell, or in `goethe.env` inside Goethe's folder so the background service picks them up.
+Optional. Set them in the shell that runs `goethe up`. When Goethe runs as a systemd service, put them in `goethe.env` inside Goethe's folder (`KEY=VALUE` lines): the service loads that file, the `goethe` command does not.
 
 | Variable | What it changes |
 |---|---|

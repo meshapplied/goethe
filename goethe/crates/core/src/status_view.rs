@@ -1,7 +1,7 @@
 // The Status page of the goethe menu: one summary line, then live GPU, CPU and memory tables in the style of mole's status view.
 
 use crate::paths::goethe_home;
-use crate::term::{paint, visible_width, Color};
+use crate::term::{gb, paint, visible_width, Color};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -72,10 +72,6 @@ fn legend() -> String {
         sgr(&crate::theme::secondary(), "\u{2588}"),
         if cfg!(target_os = "macos") { "GPU busy" } else { "memory bandwidth" }
     )
-}
-
-fn gb(mb: u64) -> String {
-    format!("{:.1} GB", mb as f64 / 1024.0)
 }
 
 fn size(gb: f64) -> String {

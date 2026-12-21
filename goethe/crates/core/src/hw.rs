@@ -2,6 +2,7 @@
 
 use crate::host::{self, EnvironmentInfo, HostInfo};
 use crate::paths::{ensure_layout, goethe_home};
+use crate::term::gb;
 #[cfg(target_os = "linux")]
 use nvml_wrapper::enum_wrappers::device::TopologyLevel;
 use nvml_wrapper::enums::device::UsedGpuMemory;
@@ -603,10 +604,6 @@ fn nvlink_count(dev_a: &nvml_wrapper::Device<'_>, dev_b: &nvml_wrapper::Device<'
                     .is_ok_and(|r| r.bus == peer.bus && r.device == peer.device && r.domain == peer.domain)
         })
         .count() as u32
-}
-
-fn gb(mb: u64) -> String {
-    format!("{:.1} GB", mb as f64 / 1024.0)
 }
 
 fn gpu_table(gpus: &[GpuState]) -> crate::term::Table {

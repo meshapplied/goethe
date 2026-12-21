@@ -231,7 +231,7 @@ const ADDED_COLUMNS: [(&str, &str, &str); 4] =
     [("api_keys", "token", "TEXT"), ("desired_loads", "numerics", "TEXT"), ("desired_loads", "mem_fraction", "REAL"), ("loaded_instances", "load_ms", "INTEGER")];
 
 fn ensure_columns(con: &Connection) -> rusqlite::Result<()> {
-    // Columns and tables added after schema version 1, without a version bump so an older goethe still opens the database; api_keys.token held raw secrets up to 0.3.5 and is kept but emptied.
+    // Columns and tables added after schema version 1, without a version bump so an older goethe still opens the database; api_keys.token held raw secrets up to 0.3.5 and is kept but emptied (a shim: drop the column from ADDED_COLUMNS and the emptying in 0.6.0).
     crate::usage_log::ensure_tables(con)?;
     crate::features::ensure_table(con)?;
     crate::gpu_policy::ensure_table(con)?;

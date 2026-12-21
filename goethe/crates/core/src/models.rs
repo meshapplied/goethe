@@ -261,7 +261,6 @@ pub fn engine_label(runtime: Option<&str>) -> String {
         Some("goethe-engine") => "goethe kernels",
         Some("sglang") => "SGLang",
         Some("llama.cpp") => "llama.cpp",
-        Some("ninfer") => "ninfer",
         Some(other) => other,
         None => "-",
     }

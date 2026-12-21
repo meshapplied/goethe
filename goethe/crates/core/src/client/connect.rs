@@ -1,4 +1,4 @@
-// The platform connection on every plan: dial the server the console named, prove the install key, and serve the node routes on the upgraded stream.
+// The platform connection: dial the server the console named, prove the install key, and serve the node routes on the upgraded stream.
 
 use super::{link, serve, Gateway, Node};
 use http_body_util::{BodyExt, Empty};
@@ -19,7 +19,6 @@ const DIAL_TIMEOUT: Duration = Duration::from_secs(10);
 const RETRY_MIN: Duration = Duration::from_secs(1);
 const RETRY_MAX: Duration = Duration::from_secs(60);
 const REFUSED_WAIT: Duration = Duration::from_secs(300);
-const UNPAID_WAIT: Duration = Duration::from_secs(3600);
 const NONCE_CAP: usize = 4096;
 
 trait Io: AsyncRead + AsyncWrite + Unpin + Send {}
@@ -35,7 +34,6 @@ struct Target {
 #[derive(Debug, PartialEq, Eq)]
 enum Outcome {
     Closed,
-    Unpaid,
     Refused,
     Failed(String),
 }
@@ -86,7 +84,6 @@ fn request(t: &Target, method: Method, path: &str, token: &str) -> Result<hyper:
 
 fn refusal(status: StatusCode) -> Outcome {
     match status {
-        StatusCode::PAYMENT_REQUIRED => Outcome::Unpaid,
         StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Outcome::Refused,
         s => Outcome::Failed(format!("the platform answered {s}")),
     }
@@ -174,7 +171,7 @@ fn jitter(d: Duration) -> Duration {
 }
 
 pub async fn run(home: PathBuf, gateway: Gateway, mut url: watch::Receiver<Option<String>>) {
-    // Hold the connection whenever the console names the platform, whatever the plan: reconnect with backoff, wait an hour after a 402 from an older server, five minutes after 401.
+    // Hold the connection whenever the console names the platform: reconnect with backoff, wait five minutes after 401 or 403.
     let mut backoff = RETRY_MIN;
     let mut said = String::new();
     loop {
@@ -190,7 +187,6 @@ pub async fn run(home: PathBuf, gateway: Gateway, mut url: watch::Receiver<Optio
                 backoff = RETRY_MIN;
                 (RETRY_MIN, format!("platform: connection to {server} closed; reconnecting"))
             }
-            Outcome::Unpaid => (UNPAID_WAIT, "platform: this workspace is not on a paid plan; routing stays off".to_string()),
             Outcome::Refused => (REFUSED_WAIT, "platform: the node was refused (token or install key)".to_string()),
             Outcome::Failed(e) => {
                 backoff = (backoff * 2).min(RETRY_MAX);
@@ -311,11 +307,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_unpaid_workspace_or_a_wrong_key_never_gets_a_connection() {
+    async fn a_refused_token_or_a_wrong_key_never_gets_a_connection() {
         let dir = tempfile::tempdir().unwrap();
         let install_pub = linked(dir.path());
-        let url = fake_server(StatusCode::PAYMENT_REQUIRED, install_pub, oneshot::channel().0).await;
-        assert_eq!(once(&url, dir.path(), &no_gateway()).await, Outcome::Unpaid);
+        let url = fake_server(StatusCode::UNAUTHORIZED, install_pub, oneshot::channel().0).await;
+        assert_eq!(once(&url, dir.path(), &no_gateway()).await, Outcome::Refused);
         let other = tempfile::tempdir().unwrap();
         linked(other.path());
         let url = fake_server(StatusCode::OK, link::node_key(dir.path()).unwrap().public_b64(), oneshot::channel().0).await;

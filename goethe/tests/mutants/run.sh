@@ -6,7 +6,7 @@ set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(git -C "${HERE}" rev-parse --show-toplevel)"
 ONLY="${1:-}"
-[[ "${ONLY}" == --help ]] && { echo "usage: run.sh [NAME]; NAME.kill holds the command that must fail (default: python3 tests/e2e_cli.py)"; exit 0; }
+[[ "${ONLY}" == --help ]] && { echo "usage: run.sh [NAME]; the cells (python3 tests/e2e_cli.py) must fail on each patch"; exit 0; }
 TARGET="${MUTANT_TARGET:-${ROOT}/goethe/target}"
 WORK="$(mktemp -d)"
 trap 'rm -rf "${WORK}"' EXIT
@@ -25,17 +25,12 @@ build() {
 }
 
 check() {
-  # The cells (or the named command) against the tree as it stands: exit 0 means they all pass.
-  local kill="$1"
-  if [[ -f "${kill}" ]]; then
-    (cd "${WORK}/t" && bash "${kill}" >"${WORK}/kill.log" 2>&1)
-  else
-    (cd "${WORK}/t/goethe" && E2E_BIN="${TARGET}/debug" python3 tests/e2e_cli.py >"${WORK}/kill.log" 2>&1)
-  fi
+  # The cells against the tree as it stands: exit 0 means they all pass.
+  (cd "${WORK}/t/goethe" && E2E_BIN="${TARGET}/debug" python3 tests/e2e_cli.py >"${WORK}/kill.log" 2>&1)
 }
 
 tree
-if ! build || ! check "none"; then
+if ! build || ! check; then
   echo "the unmutated tree does not pass its own cells; fix that first"
   tail -30 "${WORK}/build.log" "${WORK}/kill.log"
   exit 1
@@ -52,9 +47,7 @@ for patch in "${HERE}"/*.patch; do
     broken+=("${name} (does not compile: $(grep -m1 '^error' "${WORK}/build.log"))")
     continue
   fi
-  kill="${HERE}/${name}.kill"
-  [[ -f "${kill}" ]] && cp "${kill}" "${WORK}/kill.sh" && kill="${WORK}/kill.sh" || kill="none"
-  if check "${kill}"; then
+  if check; then
     survived+=("${name}")
     echo "SURVIVED  ${name}"
   else
