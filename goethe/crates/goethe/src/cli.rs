@@ -305,6 +305,11 @@ Without MODEL: the one loaded model, a pick list on a terminal when several are 
         #[arg(long, help = "Emit JSON.")]
         json: bool,
     },
+    #[command(add = CmdMeta::read(), display_order = 22, about = "Check a response receipt offline against the signed kernel pack index.")]
+    Receipt {
+        #[command(subcommand)]
+        cmd: Option<ReceiptCommands>,
+    },
     #[command(add = CmdMeta::read(), display_order = 21, about = "Tab completion for bash, zsh and fish: models, keys, GPUs and interfaces complete too.")]
     Completion {
         #[arg(long, global = true, value_parser = ["bash", "zsh", "fish"], help = "The shell (default: yours, from $SHELL).")]
@@ -326,6 +331,19 @@ pub(crate) enum ApiCommands {
     Domain(DomainArgs),
     #[command(add = CmdMeta::network().says(&["open"]), about = "Open the API on a public address for a while, for chosen API keys; stop closes it.", after_help = SHARE_HELP)]
     Share(ShareArgs),
+}
+
+#[derive(Subcommand)]
+pub(crate) enum ReceiptCommands {
+    #[command(add = CmdMeta::read(), about = "Check the pack, signer, tier, engine and arch of a receipt (the x_goethe_receipt of a response) against the signed pack index; exits 1 when any does not hold.")]
+    Verify {
+        #[arg(add = ArgMeta::of(spec::Value::Folder), value_name = "FILE", help = "A JSON file holding the receipt, or a response with x_goethe_receipt.")]
+        file: std::path::PathBuf,
+        #[arg(add = ArgMeta::of(spec::Value::Folder), long, requires = "sig", value_name = "FILE", help = "The pack index to check against (default: the one goethe last fetched, packs/index.json).")]
+        index: Option<std::path::PathBuf>,
+        #[arg(add = ArgMeta::of(spec::Value::Folder), long, requires = "index", value_name = "FILE", help = "The signature of --index.")]
+        sig: Option<std::path::PathBuf>,
+    },
 }
 
 #[derive(Subcommand)]

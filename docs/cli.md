@@ -33,7 +33,7 @@ Exit codes:
 - [Running models](#running-models): `load`, `unload`, `run`, `launch`, `metrics`, `ps`, `logs`, `attach`, `detach`
 - [API access](#api-access): `api`, `api keys`, `api expose`, `api allow`, `api domain`, `api share`, gateway rules
 - [Learning and traces](#learning-and-traces): `learn`, `trace`
-- [GPUs and system](#gpus-and-system): `gpu`, `doctor`, `update`, `uninstall`, `completion`, `--version`
+- [GPUs and system](#gpus-and-system): `gpu`, `doctor`, `update`, `uninstall`, `completion`, `receipt verify`, `--version`
 - [Settings](#settings): `config path`, `config status`, `config edit`
 - [Console](#console): `remote`, `login`, `logout`
 
@@ -553,6 +553,16 @@ Tab completion for bash, zsh and fish. Commands, subcommands and flags complete,
 | `goethe completion remove` | Turn it off again |
 
 fish and bash with the bash-completion package load the script from their own completion folders; for zsh, and bash without bash-completion, `install` adds a short marked block to `~/.zshrc` or `~/.bashrc`, and `remove` takes only that block out. The installer turns it on for your shell (`GOETHE_NO_COMPLETION=1` skips that), and `goethe uninstall` removes it.
+
+### `goethe receipt verify <FILE>`
+
+Checks offline that a response receipt fits a published kernel pack. FILE is the `x_goethe_receipt` object of a response (or the whole response body). goethe-engine first verifies the signature of the pack index against the pinned keys; then the receipt must name a pack in that index for its arch, listed as checked (not untested), signed by the key the index entry names, with an engine at least the pack's minimum, a known tier and a check record, and its id must match its fields. Every failed rule is printed and the exit status is 1. The receipt itself is not signed: this shows it is consistent with a published pack, not that a given engine wrote it. The `check` hash is shown for comparison with the pack's `.check.json`; the index does not hold it.
+
+| Option | Description |
+|---|---|
+| `FILE` | JSON holding the receipt, or a response with `x_goethe_receipt` |
+| `--index FILE` | Check against this pack index instead of the one goethe last fetched (`packs/index.json` in GOETHE_HOME); needs `--sig` |
+| `--sig FILE` | The signature of `--index` |
 
 ### `goethe --version`
 

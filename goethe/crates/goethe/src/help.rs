@@ -136,6 +136,7 @@ pub(crate) const HELP_SECTIONS: &[(&str, &[(&str, &str)])] = &[
         ("goethe gpu deny gpu2", "keep new models off a GPU (allow gpu2 undoes it)"),
         ("goethe doctor", "check the machine and the setup, with a fix for each problem"),
         ("goethe doctor --hardware", "the hardware profile: GPUs and links, CPU, RAM, disk, OS"),
+        ("goethe receipt verify FILE", "check a response receipt offline against the signed pack index"),
         ("goethe config status", "effective API port and where it comes from"),
         ("goethe config edit", "edit goethe.toml ($EDITOR), creating a commented template first"),
         ("goethe update", "signed update of Goethe, its engines and kernel packs"),
