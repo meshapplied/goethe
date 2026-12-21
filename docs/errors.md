@@ -68,6 +68,7 @@ Generated from the errcode module; do not edit by hand. Regenerate with `cargo t
 | `CRASH_RESTART` | goethed did not stop cleanly last time (killed, power loss, out of memory). | Check the system log for what stopped it. |
 | `ENGINE_EXIT` | An engine exited while serving. | Read the engine log the error names; goethed restarts the model. |
 | `ENGINE_OOM` | An engine ran out of memory: killed by the system (host memory) or a CUDA out-of-memory error (GPU memory). | Lower --ctx or --max-conc, or free host or GPU memory, then load the model again. |
+| `ENGINE_TIMEOUT` | goethe-engine did not answer a pack or index check within its time limit and was stopped. | Run goethe doctor --deep to test the GPU and driver, then run the command again; report it with goethe doctor --report if it repeats. |
 | `GATEWAY_UPSTREAM` | The gateway could not reach a model's engine. | Check goethe status; read the engine log if the model is not running. |
 | `REMOTE_DB_OPEN` | The node's state database could not be opened for a console command. | Check disk space and permissions of the goethe folder, then send it again. |
 | `REMOTE_STORAGE` | The command's outcome could not be saved on the node. | Check disk space and permissions of the goethe folder. |
