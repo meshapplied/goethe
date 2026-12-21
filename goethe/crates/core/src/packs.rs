@@ -516,7 +516,7 @@ fn overlays_of(e: &Value) -> Vec<Overlay> {
         .collect()
 }
 
-fn version(s: &str) -> Option<(u64, u64, u64)> {
+pub(crate) fn version(s: &str) -> Option<(u64, u64, u64)> {
     let mut it = s.split('.').map(|x| x.parse::<u64>().ok());
     let v = (it.next()??, it.next()??, it.next()??);
     it.next().is_none().then_some(v)

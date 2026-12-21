@@ -33,3 +33,8 @@ How to work on Goethe with a coding agent: what is where, the rules a change mus
 - `bash goethe/tests/gate.sh 0` for the CPU gate (no GPU needed); stages 1, 2 and the hardware tests of stage 4 need GPUs in `GOETHE_TEST_GPUS`.
 - After a CLI change, update `docs/cli.md` by hand; `cargo test -p goethe cli_md` fails on a command or flag it does not name.
 - Add a test for each new rule and break the rule once to watch it fail.
+
+## Pack index
+- The signed index expires 90 days after each `publish.sh` run in goethe-packs; `goethe/tests/check_pack_index.py` (weekly in `pack-coverage.yml`) fails 30 days before. Re-sign: on the key machine run `./publish.sh` for the next pack build (it sets a new serial and `--expires` +90 days), merge the PR, and let CI publish. `index build` needs at least one `--pack`, so a refresh without a new pack build is not possible today.
+- A `pack_only` model in `goethe/registry.src.json` lists only the compute capabilities some index entry's arch runs on (`sm_120a` is 12.0).
+- `docs/support-matrix.md` is generated: `python3 goethe/packaging/gen_support_matrix.py INDEX_JSON GOETHE_PACKS/models`.

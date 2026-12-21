@@ -414,6 +414,18 @@ fn main() {
             no_link,
             allow_downgrade,
         }),
+        Commands::Receipt { cmd: None } => Err("usage: goethe receipt verify FILE".to_string()),
+        Commands::Receipt { cmd: Some(ReceiptCommands::Verify { file, index, sig }) } => {
+            let ix = index.as_deref().zip(sig.as_deref());
+            match goethe_core::receipt::verify_file(&goethe_home(), &file, ix) {
+                Ok(facts) => {
+                    facts.iter().for_each(|f| println!("ok: {f}"));
+                    println!("The receipt is unsigned: this shows it fits a published pack, not that this engine wrote it.");
+                    Ok(())
+                }
+                Err(bad) => Err(format!("receipt not verified:\n  {}", bad.join("\n  "))),
+            }
+        }
         Commands::Completion { shell, cmd } => {
             let action = cmd.map(|c| match c {
                 CompletionCommands::Install => "install",

@@ -1,4 +1,4 @@
-# Opens a PR to dev when docs/pack-coverage.md no longer matches the published kernel pack index (checked with the pinned goethe-engine first).
+# Opens a PR to dev when docs/pack-coverage.md no longer matches the published kernel pack index (checked with the pinned goethe-engine first); fails when the index expires within 30 days.
 name: pack-coverage
 on:
   schedule:
@@ -28,6 +28,8 @@ jobs:
           curl -fsSL -o "$RUNNER_TEMP/index.json" https://goethe.sh/packs/v2/index.json
           curl -fsSL -o "$RUNNER_TEMP/index.sig" https://goethe.sh/packs/v2/index.sig
           "$RUNNER_TEMP/venv/bin/python" -m goethe_engine index verify --index "$RUNNER_TEMP/index.json" --sig "$RUNNER_TEMP/index.sig" --last-serial 0
+      - name: The index is not about to expire, and no pack_only model lists a GPU no pack runs on
+        run: python3 goethe/tests/check_pack_index.py "$RUNNER_TEMP/index.json" goethe/registry.src.json
       - name: The page from it
         id: page
         run: |

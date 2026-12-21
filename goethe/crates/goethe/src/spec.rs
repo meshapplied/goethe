@@ -627,6 +627,8 @@ mod tests {
             ("goethe config path", Never("prints a local path, a way out of the catalog")),
             ("goethe config status", Planned("config.read")),
             ("goethe config edit", Never(INTERACTIVE)),
+            ("goethe receipt", Never(LOCAL)),
+            ("goethe receipt verify", Never(LOCAL)),
             ("goethe completion", Never(LOCAL)),
             ("goethe completion install", Never(LOCAL)),
             ("goethe completion remove", Never(LOCAL)),
