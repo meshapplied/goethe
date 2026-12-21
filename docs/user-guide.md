@@ -528,7 +528,7 @@ Dense, mixture-of-experts, hybrid (linear attention and Mamba) and vision-langua
 | INT8 (W8A8) | 8-bit integer |
 | Mixed precision | NVFP4 and FP8 in one model |
 
-The format is detected from the model files. `.bin` (PyTorch pickle) weights are not supported; use the safetensors release of the model. GGUF models run with [optimised kernels](#add-models) (goethe-engine) when a pack exists for them, or otherwise with llama.cpp, which goethe downloads on first use (the pinned release, verified against its sha256) into `engines/llama.cpp/bin` inside Goethe's folder, unless `LLAMA_SERVER` names one already installed: `goethe install` fetches one quantization (Q4_K_M, else Q8_0) and runs it on one GPU. `goethe install` says before downloading anything when a model is not supported.
+The format is detected from the model files. `.bin` (PyTorch pickle) weights are not supported; use the safetensors release of the model. GGUF models run with [optimised kernels](#add-models) (goethe-engine) when a pack exists for them, or otherwise with llama.cpp, which goethe downloads on first use (the pinned release, verified against its sha256) into `engines/llama.cpp/bin` inside Goethe's folder, unless `LLAMA_SERVER` names one already installed: `goethe install` fetches one quantization (the one you name, else Q4_K_M, else Q8_0; on a Mac the first of Q4_K_M, Q4_0, MXFP4 and Q8_0 that fits its memory, else the largest that fits) and runs it on one GPU. `goethe install` says before downloading anything when a model is not supported.
 
 ## Settings
 
