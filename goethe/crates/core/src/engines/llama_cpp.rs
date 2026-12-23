@@ -123,9 +123,16 @@ fn fetch_into(part: &Path, x: &Path, (url, sha): (&str, &str), get: Get, name: &
     // One archive downloaded, checked against its pinned sha256 and unpacked into x without its top folder.
     let offline = |e: String| format!("cannot download {name} from {url}: {e}; nothing was installed. Install llama.cpp {TAG} into engines/llama.cpp or set LLAMA_SERVER");
     let tgz = part.join(format!("{name}.tar.gz"));
-    let mut src = get(url).map_err(offline)?;
+    let mut src = crate::progress::Counted(get(url).map_err(offline)?);
     let mut f = std::fs::File::create(&tgz).map_err(|e| format!("{}: {e}", tgz.display()))?;
-    std::io::copy(&mut src, &mut f).map_err(|e| offline(e.to_string()))?;
+    let started_at = crate::progress::NET_BYTES.load(std::sync::atomic::Ordering::Relaxed);
+    let ticker = {
+        let counted = move || crate::progress::NET_BYTES.load(std::sync::atomic::Ordering::Relaxed).saturating_sub(started_at);
+        crate::progress::Ticker::start(name, None, crate::progress::every(), counted, crate::progress::eprint_line)
+    };
+    let copied = std::io::copy(&mut src, &mut f).map_err(|e| offline(e.to_string()));
+    drop(ticker);
+    copied?;
     let got = crate::sha::sha256_file(&tgz)?;
     if !got.eq_ignore_ascii_case(sha) {
         return Err(format!("{name} download from {url} has sha256 {got}, the pin says {sha}: refused, nothing was installed"));
