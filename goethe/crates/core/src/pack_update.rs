@@ -34,6 +34,9 @@ pub fn pending(index: &[u8], model_id: &str, arch: &str, engine: &str, installed
     (e.manifest_sha256 != installed || new_overlays).then_some(e)
 }
 
+const MAX_HEADER_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_PREFIX_BYTES: u64 = 64 * 1024 * 1024;
+
 pub(crate) fn read_prefix(pack: &Path) -> Result<Vec<u8>, String> {
     // Header and manifest of an installed pack: its first 16 + header + manifest bytes.
     use std::io::Read;
@@ -44,11 +47,18 @@ pub(crate) fn read_prefix(pack: &Path) -> Result<Vec<u8>, String> {
     let within = |end: Option<u64>| end.filter(|e| *e <= size).ok_or_else(|| format!("{}: the container header points past the end of the file", pack.display()));
     let n = u64::from_le_bytes(head[8..16].try_into().map_err(|_| "pack header")?);
     within(n.checked_add(16))?;
+    if n > MAX_HEADER_BYTES {
+        return Err(format!("{}: container header ({n} bytes) exceeds {MAX_HEADER_BYTES}-byte limit", pack.display()));
+    }
     let mut header = vec![0u8; n as usize];
     f.read_exact(&mut header).map_err(|e| format!("{}: {e}", pack.display()))?;
     let h: Value = serde_json::from_slice(&header).map_err(|e| format!("{}: container header: {e}", pack.display()))?;
     let (off, len) = (h["manifest"][0].as_u64().ok_or("container header: manifest")?, h["manifest"][1].as_u64().ok_or("container header: manifest")?);
-    let rest_len = within(off.checked_add(len).and_then(|r| r.checked_add(16 + n)))? - 16 - n;
+    let total = within(off.checked_add(len).and_then(|r| r.checked_add(16 + n)))?;
+    if total > MAX_PREFIX_BYTES {
+        return Err(format!("{}: pack prefix ({total} bytes) exceeds {MAX_PREFIX_BYTES}-byte limit", pack.display()));
+    }
+    let rest_len = total - 16 - n;
     let mut rest = vec![0u8; rest_len as usize];
     f.read_exact(&mut rest).map_err(|e| format!("{}: {e}", pack.display()))?;
     let mut out = head.to_vec();
@@ -644,6 +654,14 @@ mod tests {
         bad[8..16].copy_from_slice(&u64::MAX.to_le_bytes());
         std::fs::write(&pack, &bad).unwrap();
         assert!(read_prefix(&pack).unwrap_err().contains("past the end of the file"));
+        // Even inside file bounds, an oversized header length is refused before allocating.
+        let mut oversized = [0u8; 16];
+        oversized[8..16].copy_from_slice(&(MAX_HEADER_BYTES + 1).to_le_bytes());
+        let f = std::fs::File::create(&pack).unwrap();
+        use std::io::Write;
+        (&f).write_all(&oversized).unwrap();
+        f.set_len(MAX_HEADER_BYTES + 32).unwrap();
+        assert!(read_prefix(&pack).unwrap_err().contains("exceeds"));
         std::fs::write(&pack, &v1.bytes[..20]).unwrap();
         assert!(read_prefix(&pack).is_err());
     }
