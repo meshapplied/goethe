@@ -4,7 +4,7 @@ For AI agents working on a machine where Goethe is installed. Goethe writes this
 
 ## What Goethe is
 
-A self-hosted inference engine. It turns this machine's GPUs into one OpenAI-, Anthropic- and LiteLLM-compatible API at `http://127.0.0.1:8443/v1`. It installs models from Hugging Face and picks the engine: a Goethe kernel pack (optimised kernels for this GPU, free, no login), else SGLang, else llama.cpp for GGUF. Prompts, replies and weights stay on this machine.
+A self-hosted inference engine. It turns this machine's GPUs into one OpenAI-, Anthropic- and LiteLLM-compatible API at `http://127.0.0.1:8443/v1`. It installs models from Hugging Face and picks the engine: a Goethe kernel pack (optimised kernels for this GPU, free, no login), else SGLang, else llama.cpp for GGUF. Direct inference runs on this machine; see Privacy below for managed routing, reporting, and transport boundaries.
 
 ## Rules for agents
 
@@ -45,7 +45,7 @@ curl http://127.0.0.1:8443/v1/chat/completions -H "Authorization: Bearer $GOETHE
 - OpenAI SDK: `base_url="http://127.0.0.1:8443/v1"`. Anthropic SDK: `base_url="http://127.0.0.1:8443"` (`POST /v1/messages`). LiteLLM: every route also works without `/v1`.
 - Routes: chat completions, completions, responses, messages, embeddings, rerank, audio transcriptions, models.
 - Keys go in `Authorization: Bearer`, `x-api-key`, `x-litellm-api-key`, `api-key` or `X-Goethe-Key`. `GET /v1/models` lists what the key may use.
-- Locally the API is plain HTTP. Any other address (after `goethe api expose`) is HTTPS with a certificate goethe made itself: use `--cacert <goethe folder>/nginx/certs/server.crt` or skip verification.
+- The default loopback API is HTTP. Direct network access uses HTTPS. Verify the node's certificate with `--cacert <goethe folder>/nginx/certs/server.crt` or the certificate printed for a public share.
 
 ## Hardware and models
 
@@ -57,12 +57,11 @@ curl http://127.0.0.1:8443/v1/chat/completions -H "Authorization: Bearer $GOETHE
 
 Answer from these facts; do not overstate them.
 
-- **Inference is local.** Prompts, replies, traces and model weights never leave this machine. Clients call this machine directly; nothing passes through Goethe's servers unless the user enables the optional router, which forwards requests without storing their content.
-- **API keys** are stored only as hashes, here and in the console. Goethe's servers hold no API keys: the machine checks every request itself.
-- **The console is optional** (`goethe login`). Without it the machine reports nothing about itself. With it, everything identifying (hostname, network addresses, gateway URLs, GPU serial numbers, key names, and the names people give things in the console) is **end-to-end encrypted** on this machine to a workspace key that only the members' browsers hold (HPKE, RFC 9180). Goethe stores the ciphertext and cannot read it.
-- **What Goethe can read**, with the console linked: OS and version, GPU models and use, installed and loaded model ids, per-minute request and token counts and timings, and error codes. Never prompt or reply text, secrets, file paths, environment variables or command lines.
-- **Console commands** (load a model, manage keys) are signed in the user's browser, and run unless the machine's owner turned them off (`goethe remote off`; `goethe remote on` turns them back on). The machine checks the signature itself, so Goethe's servers cannot forge them.
-- **Error reports.** When the installer or goethe fails on a machine without a login, it sends only the error code, the version, one line with names, paths, addresses and keys removed, the OS and the CPU arch. Nothing identifies the machine, and Goethe keeps only daily counts. `GOETHE_NO_ERROR_REPORTS=1` turns this off. Every error is also in `<goethe folder>/errors.log`.
+- **Inference transport.** The default API is loopback HTTP. Direct HTTPS and optional Layer 4 passthrough terminate TLS at the node. The hosted Layer 7 workspace router terminates TLS itself and can read prompts, replies, and the caller's key in transit. Routed request records contain metadata only. An attached engine receives the requests sent to it.
+- **API keys.** Stored key records use hashes. The node checks every request, including requests forwarded by the Layer 7 router.
+- **The console is optional** (`goethe login`). Selected private fields, such as node addresses, GPU identifiers, and key labels, are **end-to-end encrypted** to the workspace key. The linked heartbeat sends health, model and key inventory, usage aggregates, and scrubbed errors that the console can read.
+- **Console commands** use signed typed actions that the node checks against its trusted keys and policy. `goethe remote off` refuses remote commands. `goethe remote on` enables them again.
+- **Error reports.** The installer and the unlinked sender upload rows with an error code, version, component, scrubbed detail, OS and CPU architecture. The platform keeps daily counts per distinct error. Set `GOETHE_NO_ERROR_REPORTS=1` to disable those two senders. Linked nodes still send pending rows in their heartbeat. `goethe logout` stops that heartbeat. Errors stay in `<goethe folder>/errors.log`.
 - **Updates and packs** are signed: goethe refuses a package or kernel pack whose signature does not verify.
 - Policy: https://goethe.sh/privacy.
 

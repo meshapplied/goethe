@@ -2,7 +2,7 @@
 
 Run and share your models on your own infrastructure in three steps, and run them fast.
 
-Goethe turns a machine into your own API, compatible with OpenAI, Anthropic and LiteLLM clients. Install it, add a model, and point your apps, your team or your other machines at one address. Your prompts, your data and your models stay on hardware you control.
+Goethe turns a machine into your own API, compatible with OpenAI, Anthropic and LiteLLM clients. Install it, add a model, and point your apps, your team or your other machines at one address. Inference on the direct API runs on your node. The [security guide](security.md) describes managed routing, reporting, and data retention.
 
 ## Contents
 
@@ -33,13 +33,17 @@ Goethe turns a machine into your own API, compatible with OpenAI, Anthropic and 
 
 ## Quick install
 
+Use `https://goethe.sh/install` to install the signed release. Check the [hardware](#hardware-requirements) and [software](#software-requirements) requirements first.
+
+### Linux, macOS, or an existing WSL2 Ubuntu terminal
+
 ```bash
 curl -fsSL https://goethe.sh/install | bash
-goethe login   # optional: links this machine to the Goethe console
-goethe
 ```
 
-**Windows 10/11 (x64):** elevated PowerShell runs the same installer inside WSL2 Ubuntu:
+### Windows 10/11 (x64)
+
+Run elevated PowerShell to enable WSL2, set up Ubuntu, and run the same shell installer inside it.
 
 ```powershell
 irm https://goethe.sh/install | iex
@@ -52,20 +56,22 @@ WSL limits to know:
 - In WSL: `goethe up` and `goethe api expose local`. From Windows, loopback is plain HTTP: `curl.exe http://127.0.0.1:8443/`.
 - Some WSL GPUs lack full NVML topology. If doctor or GPU placement looks thin, that is a WSL limit, not a broken install.
 
-`goethe login` links the machine to the Goethe console; it is optional, and optimised kernels install without it. `goethe` on its own starts Goethe and, while nothing is installed, walks you through three steps: install a model, serve it through the API, and configure who can reach it. You can stop after any step and continue later with `goethe`. If you prefer plain commands:
+### First run
+
+Open a new terminal on Linux or macOS, or an Ubuntu terminal on Windows. Run `goethe start` for guided setup. It installs a model, serves it through the API, and asks who can reach it. Run `goethe` to open the menu or continue setup.
+
+`goethe login` is optional and can link the node to the console later. Optimised kernels install without a console account. Installer and unlinked-node error uploads are enabled by default. See [error reporting controls](cli.md#error-reporting) and the [security guide](security.md) for scope and retention.
+
+For scripted setup:
 
 ```bash
-# 1. Start Goethe and load a model
 goethe up
-goethe install zai-org/GLM-5.3-Flash --load
-
-# 2. Share it
-goethe api expose vpn                # or local, or public: who can reach the API
-goethe api keys                      # on a terminal: add, scope or delete API keys in a menu
-goethe api                           # the address to give your apps
+goethe install zai-org/GLM-5.3-Flash --load --yes
+goethe api keys create my-app
+goethe api
 ```
 
-`goethe status` tells you whether Goethe is running, with the API address, your keys and the models it serves. Check the machine with `goethe doctor`: each `WARN` or `FAIL` line names its fix. See the [hardware](#hardware-requirements) and [software](#software-requirements) requirements before you install.
+`goethe status` shows whether Goethe is running, the API address, key names, and models served. `goethe doctor` reports machine checks and suggested fixes.
 
 ## Docker and cloud GPU hosts
 
@@ -93,17 +99,10 @@ Hosts that only offer environment fields set Goethe up with these:
 | `GOETHE_HF_TOKEN` | a Hugging Face token for gated models; only `install ... --hf-token` lines get it |
 | `GOETHE_AUTHKEY` | links the node to the Goethe console on first start (`msh_ak_...`) |
 
-Every published image is signed with cosign. Check one with:
-
-```bash
-cosign verify ghcr.io/meshapplied/goethe:<version> \
-  --certificate-identity-regexp '^https://github.com/meshapplied/goethe/.github/workflows/(release|image).yml@' \
-  --certificate-oidc-issuer https://token.actions.githubusercontent.com
-```
 
 ## API compatibility
 
-The API is at `https://<address>:<port>/v1`. It speaks three schemas at once, so OpenAI, Anthropic and LiteLLM clients all work against the same address and key:
+Run `goethe api` to find the active URL. The loopback URL uses HTTP and other listener addresses use HTTPS. OpenAI, Anthropic, and LiteLLM clients share the same gateway and key:
 
 - **OpenAI:** chat, completions, responses, embeddings, rerank and models.
 - **Anthropic:** `POST /v1/messages` and its token count. Errors on these routes use Anthropic's format.
@@ -292,6 +291,8 @@ goethe install zai-org/GLM-5.3-Flash --load     # download and load in one step
 ```
 
 The model id is the Hugging Face repo name. Any [supported model](#supported-models) on Hugging Face works, not only the catalog. Useful flags: `--load`, `--ctx`, `--max-conc`, `--trust-remote-code` (only for models you trust) and `--hf-token`.
+
+**Custom model code (`auto_map`):** a model repository's `config.json` can include an `auto_map` entry that points to Python files shipped inside the repository. Loading such a model with SGLang executes that Python code. For models outside reviewed catalog entries that already declare `--trust-remote-code`, `goethe install` does not enable it automatically and prints a note when `auto_map` is present. Review the repository code first, then pass `--trust-remote-code` to `goethe install` to opt in.
 
 **Optimised kernels:** some models have a kernel pack: the optimised kernels for the GPU microarchitectures each pack lists (today mostly Blackwell 12.0, the RTX 5090 and RTX PRO 6000; [docs/support-matrix.md](support-matrix.md) has the table, and a GPU without a pack runs the model on its plain runtime), with the model's quantizations and configs (NVIDIA CUDA for now; other platforms such as AMD ROCm later). Packs are available to every machine, logged in or not, and `goethe install` uses them automatically. `goethe models` and the install menu list the models that have optimised kernels for your GPU first, under Featured models.
 
