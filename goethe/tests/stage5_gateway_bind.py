@@ -65,14 +65,18 @@ class Bind:
         self.port = test_public_port(home)
         self.conf = home / "nginx" / "goethe_gateway.conf"
 
-    def move(self, addr: str, restart: bool, cmd_args: list[str] | None = None, expect_listen: list[str] | None = None) -> float:
+    def move(
+        self, addr: str, restart: bool, cmd_args: list[str] | None = None, expect_listen: list[str] | None = None
+    ) -> float:
         """Bind addr; a wildcard change must restart the master, others must hot-reload it; returns answer delay."""
         before = _master(self.home)
         t0 = time.time()
         rr = run([self.goethe, "api", "expose", *(cmd_args or [addr])], env=self.env, timeout=60)
         if rr.returncode != 0:
             raise RuntimeError(f"gateway bind {addr} failed (exit {rr.returncode}): {rr.stderr[-300:]}")
-        want_listen = expect_listen or ([f"127.0.0.1:{self.port}"] if addr == "127.0.0.1" else [f"{addr}:{self.port}", f"127.0.0.1:{self.port}"])
+        loop = f"127.0.0.1:{self.port}"
+        default_listen = [loop] if addr == "127.0.0.1" else [f"{addr}:{self.port}", loop]
+        want_listen = expect_listen or default_listen
         if not wait_until(lambda: self.listen() == want_listen, timeout=15):
             raise RuntimeError(f"bind {addr} did not re-render the listen address: {self.listen()}")
         probe = "127.0.0.1" if addr == "0.0.0.0" else addr
@@ -115,7 +119,8 @@ def main() -> None:
             allow_args = ["public", "--allow", "127.0.0.1/32", "--yes"]
             if ip:
                 allow_args = ["public", "--allow", f"127.0.0.1/32,{ip}/32", "--yes"]
-            delays.append(gw.move("0.0.0.0", restart=True, cmd_args=allow_args, expect_listen=[f"0.0.0.0:{gw.port}", f"127.0.0.1:{gw.port}"]))
+            pub_listen = [f"0.0.0.0:{gw.port}", f"127.0.0.1:{gw.port}"]
+            delays.append(gw.move("0.0.0.0", restart=True, cmd_args=allow_args, expect_listen=pub_listen))
             if ip and not wait_until(lambda: _answers(ip, gw.port), timeout=10):
                 raise RuntimeError(f"after bind 0.0.0.0 nothing answers on {ip}:{gw.port}")
             gw.status_shows("0.0.0.0")
