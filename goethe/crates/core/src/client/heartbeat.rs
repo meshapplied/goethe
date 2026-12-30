@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 pub const INTERVAL: Duration = Duration::from_secs(10);
+pub const IDLE_LEASE_INTERVAL: Duration = Duration::from_secs(60);
 const MAX_BACKOFF: Duration = Duration::from_secs(60);
 const SEND_TIMEOUT: Duration = Duration::from_secs(5);
 pub const DEBOUNCE: Duration = Duration::from_secs(1);
@@ -35,6 +36,7 @@ pub struct Worker {
     client: Option<(String, Client)>,
     failures: u32,
     last_loaded: Option<usize>,
+    last_state_sig: Option<u64>,
     server_interval: Option<u64>,
     stream_url: Option<String>,
     last_note: Option<String>,
@@ -55,7 +57,7 @@ impl Worker {
             .map(|d| d.as_nanos() as u64)
             .unwrap_or(1)
             ^ ((std::process::id() as u64) << 32);
-        Worker { home, collector, client: None, failures: 0, last_loaded: None, server_interval: None, stream_url: None, last_note: None, refused_key: None, install_key: Default::default(), seed: seed | 1 }
+        Worker { home, collector, client: None, failures: 0, last_loaded: None, last_state_sig: None, server_interval: None, stream_url: None, last_note: None, refused_key: None, install_key: Default::default(), seed: seed | 1 }
     }
 
     pub fn step(&mut self, reason: Reason) -> (Outcome, Duration) {
@@ -86,6 +88,8 @@ impl Worker {
         }
         let snap = self.collector.build(&self.home, &self.reason_word(reason), state.public_ip.as_deref());
         let loaded = snap.models.loaded.len();
+        let state_sig = state_signature(&snap);
+        let idle = reason == Reason::Interval && self.last_state_sig == Some(state_sig) && snap.usage.is_none() && snap.errors.is_empty() && snap.features.is_empty();
         let (data, usage_to) = match snapshot::encode_sent(&snap) {
             Ok(d) => d,
             Err(e) => return (self.failed(&mut state, e), self.backoff()),
@@ -97,6 +101,7 @@ impl Worker {
             Ok(mut reply) => {
                 let install_line = self.install_key.step(&self.home, &creds, client, reply.install_key.take(), &mut state);
                 self.last_loaded = Some(loaded);
+                self.last_state_sig = Some(state_sig);
                 self.server_interval = reply.interval;
                 self.stream_url = reply.stream_url;
                 if let Some(to) = usage_to {
@@ -136,7 +141,7 @@ impl Worker {
                 state.last_error = None;
                 state.failures = 0;
                 let _ = link::save_state(&self.home, &state);
-                (Outcome::Sent, self.next_interval())
+                (Outcome::Sent, self.next_interval(idle))
             }
             Err(ApiError::Unauthorized) => {
                 let now = snapshot::now_rfc3339();
@@ -203,6 +208,7 @@ impl Worker {
         self.client = None;
         self.failures = 0;
         self.last_loaded = None;
+        self.last_state_sig = None;
         self.server_interval = None;
     }
 
@@ -218,15 +224,31 @@ impl Worker {
         backoff_for(self.failures)
     }
 
-    fn next_interval(&mut self) -> Duration {
-        // The server's interval within 5 s to 60 s, else 10 s, with up to 1 s of jitter either way.
-        let base = self.server_interval.map(|s| Duration::from_secs(s.clamp(5, 60))).unwrap_or(INTERVAL);
+    fn next_interval(&mut self, idle: bool) -> Duration {
+        // Server interval within 5 s to 60 s when set; otherwise 60 s lease fallback on idle nodes with a live managed stream, else 10 s, with up to 1 s of jitter either way.
+        let fallback = if idle && self.stream_url.is_some() { IDLE_LEASE_INTERVAL } else { INTERVAL };
+        let base = self.server_interval.map(|s| Duration::from_secs(s.clamp(5, 60))).unwrap_or(fallback);
         self.seed ^= self.seed << 13;
         self.seed ^= self.seed >> 7;
         self.seed ^= self.seed << 17;
         let jitter = (self.seed % 2001) as i64 - 1000;
         Duration::from_millis((base.as_millis() as i64 + jitter).max(1000) as u64)
     }
+}
+
+fn state_signature(snap: &snapshot::StateSnapshot) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    serde_json::json!({
+        "v": &snap.node.goethe_version,
+        "models": &snap.models,
+        "network": &snap.network,
+        "apis": &snap.apis,
+        "remote": &snap.remote,
+    })
+    .to_string()
+    .hash(&mut h);
+    h.finish()
 }
 
 fn backoff_for(failures: u32) -> Duration {
@@ -475,5 +497,56 @@ mod tests {
         let mut w = worker(dir.path());
         assert!(matches!(w.step(Reason::Start).0, Outcome::Unreadable(e) if e.contains("chmod 600")));
         assert_eq!(*m.connections.lock().unwrap(), 0);
+    }
+
+    #[test]
+    fn idle_node_with_managed_stream_uses_longer_lease_interval() {
+        let m = mock::serve(vec![
+            (200, r#"{"ok":true,"stream":{"url":"https://server.goethe.sh"}}"#.into()),
+            (200, r#"{"ok":true,"stream":{"url":"https://server.goethe.sh"}}"#.into()),
+            (200, r#"{"ok":true,"stream":{"url":"https://server.goethe.sh"},"interval":15}"#.into()),
+        ]);
+        let dir = home();
+        link(dir.path(), &m.url);
+        let mut w = worker(dir.path());
+        let (out1, next1) = w.step(Reason::Start);
+        assert_eq!(out1, Outcome::Sent);
+        assert!(next1 <= Duration::from_secs(12), "initial start keeps normal interval: {next1:?}");
+        let (out2, next2) = w.step(Reason::Interval);
+        assert_eq!(out2, Outcome::Sent);
+        assert!(next2 >= Duration::from_secs(59) && next2 <= Duration::from_secs(61), "idle stream node uses 60s lease fallback: {next2:?}");
+        let (out3, next3) = w.step(Reason::Interval);
+        assert_eq!(out3, Outcome::Sent);
+        assert!(next3 >= Duration::from_secs(14) && next3 <= Duration::from_secs(16), "explicit server interval preserved for compatibility: {next3:?}");
+    }
+
+    #[test]
+    fn outage_backs_off_and_preserves_usage_and_errors_without_double_send() {
+        let m = mock::serve(vec![
+            (503, "{}".into()),
+            (503, "{}".into()),
+            (200, r#"{"ok":true}"#.into()),
+            (200, r#"{"ok":true}"#.into()),
+        ]);
+        let dir = home();
+        link(dir.path(), &m.url);
+        let now = chrono::Utc::now().timestamp();
+        let t = now - now.rem_euclid(60) - 600;
+        crate::usage_log::put_minute_for_test(&crate::db::open(dir.path()).unwrap(), t, "org/model", 777);
+        std::fs::write(dir.path().join("errors.log"), "1700000001\tCMD_FAILED\t0.4.1\tsynthetic\n").unwrap();
+        let mut w = worker(dir.path());
+        let (o1, d1) = w.step(Reason::Interval);
+        let (o2, d2) = w.step(Reason::Interval);
+        assert!(matches!(o1, Outcome::Failed(_)) && d1 == Duration::from_secs(10));
+        assert!(matches!(o2, Outcome::Failed(_)) && d2 == Duration::from_secs(20));
+        assert_eq!(w.step(Reason::Interval).0, Outcome::Sent);
+        assert_eq!(w.step(Reason::Interval).0, Outcome::Sent);
+        let seen = m.seen.lock().unwrap();
+        let b2: serde_json::Value = serde_json::from_str(&seen[2].body).unwrap();
+        let b3: serde_json::Value = serde_json::from_str(&seen[3].body).unwrap();
+        assert_eq!(b2["usage"]["models"][0]["completion_tokens"].as_i64(), Some(777));
+        assert_eq!(b2["errors"].as_array().map(Vec::len), Some(1));
+        assert!(b3["usage"].is_null() || b3["usage"]["models"].as_array().unwrap().is_empty());
+        assert!(b3["errors"].is_null());
     }
 }
