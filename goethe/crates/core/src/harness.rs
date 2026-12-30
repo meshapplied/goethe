@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const STATE_KEY: &str = "harness_connections";
+pub const HERMES_MIN_CONTEXT: u64 = 64_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Harness {
@@ -64,6 +65,13 @@ impl Harness {
             Self::Pi => "pi",
             Self::GrokBuild => "grok",
             Self::Hermes => "hermes",
+        }
+    }
+
+    pub fn min_context(self) -> Option<u64> {
+        match self {
+            Self::Hermes => Some(HERMES_MIN_CONTEXT),
+            Self::OpenCode | Self::Pi | Self::GrokBuild => None,
         }
     }
 
@@ -133,6 +141,13 @@ pub struct DetectedHarness {
     pub detail: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct SkippedModel {
+    pub model: String,
+    pub context: u64,
+    pub min_context: u64,
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct ConnectOutcome {
     pub harness: String,
@@ -140,6 +155,7 @@ pub struct ConnectOutcome {
     pub endpoint: String,
     pub key_id: String,
     pub models: Vec<String>,
+    pub skipped_models: Vec<SkippedModel>,
     pub config_path: String,
     pub cred_path: String,
     pub reused_key: bool,
@@ -357,6 +373,42 @@ pub fn connect(
         }
         _ => served,
     };
+    let mut skipped_models = Vec::new();
+    let chosen = if let Some(min_ctx) = h.min_context() {
+        let mut ok = Vec::new();
+        for s in chosen {
+            if s.ctx < min_ctx {
+                skipped_models.push(SkippedModel {
+                    model: s.model,
+                    context: s.ctx,
+                    min_context: min_ctx,
+                });
+            } else {
+                ok.push(s);
+            }
+        }
+        if ok.is_empty() {
+            let detail = skipped_models
+                .iter()
+                .map(|s| {
+                    format!(
+                        "{} (context {} < minimum {})",
+                        s.model, s.context, s.min_context
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(format!(
+                "no loaded model meets {} minimum context of {} tokens; skipped: {}",
+                h.display_name(),
+                min_ctx,
+                detail
+            ));
+        }
+        ok
+    } else {
+        chosen
+    };
     let model_ids: Vec<String> = chosen.iter().map(|s| s.model.clone()).collect();
     let scope_csv = model_ids.join(",");
 
@@ -463,6 +515,7 @@ pub fn connect(
         endpoint,
         key_id,
         models: model_ids,
+        skipped_models,
         config_path: config_path.display().to_string(),
         cred_path: cred_path.display().to_string(),
         reused_key,
@@ -1687,6 +1740,21 @@ mod tests {
         assert!(!Path::new(&out1.cred_path).exists());
     }
 
+    fn hermes_models() -> Vec<Served> {
+        vec![
+            Served {
+                model: "qwen/qwen3-coder-30b".to_string(),
+                ctx: 131_072,
+                reasoning: true,
+            },
+            Served {
+                model: "meta/llama-3.1-8b".to_string(),
+                ctx: HERMES_MIN_CONTEXT,
+                reasoning: false,
+            },
+        ]
+    }
+
     #[test]
     fn hermes_preserves_yaml_comments_default_and_other_env_vars() {
         let ghome = TempDir::new().unwrap();
@@ -1705,9 +1773,10 @@ mod tests {
             None,
             Some("0.8.0".into()),
             Some("http://127.0.0.1:4242".into()),
-            Some(sample_models()),
+            Some(hermes_models()),
         )
         .unwrap();
+        assert!(out1.skipped_models.is_empty());
         let after_cfg = fs::read_to_string(&cfg_path).unwrap();
         let after_env = fs::read_to_string(&env_path).unwrap();
         assert!(after_cfg.contains("# hermes user config"));
@@ -1732,7 +1801,7 @@ mod tests {
             None,
             Some("0.8.0".into()),
             Some("http://127.0.0.1:4242".into()),
-            Some(sample_models()),
+            Some(hermes_models()),
         )
         .unwrap();
         assert!(out2.reused_key);
@@ -1748,6 +1817,99 @@ mod tests {
         assert!(final_cfg.contains("# hermes user config"));
         assert!(final_env.contains("WORK_KEY=secret_work_123"));
         assert!(!final_env.contains("GOETHE_HERMES_API_KEY"));
+    }
+
+    #[test]
+    fn hermes_context_filter_handles_mixed_all_below_and_all_above() {
+        let ghome_all_below = TempDir::new().unwrap();
+        let uhome_all_below = TempDir::new().unwrap();
+        let err = connect(
+            ghome_all_below.path(),
+            uhome_all_below.path(),
+            Harness::Hermes,
+            None,
+            Some("0.8.0".into()),
+            Some("http://127.0.0.1:4242".into()),
+            Some(sample_models()),
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("qwen/qwen3-coder-30b") && err.contains("32768"),
+            "{err}"
+        );
+        assert!(
+            err.contains("meta/llama-3.1-8b") && err.contains("16384"),
+            "{err}"
+        );
+        assert!(err.contains(&HERMES_MIN_CONTEXT.to_string()), "{err}");
+        let con = db::open(ghome_all_below.path()).unwrap();
+        let key_count: i64 = con
+            .query_row("SELECT COUNT(*) FROM api_keys", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(key_count, 0);
+        assert!(!uhome_all_below.path().join(".hermes/config.yaml").exists());
+        assert!(!uhome_all_below.path().join(".hermes/.env").exists());
+
+        let ghome_mixed = TempDir::new().unwrap();
+        let uhome_mixed = TempDir::new().unwrap();
+        let mixed = vec![
+            Served {
+                model: "org/small".to_string(),
+                ctx: 32_768,
+                reasoning: false,
+            },
+            Served {
+                model: "org/big".to_string(),
+                ctx: 131_072,
+                reasoning: true,
+            },
+        ];
+        let out_mixed = connect(
+            ghome_mixed.path(),
+            uhome_mixed.path(),
+            Harness::Hermes,
+            None,
+            Some("0.8.0".into()),
+            Some("http://127.0.0.1:4242".into()),
+            Some(mixed),
+        )
+        .unwrap();
+        assert_eq!(out_mixed.models, vec!["org/big".to_string()]);
+        assert_eq!(
+            out_mixed.skipped_models,
+            vec![SkippedModel {
+                model: "org/small".to_string(),
+                context: 32_768,
+                min_context: HERMES_MIN_CONTEXT,
+            }]
+        );
+        let cfg = fs::read_to_string(uhome_mixed.path().join(".hermes/config.yaml")).unwrap();
+        assert!(
+            cfg.contains("org/big") && !cfg.contains("org/small"),
+            "{cfg}"
+        );
+        let json_val = serde_json::to_value(&out_mixed).unwrap();
+        assert_eq!(json_val["skipped_models"][0]["model"], "org/small");
+        assert_eq!(json_val["skipped_models"][0]["context"], 32_768);
+        assert_eq!(
+            json_val["skipped_models"][0]["min_context"],
+            HERMES_MIN_CONTEXT
+        );
+
+        let ghome_above = TempDir::new().unwrap();
+        let uhome_above = TempDir::new().unwrap();
+        let out_above = connect(
+            ghome_above.path(),
+            uhome_above.path(),
+            Harness::Hermes,
+            None,
+            Some("0.8.0".into()),
+            Some("http://127.0.0.1:4242".into()),
+            Some(hermes_models()),
+        )
+        .unwrap();
+        assert_eq!(out_above.models.len(), 2);
+        assert!(out_above.skipped_models.is_empty());
     }
 
     #[test]

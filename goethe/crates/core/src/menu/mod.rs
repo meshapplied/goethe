@@ -826,7 +826,14 @@ impl SchemaPage {
             crate::harness::connect(&home, user_home, h, Some(std::slice::from_ref(&self.model)), None, Some(self.base.clone()), None)
         });
         self.note = Some(match result {
-            Ok(o) => (format!("Connected {} (v{}) to {}. Models: {}", o.harness, o.version, o.endpoint, o.models.join(", ")), true),
+            Ok(o) => {
+                let mut msg = format!("Connected {} (v{}) to {}. Models: {}", o.harness, o.version, o.endpoint, o.models.join(", "));
+                if !o.skipped_models.is_empty() {
+                    let skip = o.skipped_models.iter().map(|s| format!("{} ({} < {})", s.model, s.context, s.min_context)).collect::<Vec<_>>().join(", ");
+                    msg.push_str(&format!(" (skipped: {skip})"));
+                }
+                (msg, true)
+            }
             Err(e) => (format!("Connect failed: {e}"), false),
         });
     }

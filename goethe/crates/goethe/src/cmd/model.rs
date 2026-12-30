@@ -550,6 +550,15 @@ pub(crate) fn do_connect(
         if out.reused_key { "reused" } else { "created" }
     );
     println!("  Models:  {}", out.models.join(", "));
+    for s in &out.skipped_models {
+        println!(
+            "  Skipped: {} (context {} < minimum {} for {})",
+            s.model,
+            s.context,
+            s.min_context,
+            h.display_name()
+        );
+    }
     println!("  Config:  {}", out.config_path);
     println!("  Creds:   {}", out.cred_path);
     Ok(())
