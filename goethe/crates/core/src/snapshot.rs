@@ -227,7 +227,7 @@ impl Collector {
             models,
             apis,
             usage: con.as_ref().and_then(crate::usage_log::report),
-            errors: con.as_ref().map(|c| crate::errcode::pending(home, &crate::errcode::sent_to(c))).unwrap_or_default(),
+            errors: if crate::errcode::reports_off_in(home) { Vec::new() } else { con.as_ref().map(|c| crate::errcode::pending(home, &crate::errcode::sent_to(c))).unwrap_or_default() },
             remote: creds.as_ref().map(|_| crate::client::remote::status(home)),
             directory: creds.as_ref().and_then(|c| crate::client::seal_key::directory_field(home, &c.node_id, &c.workspace.id)),
             features: con.as_ref().map(crate::features::pending).unwrap_or_default(),
@@ -1052,5 +1052,18 @@ mod tests {
     fn a_mac_gpu_sends_no_capability() {
         assert_eq!(platform_sm("12.0"), "12.0");
         assert_eq!(platform_sm("metal"), "");
+    }
+
+    #[test]
+    fn snapshot_omits_errors_when_reports_off_in_home() {
+        let dir = tempfile::tempdir().unwrap();
+        let _ = crate::db::open(dir.path()).unwrap();
+        crate::errcode::record_at(dir.path(), crate::errcode::Code::CmdFailed, "synthetic failure");
+        let mut c = Collector::new("2026-12-30T00:00:00Z".into());
+        let with_reports = c.build(dir.path(), "interval", None);
+        assert_eq!(with_reports.errors.len(), 1);
+        std::fs::write(dir.path().join("goethe.env"), "GOETHE_NO_ERROR_REPORTS=1\n").unwrap();
+        let without_reports = c.build(dir.path(), "interval", None);
+        assert!(without_reports.errors.is_empty());
     }
 }
