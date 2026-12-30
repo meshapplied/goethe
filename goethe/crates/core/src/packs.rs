@@ -609,21 +609,53 @@ pub fn model_gb(home: &Path, o: &Offer) -> Option<f64> {
     gb
 }
 
-pub fn store_serial(home: &Path, serial: u64) -> Result<(), String> {
-    // Remember the newest index serial installed, so an older index is refused.
-    let path = serial_path(home);
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+pub(crate) struct SerialUpdate {
+    _lock: crate::pyenv::Lock,
+    path: PathBuf,
+    last: u64,
+    serial: u64,
+}
+
+impl SerialUpdate {
+    pub(crate) fn store(&self) -> Result<(), String> {
+        // The accepted index is recorded atomically and an unchanged serial needs no write.
+        if self.serial == self.last {
+            return Ok(());
+        }
+        let dir = self.path.parent().expect("the pack serial has a parent directory");
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        crate::paths::write_private(&self.path, format!("{}\n", self.serial).as_bytes())
+            .map_err(|e| format!("{}: {e}", self.path.display()))
     }
-    std::fs::write(path, format!("{serial}\n")).map_err(|e| e.to_string())
+}
+
+fn index_lock(home: &Path) -> Result<crate::pyenv::Lock, String> {
+    // The verified index files and the serial are protected by one lock.
+    crate::pyenv::lock_file(&home.join("run/pack-index.lock"), "Another goethe is installing or updating a kernel pack; waiting for it to finish")
+}
+
+pub(crate) fn serial_update(home: &Path, serial: u64) -> Result<SerialUpdate, String> {
+    // The serial is rechecked under the same process lock used through pack publication.
+    let lock = index_lock(home)?;
+    let last = last_serial(home)?;
+    if serial < last {
+        return Err(format!("kernel pack index serial {serial} is older than the one installed ({last}); retry with the current index"));
+    }
+    Ok(SerialUpdate { _lock: lock, path: serial_path(home), last, serial })
 }
 
 fn serial_path(home: &Path) -> PathBuf {
     home.join("packs").join("serial")
 }
 
-pub fn last_serial(home: &Path) -> u64 {
-    std::fs::read_to_string(serial_path(home)).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0)
+pub(crate) fn last_serial(home: &Path) -> Result<u64, String> {
+    // A missing file starts at zero and a damaged or unreadable serial is reported.
+    let path = serial_path(home);
+    match std::fs::read_to_string(&path) {
+        Ok(s) => s.trim().parse().map_err(|e| format!("{}: invalid kernel pack index serial: {e}", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(0),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
 }
 
 pub(crate) fn accepted_serial(code: i32, serial: Option<u64>, last: u64) -> Result<u64, String> {
@@ -715,13 +747,16 @@ pub fn plan(home: &Path, model_id: &str, arch: &str, quant: Option<&str>, broker
     std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
     let (ix, sg) = (work.join("index.json"), work.join("index.sig"));
     let raw = broker.index().map_err(PlanError::Unreachable)?;
-    std::fs::write(&ix, &raw).map_err(|e| e.to_string())?;
-    std::fs::write(&sg, broker.index_sig().map_err(PlanError::Unreachable)?).map_err(|e| e.to_string())?;
+    let signature = broker.index_sig().map_err(PlanError::Unreachable)?;
+    let guard = index_lock(home)?;
+    crate::paths::write_private(&ix, &raw).map_err(|e| e.to_string())?;
+    crate::paths::write_private(&sg, &signature).map_err(|e| e.to_string())?;
     let v = |x: &str| x.to_string();
-    let last = last_serial(home);
+    let last = last_serial(home)?;
     let (code, verified) = run(&[v("index"), v("verify"), v("--index"), s(&ix), v("--sig"), s(&sg), v("--last-serial"), last.to_string()])?;
     let serial = serde_json::from_str::<Value>(&verified).map_err(|e| format!("index verify: {e}"))?["serial"].as_u64();
     let serial = accepted_serial(code, serial, last).map_err(|e| format!("index verify: {e}"))?;
+    drop(guard);
     let Some(entry) = best(&raw, model_id, &[arch.to_string()], crate::pyenv::ENGINE_VERSION) else { return Ok(None) };
     let (prefix, _) = fetch_prefix(broker, &entry)?;
     let tmp = crate::paths::private_dir_in(&work, "plan")?;
@@ -767,16 +802,19 @@ pub fn by_structure(home: &Path, dir: &Path, archs: &[String], broker: &impl Bro
     let work = home.join("packs");
     std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
     let (ix, sg) = (work.join("index.json"), work.join("index.sig"));
-    std::fs::write(&ix, broker.index()?).map_err(|e| e.to_string())?;
-    std::fs::write(&sg, broker.index_sig()?).map_err(|e| e.to_string())?;
+    let (raw, signature) = (broker.index()?, broker.index_sig()?);
     let v = |x: &str| x.to_string();
     for arch in archs {
-        let (code, out) = run(&[v("pack"), v("match"), v("--index"), s(&ix), v("--sig"), s(&sg), v("--model-dir"), s(dir), v("--arch"), v(arch), v("--last-serial"), last_serial(home).to_string()])?;
+        let guard = index_lock(home)?;
+        crate::paths::write_private(&ix, &raw).map_err(|e| e.to_string())?;
+        crate::paths::write_private(&sg, &signature).map_err(|e| e.to_string())?;
+        let (code, out) = run(&[v("pack"), v("match"), v("--index"), s(&ix), v("--sig"), s(&sg), v("--model-dir"), s(dir), v("--arch"), v(arch), v("--last-serial"), last_serial(home)?.to_string()])?;
         if code == 3 {
             continue;
         }
         let hit: Value = serde_json::from_str(&out).map_err(|e| format!("pack match: {e}"))?;
         let repo = hit["model"]["hf_repo"].as_str().ok_or("pack match: no model.hf_repo")?;
+        drop(guard);
         if let Some(p) = plan(home, repo, arch, None, broker, run)?.filter(|p| hit["file"] == p.entry.file.as_str()) {
             return Ok(Some((arch.clone(), p)));
         }
@@ -798,9 +836,9 @@ fn merged(mut ranges: Vec<(u64, u64)>) -> Vec<(u64, u64)> {
 }
 
 pub fn finish(home: &Path, dir: &Path, arch: &str, plan: &Plan, broker: &impl Broker, run: Runner) -> Result<String, String> {
-    // Match the downloaded model files, fetch only the byte ranges of the pack they need, verify, store the serial; the variant id.
-    let (variant, _) = finish_as(home, dir, arch, plan, broker, run, Next { suffix: "", donor: None })?;
-    store_serial(home, plan.serial)?;
+    // The pack is verified and its serial recorded while the publication lock is held.
+    let serial = serial_update(home, plan.serial)?;
+    let (variant, _) = finish_as(home, dir, arch, plan, broker, run, Next { suffix: "", donor: None, serial: &serial })?;
     Ok(variant)
 }
 
@@ -816,12 +854,13 @@ pub struct Delta {
 }
 
 #[derive(Clone, Copy)]
-pub struct Next<'a> {
+pub(crate) struct Next<'a> {
     pub suffix: &'a str,
     pub donor: Option<&'a Donor>,
+    pub(crate) serial: &'a SerialUpdate,
 }
 
-pub fn finish_as(
+pub(crate) fn finish_as(
     home: &Path,
     dir: &Path,
     arch: &str,
@@ -831,7 +870,7 @@ pub fn finish_as(
     next: Next,
 ) -> Result<(String, Delta), String> {
     // finish into files named with `suffix` (an update builds the next pack beside the installed one); blocks the donor pack already holds by hash are copied, only the rest is fetched.
-    let Next { suffix, donor } = next;
+    let Next { suffix, donor, serial } = next;
     let e = &plan.entry;
     let (pack, psig, pv, pre) = (
         dir.join(format!("{PACK_FILE}{suffix}")),
@@ -850,7 +889,7 @@ pub fn finish_as(
     let v = |x: &str| x.to_string();
     let (code, out) = run(&[
         v("pack"), v("match"), v("--index"), s(&work.join("index.json")), v("--sig"), s(&work.join("index.sig")),
-        v("--model-dir"), s(dir), v("--arch"), v(arch), v("--last-serial"), last_serial(home).to_string(),
+        v("--model-dir"), s(dir), v("--arch"), v(arch), v("--last-serial"), last_serial(home)?.to_string(),
     ]).map_err(undo)?;
     if code == 3 {
         return Err(undo(format!("the downloaded files of {} do not match its kernel pack", e.offer.hf_repo)));
@@ -932,7 +971,10 @@ pub fn finish_as(
             false => eprintln!("note: the {} drafter files differ from the signed index; speculative decoding off", d.name),
         }
     }
-    std::fs::write(&pv, ok).map_err(|err| undo(err.to_string()))?;
+    if suffix.is_empty() {
+        serial.store().inspect_err(|_| { let _ = std::fs::remove_file(&pre); })?;
+    }
+    crate::paths::write_private(&pv, ok.as_bytes()).map_err(|err| undo(err.to_string()))?;
     let _ = std::fs::remove_file(&pre);
     Ok((variant, delta))
 }
@@ -1328,14 +1370,70 @@ mod tests {
     fn an_index_older_than_the_installed_serial_is_refused_even_when_the_engine_passed_it() {
         let (home, dir) = dirs();
         let b = fake();
-        store_serial(home.path(), 8).unwrap();
+        serial_update(home.path(), 7).unwrap().store().unwrap();
+        assert!(plan(home.path(), "org/m-gguf", "sm_120a", None, &b, &engine(&b.pack, &[])).unwrap().is_some(), "the same serial again is taken");
+        serial_update(home.path(), 8).unwrap().store().unwrap();
         let err = plan(home.path(), "org/m-gguf", "sm_120a", None, &b, &engine(&b.pack, &[])).unwrap_err();
         assert_eq!(err, PlanError::Refused("index verify: its serial is older than the one installed".to_string()));
-        store_serial(home.path(), 7).unwrap();
-        assert!(plan(home.path(), "org/m-gguf", "sm_120a", None, &b, &engine(&b.pack, &[])).unwrap().is_some(), "the same serial again is taken");
         assert_eq!(accepted_serial(0, None, 0), Err("the engine gave no serial".to_string()));
         assert!(accepted_serial(3, Some(9), 0).is_err());
         nothing_left(dir.path());
+    }
+
+    #[test]
+    fn concurrent_serial_updates_keep_the_highest_accepted_value() {
+        let home = tempfile::tempdir().unwrap();
+        let low = serial_update(home.path(), 7).unwrap();
+        low.store().unwrap();
+        drop(low);
+        let newest = serial_update(home.path(), 10).unwrap();
+        let ready = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            let path = home.path();
+            let result = scope.spawn(|| {
+                ready.wait();
+                serial_update(path, 8).and_then(|update| update.store())
+            });
+            ready.wait();
+            newest.store().unwrap();
+            drop(newest);
+            assert!(result.join().unwrap().unwrap_err().contains("older than the one installed"));
+        });
+        serial_update(home.path(), 10).unwrap().store().unwrap();
+        assert_eq!(last_serial(home.path()).unwrap(), 10);
+    }
+
+    #[test]
+    fn an_interrupted_serial_update_leaves_the_previous_value_readable() {
+        let home = tempfile::tempdir().unwrap();
+        serial_update(home.path(), 7).unwrap().store().unwrap();
+        let interrupted = serial_update(home.path(), 8).unwrap();
+        drop(interrupted);
+        assert_eq!(last_serial(home.path()).unwrap(), 7);
+        assert!(serial_update(home.path(), 6).is_err());
+    }
+
+    #[test]
+    fn a_damaged_serial_cannot_be_overwritten() {
+        let home = tempfile::tempdir().unwrap();
+        serial_update(home.path(), 7).unwrap().store().unwrap();
+        let path = serial_path(home.path());
+        std::fs::write(&path, "broken").unwrap();
+        assert!(last_serial(home.path()).unwrap_err().contains("invalid kernel pack index serial"));
+        assert!(serial_update(home.path(), 8).is_err());
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "broken");
+    }
+
+    #[test]
+    fn an_older_plan_is_refused_before_finishing_its_pack() {
+        let (home, dir) = dirs();
+        let b = fake();
+        let run = engine(&b.pack, &[]);
+        let planned = plan(home.path(), "org/m-gguf", "sm_120a", None, &b, &run).unwrap().unwrap();
+        serial_update(home.path(), 8).unwrap().store().unwrap();
+        assert!(finish(home.path(), dir.path(), "sm_120a", &planned, &b, &run).unwrap_err().contains("older than the one installed"));
+        nothing_left(dir.path());
+        assert_eq!(last_serial(home.path()).unwrap(), 8);
     }
 
     #[test]
@@ -1515,5 +1613,18 @@ mod tests {
         let (store, seen) = serve("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}".into());
         assert_eq!(HttpBroker::new(&store, None).index().unwrap(), b"{}");
         assert!(!seen.join().unwrap().to_ascii_lowercase().contains("authorization"));
+    }
+    #[test]
+    fn store_serial_survives_interrupted_temp_file() {
+        let (home, dir) = dirs();
+        let b = fake();
+        serial_update(home.path(), 8).unwrap().store().unwrap();
+        std::fs::write(home.path().join("packs/serial.99999.0.tmp"), "corrupt").unwrap();
+        assert_eq!(last_serial(home.path()).unwrap(), 8);
+        let err = plan(home.path(), "org/m-gguf", "sm_120a", None, &b, &engine(&b.pack, &[])).unwrap_err();
+        assert_eq!(err, PlanError::Refused("index verify: its serial is older than the one installed".to_string()));
+        serial_update(home.path(), 12).unwrap().store().unwrap();
+        assert_eq!(last_serial(home.path()).unwrap(), 12);
+        nothing_left(dir.path());
     }
 }

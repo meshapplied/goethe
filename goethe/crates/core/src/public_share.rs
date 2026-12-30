@@ -99,7 +99,7 @@ pub struct Grant {
 }
 
 impl Share {
-    fn active_at(&self, now: i64) -> bool {
+    pub fn active_at(&self, now: i64) -> bool {
         self.open && now < self.until
     }
 
@@ -214,9 +214,17 @@ pub fn parse_duration(raw: &str) -> Result<i64, String> {
 type Stamp = Option<(SystemTime, u64, u64)>;
 static CACHE: Mutex<Option<(Stamp, Option<Share>)>> = Mutex::new(None);
 
+pub fn stamp_of(home: &Path) -> Option<(SystemTime, u64, u64)> {
+    stamp(home)
+}
+
 fn stamp(home: &Path) -> Stamp {
     use std::os::unix::fs::MetadataExt;
     fs::metadata(path(home)).ok().map(|m| (m.modified().unwrap_or(UNIX_EPOCH), m.len(), m.ino()))
+}
+
+pub fn decide_now(share: Option<&Share>, key_id: &str, is_admin: bool, client: Option<IpAddr>) -> Access {
+    decide(share, key_id, is_admin, unix_secs(), client)
 }
 
 pub fn check(home: &Path, key_id: &str, is_admin: bool, client: Option<IpAddr>) -> Access {

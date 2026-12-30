@@ -44,6 +44,15 @@ fn env_file_text(pkg: &str, registry: Option<&str>, token: Option<&str>, keep_fi
 fn write_env_file(home: &Path, text: &str) -> Result<(), String> {
     // Mode 0600 because a package token may be in it; no file at all when everything is the default.
     let path = home.join("goethe.env");
+    let saved = match fs::read_to_string(&path) {
+        Ok(value) => crate::paths::parse_env_file(&value),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Default::default(),
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    let mut text = text.to_owned();
+    if saved.get(crate::errcode::REPORTS_OFF).is_some_and(|v| v.trim() == "1") {
+        text.push_str("GOETHE_NO_ERROR_REPORTS=1\n");
+    }
     if text.is_empty() {
         return match fs::remove_file(&path) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{}: {e}", path.display())),
@@ -441,6 +450,18 @@ mod tests {
         assert!(login_question(&Link::NotLinked).unwrap().contains("Log in to the Goethe console now?"));
         assert!(login_question(&linked(true)).unwrap().contains("revoked or has expired"), "a token uninstall revoked");
         assert_eq!(login_question(&linked(false)), None);
+    }
+
+    #[test]
+    fn saved_reporting_opt_out_survives_reinstallation() {
+        let home = tempfile::tempdir().unwrap();
+        fs::set_permissions(home.path(), std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+        let file = home.path().join("goethe.env");
+        fs::write(&file, "GOETHE_NO_ERROR_REPORTS=1\n").unwrap();
+        for settings in ["GOETHE_PKG_URL=https://example.com\n", ""] {
+            write_env_file(home.path(), settings).unwrap();
+            assert_eq!(fs::read_to_string(&file).unwrap(), format!("{settings}GOETHE_NO_ERROR_REPORTS=1\n"));
+        }
     }
 
     #[test]

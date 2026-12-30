@@ -292,9 +292,10 @@ async fn api(m: MuxRef, req: Request<Incoming>, path: &str, rid: &str, public: b
         Err(refused) => return *refused,
     };
     count_feature(api_tail(path), req.headers());
+    let client = req.headers().get("x-real-ip").and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse().ok());
     if public {
-        let client = req.headers().get("x-real-ip").and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse().ok());
-        match public_share::check(&goethe_home(), &key.key_id, key.is_admin, client) {
+        let snap = m.cache.exact().await;
+        match public_share::decide_now(snap.public_share(), &key.key_id, key.is_admin, client) {
             public_share::Access::Allowed => {}
             public_share::Access::KeyExpired => {
                 return error(StatusCode::FORBIDDEN, "This key's public sharing has ended", "forbidden", "key_public_ended")
@@ -317,7 +318,7 @@ async fn api(m: MuxRef, req: Request<Incoming>, path: &str, rid: &str, public: b
         Api::Models => list_models(m, &key).await,
         Api::Model(id) => get_model(m, &key, &id).await,
         Api::ModelInfo { group } => model_info(m, &key, group).await,
-        Api::Proxy(upstream) => route_post(m, req, &upstream, Caller::Local { key: &key, public }, rid, None).await,
+        Api::Proxy(upstream) => route_post(m, req, &upstream, Caller::Local { key: &key, public, client }, rid, None).await,
     }
 }
 
@@ -593,8 +594,45 @@ impl Routed {
 
 #[derive(Clone, Copy)]
 enum Caller<'a> {
-    Local { key: &'a ResolvedKey, public: bool },
+    Local { key: &'a ResolvedKey, public: bool, client: Option<std::net::IpAddr> },
     Routed { key: &'a ResolvedKey, r: &'a Routed },
+}
+
+#[derive(Clone)]
+struct AuthScope {
+    key_hash: String,
+    key_id: String,
+    is_admin: bool,
+    public: bool,
+    client: Option<std::net::IpAddr>,
+}
+
+fn auth_valid(snap: &Snapshot, scope: &AuthScope) -> bool {
+    if !snap.has_key_hash(&scope.key_hash) {
+        return false;
+    }
+    if scope.public {
+        return public_share::decide_now(snap.public_share(), &scope.key_id, scope.is_admin, scope.client) == public_share::Access::Allowed;
+    }
+    true
+}
+
+async fn wait_auth_cut(mut rx: tokio::sync::watch::Receiver<(u64, Arc<Snapshot>)>, scope: AuthScope) {
+    loop {
+        if !auth_valid(&rx.borrow_and_update().1, &scope) {
+            return;
+        }
+        if rx.changed().await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    }
+}
+
+fn auth_cut_response(m: MuxRef, scope: &AuthScope) -> Response<MuxBody> {
+    if scope.public && m.cache.current().has_key_hash(&scope.key_hash) {
+        return error(StatusCode::FORBIDDEN, "This key's public sharing has ended", "forbidden", "key_public_ended");
+    }
+    revoked()
 }
 
 pub fn running() -> Option<MuxRef> {
@@ -701,9 +739,29 @@ async fn route_post(
         Caller::Local { .. } => req.headers().get("x-real-ip").and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse().ok()).map_or("local", netif::network_of),
         Caller::Routed { .. } => "routed",
     };
-    let (key, routed) = match caller {
-        Caller::Local { key, .. } => (key, None),
-        Caller::Routed { key, r } => (key, Some(r)),
+    let (key, routed, auth) = match caller {
+        Caller::Local { key, public, client } => (
+            key,
+            None,
+            AuthScope {
+                key_hash: key.token_hash.clone(),
+                key_id: key.key_id.clone(),
+                is_admin: key.is_admin,
+                public,
+                client,
+            },
+        ),
+        Caller::Routed { key, r } => (
+            key,
+            Some(r),
+            AuthScope {
+                key_hash: key.token_hash.clone(),
+                key_id: key.key_id.clone(),
+                is_admin: key.is_admin,
+                public: false,
+                client: None,
+            },
+        ),
     };
     let key_id = key.key_id.clone();
     let hint = session_hint(req.headers());
@@ -770,11 +828,15 @@ async fn route_post(
         return finish.now(if routes.is_empty() { model_not_found() } else { draining() });
     }
     let pinned = routed.and_then(|r| r.instance.as_deref()).and_then(|id| live.iter().position(|r| r.instance_id == id));
-    let ids: Vec<&str> = match pinned {
-        Some(i) => vec![live[i].instance_id.as_str()],
-        None => live.iter().map(|r| r.instance_id.as_str()).collect(),
+    let caps: Vec<(&str, Option<usize>)> = match pinned {
+        Some(i) => vec![(live[i].instance_id.as_str(), live[i].max_conc)],
+        None => live.iter().map(|r| (r.instance_id.as_str(), r.max_conc)).collect(),
     };
-    let route = live[pinned.unwrap_or(0) + guard.pick(&ids).unwrap_or(0)].clone();
+    let Some(picked) = guard.pick_capped(&caps) else {
+        drop(guard);
+        return finish.now(overloaded());
+    };
+    let route = live[pinned.unwrap_or(0) + picked].clone();
     let engine = snap.engine(&model);
     if let Some(e) = engine.filter(|e| !e.routes.contains(&api_tail(path))) {
         drop(guard);
@@ -822,7 +884,7 @@ async fn route_post(
         })
     });
     let ctype = if audio { content_type.as_str() } else { "application/json" };
-    proxy(m, path, &route, sent, retry, rid, mode, guard, finish, tap, ctype).await
+    proxy(m, path, &route, sent, retry, rid, mode, guard, finish, tap, ctype, Some(auth)).await
 }
 
 fn form_field(content_type: &str, body: &[u8], name: &str) -> Option<String> {
@@ -955,6 +1017,7 @@ async fn proxy(
     finish: Finish,
     mut tap: Option<Box<Capture>>,
     content_type: &str,
+    auth: Option<AuthScope>,
 ) -> Response<MuxBody> {
     // Forward with the engine's own key (never the client's), meter and maybe trace the reply; a 400 with a note resends the client's own request once.
     let down = || {
@@ -975,14 +1038,39 @@ async fn proxy(
     let Ok(call) = send(body) else {
         return finish.now(error(StatusCode::BAD_GATEWAY, "invalid upstream request", "upstream_error", "bad_gateway"));
     };
-    let mut answered = call.await;
+    let auth_rx = auth.as_ref().map(|_| m.cache.subscribe());
+    let mut answered = match (&auth_rx, &auth) {
+        (Some(rx), Some(scope)) => {
+            tokio::select! {
+                biased;
+                _ = wait_auth_cut(rx.clone(), scope.clone()) => {
+                    drop(guard);
+                    return finish.now(auth_cut_response(m, scope));
+                }
+                res = call => res,
+            }
+        }
+        _ => call.await,
+    };
     if let (Some(r), Ok(Ok(first))) = (retry, &answered) {
         if first.status() == StatusCode::BAD_REQUEST {
             if let Ok(call) = send(r.original) {
                 if let Some(c) = tap.as_mut() {
                     c.learn_note = None;
                 }
-                answered = call.await;
+                answered = match (&auth_rx, &auth) {
+                    (Some(rx), Some(scope)) => {
+                        tokio::select! {
+                            biased;
+                            _ = wait_auth_cut(rx.clone(), scope.clone()) => {
+                                drop(guard);
+                                return finish.now(auth_cut_response(m, scope));
+                            }
+                            res = call => res,
+                        }
+                    }
+                    _ => call.await,
+                };
                 if matches!(&answered, Ok(Ok(second)) if second.status().is_success()) {
                     m.learn.note_rejected(&r.key_id, &r.session);
                 }
@@ -1025,25 +1113,31 @@ async fn proxy(
         parts.headers.remove(CONTENT_LENGTH);
     }
     let code = parts.status.as_u16();
+    let auth_cut = auth_rx
+        .zip(auth.clone())
+        .map(|(rx, scope)| Mutex::new(Box::pin(wait_auth_cut(rx, scope)) as Pin<Box<dyn std::future::Future<Output = ()> + Send>>));
     let mut body = MeteredBody {
-        inner: upstream,
+        inner: Some(upstream),
         meter: UsageMeter::new(sse, finish.started),
         done: Some((finish, guard, code)),
         sse,
         cut: false,
+        auth_revoked: false,
         ended: false,
         tap,
         cut_event: if is_anthropic(path) { ANTHROPIC_CUT_EVENT } else { STREAM_CUT_EVENT },
+        auth_cut_event: if is_anthropic(path) { ANTHROPIC_AUTH_REVOKED_EVENT } else { AUTH_REVOKED_EVENT },
+        auth_cut,
         hide,
         defer: rebuild.is_some(),
     };
     match rebuild {
-        Some(api) => rebuild_reply(parts, &mut body, api, is_anthropic(path)).await,
+        Some(api) => rebuild_reply(m, auth.as_ref(), parts, &mut body, api, is_anthropic(path)).await,
         None => Response::from_parts(parts, body.boxed()),
     }
 }
 
-async fn rebuild_reply(mut parts: hyper::http::response::Parts, body: &mut MeteredBody, api: TraceApi, anthropic: bool) -> Response<MuxBody> {
+async fn rebuild_reply(m: MuxRef, auth: Option<&AuthScope>, mut parts: hyper::http::response::Parts, body: &mut MeteredBody, api: TraceApi, anthropic: bool) -> Response<MuxBody> {
     // Read the whole engine stream (capped), assemble the body a non-streaming call returns off the async workers, then pick the status: an engine error inside the stream is an error reply, not a 200.
     let mut raw = Vec::new();
     while let Some(frame) = body.frame().await {
@@ -1056,6 +1150,11 @@ async fn rebuild_reply(mut parts: hyper::http::response::Parts, body: &mut Meter
             body.settle(StatusCode::BAD_GATEWAY.as_u16());
             return error(StatusCode::BAD_GATEWAY, "the reply is too large to return as one body; send the request with stream: true", "server_error", "reply_too_large");
         }
+    }
+    if body.auth_revoked {
+        let resp = auth.map_or_else(revoked, |scope| auth_cut_response(m, scope));
+        body.settle(resp.status().as_u16());
+        return resp;
     }
     let assembled = tokio::task::spawn_blocking(move || goethe_core::trace_assemble::assemble(api, true, &raw)).await.unwrap_or(Value::Null);
     let (status, reply) = rebuilt_reply(parts.status, assembled, anthropic);
@@ -1172,20 +1271,25 @@ fn usage_only(data: &[u8]) -> bool {
 }
 
 struct MeteredBody {
-    inner: Incoming,
+    inner: Option<Incoming>,
     meter: UsageMeter,
     done: Option<(Finish, inflight::InflightGuard, u16)>,
     sse: bool,
     cut: bool,
+    auth_revoked: bool,
     ended: bool,
     tap: Option<Box<Capture>>,
     cut_event: &'static [u8],
+    auth_cut_event: &'static [u8],
+    auth_cut: Option<Mutex<Pin<Box<dyn std::future::Future<Output = ()> + Send>>>>,
     hide: Option<UsageFilter>,
     defer: bool,
 }
 
 const STREAM_CUT_EVENT: &[u8] = b"data: {\"error\":{\"message\":\"the engine stopped during this stream (model unloaded or engine crashed)\",\"type\":\"unavailable_error\",\"code\":\"engine_stopped\"}}\n\ndata: [DONE]\n\n";
 const ANTHROPIC_CUT_EVENT: &[u8] = b"event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"api_error\",\"message\":\"the engine stopped during this stream (model unloaded or engine crashed)\"}}\n\n";
+const AUTH_REVOKED_EVENT: &[u8] = b"data: {\"error\":{\"message\":\"authorization ended during this stream (key revoked or public share closed)\",\"type\":\"authentication_error\",\"code\":\"authorization_revoked\"}}\n\ndata: [DONE]\n\n";
+const ANTHROPIC_AUTH_REVOKED_EVENT: &[u8] = b"event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"authentication_error\",\"message\":\"authorization ended during this stream (key revoked or public share closed)\"}}\n\n";
 
 impl MeteredBody {
     fn take_in(&mut self, data: &[u8]) {
@@ -1258,13 +1362,30 @@ impl Body for MeteredBody {
         if this.cut || (this.ended && (this.done.is_none() || this.defer)) {
             return Poll::Ready(None);
         }
-        let polled = Pin::new(&mut this.inner).poll_frame(cx);
+        if let Some(cut_fut) = this.auth_cut.as_mut() {
+            if cut_fut.get_mut().unwrap_or_else(|e| e.into_inner()).as_mut().poll(cx).is_ready() {
+                this.auth_cut = None;
+                this.auth_revoked = true;
+                this.cut = true;
+                this.inner = None;
+                this.finish_unless_deferred();
+                if this.sse {
+                    return Poll::Ready(Some(Ok(Frame::data(Bytes::from_static(this.auth_cut_event)))));
+                }
+                return Poll::Ready(None);
+            }
+        }
+        let Some(inner) = this.inner.as_mut() else {
+            return Poll::Ready(None);
+        };
+        let polled = Pin::new(inner).poll_frame(cx);
+        let inner_end = this.inner.as_ref().is_none_or(Body::is_end_stream);
         match &polled {
             Poll::Ready(Some(Ok(frame))) => {
                 if let Some(data) = frame.data_ref() {
                     this.take_in(data);
                 }
-                if this.inner.is_end_stream() {
+                if inner_end {
                     this.ended = true;
                 }
                 if let (Some(f), Some(data)) = (this.hide.as_mut(), frame.data_ref()) {
@@ -1273,6 +1394,7 @@ impl Body for MeteredBody {
             }
             Poll::Ready(Some(Err(_))) if this.sse => {
                 this.cut = true;
+                this.inner = None;
                 this.finish_unless_deferred();
                 return Poll::Ready(Some(Ok(Frame::data(Bytes::from_static(this.cut_event)))));
             }
@@ -1285,6 +1407,7 @@ impl Body for MeteredBody {
             }
             Poll::Ready(Some(Err(_))) => {
                 this.cut = true;
+                this.inner = None;
                 this.finish_unless_deferred();
             }
             Poll::Pending => {}
@@ -1293,7 +1416,7 @@ impl Body for MeteredBody {
     }
 
     fn is_end_stream(&self) -> bool {
-        self.cut || self.inner.is_end_stream()
+        self.cut || self.inner.as_ref().is_none_or(Body::is_end_stream)
     }
 
     fn size_hint(&self) -> SizeHint {
@@ -1301,7 +1424,7 @@ impl Body for MeteredBody {
         if self.defer || self.hide.is_some() {
             return SizeHint::default();
         }
-        self.inner.size_hint()
+        self.inner.as_ref().map_or_else(SizeHint::default, Body::size_hint)
     }
 }
 
@@ -1893,6 +2016,12 @@ fn rate_limited(retry_after_secs: u64) -> Response<MuxBody> {
     resp
 }
 
+fn overloaded() -> Response<MuxBody> {
+    let mut resp = refusal(error(StatusCode::SERVICE_UNAVAILABLE, "Model is overloaded", "overloaded_error", "overloaded"), "overloaded");
+    resp.headers_mut().insert(RETRY_AFTER, HeaderValue::from_static("1"));
+    resp
+}
+
 fn draining() -> Response<MuxBody> {
     let mut resp = error(StatusCode::SERVICE_UNAVAILABLE, "Model is draining", "unavailable_error", "model_draining");
     resp.headers_mut().insert(RETRY_AFTER, HeaderValue::from_static("5"));
@@ -2279,9 +2408,9 @@ mod tests {
     }
 
     async fn proxied(mux: MuxRef, port: u16, body: &[u8], mode: Mode) -> Response<MuxBody> {
-        let route = Route { instance_id: "i".into(), base: format!("http://127.0.0.1:{port}"), engine_key: None, draining: false, upstream: None };
+        let route = Route { instance_id: "i".into(), base: format!("http://127.0.0.1:{port}"), engine_key: None, draining: false, max_conc: None, upstream: None };
         let finish = Finish { m: mux, label: "m".into(), key_id: "k".into(), started: Instant::now(), dims: Dims::default(), router_ms: None, trailer: None };
-        proxy(mux, "/v1/chat/completions", &route, Bytes::copy_from_slice(body), None, "req-1", mode, inflight::track("m"), finish, None, "application/json").await
+        proxy(mux, "/v1/chat/completions", &route, Bytes::copy_from_slice(body), None, "req-1", mode, inflight::track("m"), finish, None, "application/json", None).await
     }
 
     async fn send(mux: MuxRef, port: u16, body: &[u8], mode: Mode) -> (Option<String>, Vec<u8>) {
@@ -2595,6 +2724,348 @@ data: {\"error\":{\"message\":\"context too long\",\"type\":\"BadRequestError\",
         assert_eq!(r(Some(2_000)).router_ms(1_000), Some(0.0), "a server clock ahead of ours");
         assert_eq!(r(Some(0)).router_ms(10_000_000), Some(600_000.0));
         assert_eq!(r(None).router_ms(5), None);
+    }
+
+
+    struct ChannelBody(tokio::sync::mpsc::Receiver<Bytes>);
+
+    impl Body for ChannelBody {
+        type Data = Bytes;
+        type Error = Infallible;
+
+        fn poll_frame(mut self: Pin<&mut Self>, cx: &mut Context) -> Poll<Option<Result<Frame<Bytes>, Infallible>>> {
+            self.0.poll_recv(cx).map(|opt| opt.map(|b| Ok(Frame::data(b))))
+        }
+    }
+
+    async fn hold_engine() -> (u16, Arc<std::sync::atomic::AtomicUsize>, tokio::sync::broadcast::Sender<()>) {
+        // Streaming test engine: header x-test-mode=idle waits before headers; default sends one SSE chunk then waits for release or client disconnect.
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let active = Arc::new(AtomicUsize::new(0));
+        let (release_tx, _) = tokio::sync::broadcast::channel::<()>(16);
+        let active_srv = active.clone();
+        let rel_srv = release_tx.clone();
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let active_conn = active_srv.clone();
+                let rel_conn = rel_srv.clone();
+                let svc = service_fn(move |req: Request<Incoming>| {
+                    let active_req = active_conn.clone();
+                    let mut rel = rel_conn.subscribe();
+                    async move {
+                        let body = req.into_body().collect().await.unwrap().to_bytes();
+                        let idle = serde_json::from_slice::<Value>(&body).ok().and_then(|v| v.get("test_idle").and_then(Value::as_bool)).unwrap_or(false);
+                        struct ActiveGuard(Arc<AtomicUsize>);
+                        impl Drop for ActiveGuard {
+                            fn drop(&mut self) {
+                                self.0.fetch_sub(1, Ordering::SeqCst);
+                            }
+                        }
+                        active_req.fetch_add(1, Ordering::SeqCst);
+                        let guard = ActiveGuard(active_req.clone());
+                        if idle {
+                            let _ = rel.recv().await;
+                            drop(guard);
+                            let (tx, rx) = tokio::sync::mpsc::channel(2);
+                            let _ = tx.send(Bytes::from_static(b"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"late\"}}]}\n\ndata: [DONE]\n\n")).await;
+                            return Ok::<_, Infallible>(Response::builder().header(CONTENT_TYPE, "text/event-stream").body(ChannelBody(rx)).unwrap());
+                        }
+                        let (tx, rx) = tokio::sync::mpsc::channel::<Bytes>(4);
+                        tokio::spawn(async move {
+                            let _g = guard;
+                            let _ = tx.send(Bytes::from_static(b"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"chunk1\"}}]}\n\n")).await;
+                            tokio::select! {
+                                _ = tx.closed() => {}
+                                _ = rel.recv() => {
+                                    let _ = tx.send(Bytes::from_static(b"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"chunk2\"}}]}\n\ndata: [DONE]\n\n")).await;
+                                }
+                            }
+                        });
+                        Ok::<_, Infallible>(Response::builder().header(CONTENT_TYPE, "text/event-stream").body(ChannelBody(rx)).unwrap())
+                    }
+                });
+                tokio::spawn(http1::Builder::new().serve_connection(TokioIo::new(stream), svc));
+            }
+        });
+        (port, active, release_tx)
+    }
+
+    async fn serve_mux(m: MuxRef, public: bool) -> u16 {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                tokio::spawn(connection(m, stream, public));
+            }
+        });
+        port
+    }
+
+    async fn http_send(port: u16, req: Request<Full<Bytes>>) -> Response<Incoming> {
+        let stream = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let (mut send, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream)).await.unwrap();
+        tokio::spawn(async move { let _ = conn.await; });
+        send.send_request(req).await.unwrap()
+    }
+
+    fn seed_instance(dir: &std::path::Path, instance_id: &str, model: &str, port: u16, max_conc: i64) {
+        let con = db::open(dir).unwrap();
+        con.execute(
+            &format!(
+                "INSERT INTO loaded_instances (instance_id, model_id, pid, pgid, internal_port, gpu_indices, allocated_vram_gb_per_gpu, mem_fraction_static, ctx_len, max_conc, status)
+                 VALUES ('{instance_id}', '{model}', 1, 1, {port}, '[0]', 1.0, 0.9, 8192, {max_conc}, 'RUNNING')"
+            ),
+            [],
+        )
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn overload_returns_503_within_bound_and_client_disconnect_releases_capacity() {
+        use std::sync::atomic::Ordering;
+        let dir = tempfile_dir("stage5-overload");
+        let (engine_port, active, release) = hold_engine().await;
+        let (_, tok) = security::create_key(&dir, "load", None, None, None, false).unwrap();
+        let inst = format!("i-ov-{}", std::process::id());
+        let model = format!("org/ov-{}", std::process::id());
+        seed_instance(&dir, &inst, &model, engine_port, 2);
+        let m = test_mux_at(&dir);
+        let _ = m.cache.exact().await;
+        let mux_port = serve_mux(m, false).await;
+
+        let make_req = || {
+            Request::post("http://127.0.0.1/v1/chat/completions")
+                .header(AUTHORIZATION, format!("Bearer {tok}"))
+                .body(Full::new(Bytes::from(json!({"model": model, "stream": true}).to_string())))
+                .unwrap()
+        };
+
+        let mut r1 = http_send(mux_port, make_req()).await;
+        let mut r2 = http_send(mux_port, make_req()).await;
+        assert_eq!((r1.status(), r2.status()), (StatusCode::OK, StatusCode::OK));
+        let _ = r1.body_mut().frame().await;
+        let _ = r2.body_mut().frame().await;
+        assert_eq!(inflight::instance_count(&inst), 2);
+        assert_eq!(active.load(Ordering::SeqCst), 2);
+
+        let t0 = Instant::now();
+        let r3 = http_send(mux_port, make_req()).await;
+        let overload_ms = t0.elapsed().as_millis();
+        assert_eq!(r3.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(r3.headers().get(RETRY_AFTER).and_then(|v| v.to_str().ok()), Some("1"));
+        assert_eq!(r3.headers().get(goethe_proto::REFUSAL_HEADER).and_then(|v| v.to_str().ok()), Some("overloaded"));
+        assert!(overload_ms <= 1000, "overload refusal took {overload_ms}ms (> 1000ms CI bound)");
+        assert_eq!(active.load(Ordering::SeqCst), 2);
+
+        let t_drop = Instant::now();
+        drop(r1);
+        let deadline = Instant::now() + Duration::from_millis(2000);
+        while (inflight::instance_count(&inst) > 1 || active.load(Ordering::SeqCst) > 1) && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let release_ms = t_drop.elapsed().as_millis();
+        assert_eq!(inflight::instance_count(&inst), 1, "slot released after disconnect");
+        assert_eq!(active.load(Ordering::SeqCst), 1, "upstream cancelled after disconnect");
+        assert!(release_ms <= 2000, "capacity release took {release_ms}ms (> 2000ms CI bound)");
+
+        let mut r4 = http_send(mux_port, make_req()).await;
+        assert_eq!(r4.status(), StatusCode::OK);
+        let _ = r4.body_mut().frame().await;
+        let _ = release.send(());
+        let _ = r2.into_body().collect().await;
+        let _ = r4.into_body().collect().await;
+        let deadline = Instant::now() + Duration::from_millis(2000);
+        while inflight::instance_count(&inst) > 0 && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(inflight::instance_count(&inst), 0);
+    }
+
+    #[tokio::test]
+    async fn key_revocation_cuts_idle_and_streaming_requests_while_unrelated_key_continues() {
+        use std::sync::atomic::Ordering;
+        let dir = tempfile_dir("stage5-revoke");
+        let (engine_port, active, release) = hold_engine().await;
+        let (rev_id, rev_tok) = security::create_key(&dir, "rev", None, None, None, false).unwrap();
+        let (_, keep_tok) = security::create_key(&dir, "keep", None, None, None, false).unwrap();
+        let inst = format!("i-rev-{}", std::process::id());
+        let model = format!("org/rev-{}", std::process::id());
+        seed_instance(&dir, &inst, &model, engine_port, 8);
+        let m = test_mux_at(&dir);
+        let _ = m.cache.exact().await;
+        let mux_port = serve_mux(m, false).await;
+
+        let req_for = |tok: &str, idle: bool| {
+            Request::post("http://127.0.0.1/v1/chat/completions")
+                .header(AUTHORIZATION, format!("Bearer {tok}"))
+                .body(Full::new(Bytes::from(json!({"model": model, "stream": true, "test_idle": idle}).to_string())))
+                .unwrap()
+        };
+
+        let idle_task = tokio::spawn(http_send(mux_port, req_for(&rev_tok, true)));
+        let mut rev_stream = http_send(mux_port, req_for(&rev_tok, false)).await;
+        let mut keep_stream = http_send(mux_port, req_for(&keep_tok, false)).await;
+        assert_eq!((rev_stream.status(), keep_stream.status()), (StatusCode::OK, StatusCode::OK));
+        let _ = rev_stream.body_mut().frame().await;
+        let _ = keep_stream.body_mut().frame().await;
+        let wait_up = Instant::now() + Duration::from_millis(2000);
+        while active.load(Ordering::SeqCst) < 3 && Instant::now() < wait_up {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(active.load(Ordering::SeqCst), 3);
+
+        let t0 = Instant::now();
+        security::revoke_key(&dir, &rev_id).unwrap();
+
+        let idle_resp = tokio::time::timeout(Duration::from_millis(2000), idle_task).await.expect("idle request cut within 500ms").unwrap();
+        assert_eq!(idle_resp.status(), StatusCode::UNAUTHORIZED);
+        let rev_rest = tokio::time::timeout(Duration::from_millis(2000), rev_stream.into_body().collect()).await.expect("streaming request cut within 500ms").unwrap().to_bytes();
+        let cutoff_ms = t0.elapsed().as_millis();
+        assert!(rev_rest.windows(21).any(|w| w == b"authorization_revoked"), "revoked stream gets error event: {:?}", String::from_utf8_lossy(&rev_rest));
+        assert!(cutoff_ms <= 2000, "revocation cutoff took {cutoff_ms}ms (> 2000ms CI bound)");
+
+        let wait_down = Instant::now() + Duration::from_millis(2000);
+        while (active.load(Ordering::SeqCst) > 1 || inflight::instance_count(&inst) > 1) && Instant::now() < wait_down {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(active.load(Ordering::SeqCst), 1, "revoked upstreams cancelled, unrelated stream still open");
+        assert_eq!(inflight::instance_count(&inst), 1);
+
+        let refused = http_send(mux_port, req_for(&rev_tok, false)).await;
+        assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
+
+        let _ = release.send(());
+        let keep_rest = keep_stream.into_body().collect().await.unwrap().to_bytes();
+        assert!(keep_rest.windows(6).any(|w| w == b"chunk2"), "unrelated key stream finished: {:?}", String::from_utf8_lossy(&keep_rest));
+    }
+
+    #[tokio::test]
+    async fn public_share_end_cuts_idle_and_streaming_public_requests_while_unrelated_key_continues() {
+        use std::sync::atomic::Ordering;
+        let dir = tempfile_dir("stage5-share");
+        let (engine_port, active, release) = hold_engine().await;
+        let (k1_id, k1_tok) = security::create_key(&dir, "pub1", None, None, None, false).unwrap();
+        let (k2_id, k2_tok) = security::create_key(&dir, "pub2", None, None, None, false).unwrap();
+        let inst = format!("i-sh-{}", std::process::id());
+        let model = format!("org/sh-{}", std::process::id());
+        seed_instance(&dir, &inst, &model, engine_port, 8);
+        let until = goethe_core::sys::unix_secs() + 600;
+        let write_share = |open: bool, grants: Vec<public_share::Grant>| {
+            let share = public_share::Share { open, until, port: 8444, keys: vec![], allow: vec![], grants };
+            let p = goethe_core::nginx::nginx_prefix(&dir).join("public_share.json");
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, serde_json::to_vec(&share).unwrap()).unwrap();
+        };
+        write_share(true, vec![
+            public_share::Grant { key: k1_id.clone(), until, allow: vec!["127.0.0.1/32".into()] },
+            public_share::Grant { key: k2_id.clone(), until, allow: vec!["127.0.0.1/32".into()] },
+        ]);
+        let m = test_mux_at(&dir);
+        let _ = m.cache.exact().await;
+        let mux_port = serve_mux(m, true).await;
+
+        let req_for = |tok: &str, idle: bool| {
+            Request::post("http://127.0.0.1/v1/chat/completions")
+                .header(AUTHORIZATION, format!("Bearer {tok}"))
+                .header("x-real-ip", "127.0.0.1")
+                .body(Full::new(Bytes::from(json!({"model": model, "stream": true, "test_idle": idle}).to_string())))
+                .unwrap()
+        };
+
+        let idle_task = tokio::spawn(http_send(mux_port, req_for(&k1_tok, true)));
+        let mut s1 = http_send(mux_port, req_for(&k1_tok, false)).await;
+        let mut s2 = http_send(mux_port, req_for(&k2_tok, false)).await;
+        assert_eq!((s1.status(), s2.status()), (StatusCode::OK, StatusCode::OK));
+        let _ = s1.body_mut().frame().await;
+        let _ = s2.body_mut().frame().await;
+        let wait_up = Instant::now() + Duration::from_millis(2000);
+        while active.load(Ordering::SeqCst) < 3 && Instant::now() < wait_up {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(active.load(Ordering::SeqCst), 3);
+
+        let t0 = Instant::now();
+        write_share(true, vec![
+            public_share::Grant { key: k2_id.clone(), until, allow: vec!["127.0.0.1/32".into()] },
+        ]);
+
+        let idle_resp = tokio::time::timeout(Duration::from_millis(2000), idle_task).await.expect("idle public request cut within 500ms").unwrap();
+        assert_eq!(idle_resp.status(), StatusCode::FORBIDDEN);
+        let s1_rest = tokio::time::timeout(Duration::from_millis(2000), s1.into_body().collect()).await.expect("public stream cut within 500ms").unwrap().to_bytes();
+        assert!(s1_rest.windows(21).any(|w| w == b"authorization_revoked"));
+        assert!(t0.elapsed().as_millis() <= 2000);
+
+        let refused = http_send(mux_port, req_for(&k1_tok, false)).await;
+        assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+
+        let wait_down = Instant::now() + Duration::from_millis(2000);
+        while (active.load(Ordering::SeqCst) > 1 || inflight::instance_count(&inst) > 1) && Instant::now() < wait_down {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(active.load(Ordering::SeqCst), 1);
+
+        let _ = release.send(());
+        let s2_rest = s2.into_body().collect().await.unwrap().to_bytes();
+        assert!(s2_rest.windows(6).any(|w| w == b"chunk2"), "unrelated shared key continued");
+    }
+
+    #[tokio::test]
+    async fn client_fixtures_preserve_supported_fields_streaming_and_explicit_model_without_midstream_switch() {
+        let openai_sse = b"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"}}]}\n\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":4,\"completion_tokens\":1}}\n\ndata: [DONE]\n\n";
+        let (port, seen) = fake_engine(openai_sse, "text/event-stream").await;
+        let m = test_mux("stage5-fixtures");
+        let fixture = json!({
+            "model": "org/explicit-model",
+            "messages": [{"role": "user", "content": "hi"}],
+            "temperature": 0.2,
+            "top_p": 0.9,
+            "max_tokens": 64,
+            "stop": ["END"],
+            "seed": 42,
+            "reasoning_effort": "medium",
+            "response_format": {"type": "json_object"},
+            "tools": [{"type": "function", "function": {"name": "edit", "parameters": {"type": "object"}}}],
+            "tool_choice": "auto",
+            "stream": true
+        });
+        let raw = Bytes::from(serde_json::to_vec(&fixture).unwrap());
+        let (up_body, mode) = streamed("/v1/chat/completions", true, &raw);
+        assert_eq!(mode, Mode::HideUsage);
+        let (ct, out) = send(m, port, &up_body, mode).await;
+        assert_eq!(ct.as_deref(), Some("text/event-stream"));
+        assert!(!out.windows(5).any(|w| w == b"usage"), "usage hidden when client did not request it");
+        let sent: Value = serde_json::from_slice(&seen.lock().unwrap()).unwrap();
+        for key in ["model", "temperature", "top_p", "max_tokens", "stop", "seed", "reasoning_effort", "response_format", "tools", "tool_choice"] {
+            assert_eq!(sent[key], fixture[key], "field {key} must be preserved");
+        }
+
+        let anth_ok = json!({
+            "model": "org/explicit-model",
+            "max_tokens": 2048,
+            "system": "be brief",
+            "thinking": {"type": "enabled", "budget_tokens": 1500},
+            "tools": [{"name": "read", "input_schema": {"type": "object"}}],
+            "messages": [{"role": "user", "content": "hi"}],
+            "stream": true
+        });
+        let kept = prepare_body("/v1/messages", Bytes::from(serde_json::to_vec(&anth_ok).unwrap()));
+        let kept_v: Value = serde_json::from_slice(&kept).unwrap();
+        assert_eq!(kept_v["thinking"]["budget_tokens"], 1500);
+        assert_eq!(kept_v["model"], "org/explicit-model");
+        assert_eq!(kept_v["system"], "be brief");
+        assert_eq!(kept_v["tools"], anth_ok["tools"]);
+
+        let anth_low = json!({
+            "model": "org/explicit-model",
+            "max_tokens": 2048,
+            "thinking": {"type": "enabled", "budget_tokens": 256},
+            "messages": [{"role": "user", "content": "hi"}]
+        });
+        let raised: Value = serde_json::from_slice(&prepare_body("/v1/messages", Bytes::from(serde_json::to_vec(&anth_low).unwrap()))).unwrap();
+        assert_eq!(raised["thinking"]["budget_tokens"], 1024);
+        assert_eq!(raised["model"], "org/explicit-model");
     }
 
     fn tempfile_dir(name: &str) -> std::path::PathBuf {

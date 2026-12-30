@@ -10,7 +10,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 const FILE: &str = "errors.log";
-const MAX_BYTES: usize = 64 * 1024;
+pub(crate) const MAX_BYTES: usize = 64 * 1024;
 const REPEAT_S: i64 = 3_600;
 const DOCTOR_REPEAT_S: i64 = 86_400;
 const PANIC_FRAMES: usize = 12;
@@ -18,9 +18,17 @@ const SEND_MAX: usize = 20;
 const SENT_KEY: &str = "errors_sent_t";
 const RUNNING_MARK: &str = "goethed.running";
 pub const REPORTS_OFF: &str = "GOETHE_NO_ERROR_REPORTS";
-const REPORT_RETRY: Duration = Duration::from_secs(600);
+const REPORT_BACKOFF_BASE: Duration = Duration::from_secs(60);
+const REPORT_BACKOFF_MAX: Duration = Duration::from_secs(600);
 
-static REPORTED: Mutex<(Option<SystemTime>, Option<Instant>)> = Mutex::new((None, None));
+#[derive(Default)]
+struct ReportState {
+    seen_mtime: Option<SystemTime>,
+    next_retry: Option<Instant>,
+    failures: u32,
+}
+
+static REPORTED: Mutex<ReportState> = Mutex::new(ReportState { seen_mtime: None, next_retry: None, failures: 0 });
 
 static RECORDED: AtomicBool = AtomicBool::new(false);
 static PROCESS: OnceLock<&'static str> = OnceLock::new();
@@ -266,9 +274,16 @@ fn log_home() -> std::path::PathBuf {
 
 pub fn record_at(home: &Path, code: Code, detail: &str) {
     // The same row in a named home, for goethed acting on a command.
+    record_with_wake(home, code, detail, crate::client::link::state_changed);
+}
+
+fn record_with_wake(home: &Path, code: Code, detail: &str, wake: impl FnOnce()) {
+    // Delivery is woken only after a new row has been persisted.
     RECORDED.store(true, Ordering::Relaxed);
     let t = chrono::Utc::now().timestamp();
-    let _ = append(home, t, code.label(), env!("CARGO_PKG_VERSION"), &crate::scrub::scrub(detail));
+    if matches!(append(home, t, code.label(), env!("CARGO_PKG_VERSION"), &crate::scrub::scrub(detail)), Ok(true)) {
+        wake();
+    }
 }
 
 pub fn install_panic_hook() {
@@ -321,13 +336,13 @@ pub fn recorded() -> bool {
     RECORDED.load(Ordering::Relaxed)
 }
 
-fn append(home: &Path, t: i64, code: &str, v: &str, detail: &str) -> std::io::Result<()> {
+fn append(home: &Path, t: i64, code: &str, v: &str, detail: &str) -> std::io::Result<bool> {
     // The same failure (code and detail) once an hour (a doctor finding once a day), and one row per code and second, the key the console and the send cursor use; over the size cap the newest half stays.
     let path = home.join(FILE);
     let old = fs::read_to_string(&path).unwrap_or_default();
     let repeat = if code.starts_with("DOCTOR_") { DOCTOR_REPEAT_S } else { REPEAT_S };
     if rows(&old).any(|e| e.code == code && (e.t == t || (e.detail == detail && t - e.t < repeat))) {
-        return Ok(());
+        return Ok(false);
     }
     fs::create_dir_all(home)?;
     let mut line = format!("{t}\t{code}\t{v}\t{}\t{detail}\n", component_of(code));
@@ -336,9 +351,10 @@ fn append(home: &Path, t: i64, code: &str, v: &str, detail: &str) -> std::io::Re
         let from = old.as_bytes()[keep..].iter().position(|&b| b == b'\n').map_or(old.len(), |i| keep + i + 1);
         line = format!("{}{line}", &old[from..]);
         crate::paths::write_private(&path, line.as_bytes())?;
-        return Ok(());
+        return Ok(true);
     }
-    fs::OpenOptions::new().create(true).append(true).mode(0o600).open(path)?.write_all(line.as_bytes())
+    fs::OpenOptions::new().create(true).append(true).mode(0o600).open(path)?.write_all(line.as_bytes())?;
+    Ok(true)
 }
 
 fn rows(text: &str) -> impl Iterator<Item = Event> + '_ {
@@ -362,14 +378,36 @@ pub fn last(home: &Path, n: usize) -> Vec<Event> {
     v.split_off(cut)
 }
 
+const ALLOWED_CLI_CMDS: &[&str] = &[
+    "api", "ask", "attach", "completion", "config", "container", "detach", "doctor", "down", "goethe",
+    "gpu", "install", "learn", "load", "login", "logout", "logs", "metrics", "models", "ps", "receipt",
+    "remote", "remove", "run", "setup", "start", "status", "trace", "unload", "up", "update",
+];
+
+pub fn upload_detail(code: &str, detail: &str) -> String {
+    // Uploads carry only allowlisted structured metadata; free-text diagnostics stay in local errors.log.
+    match code {
+        "CMD_FAILED" if ALLOWED_CLI_CMDS.contains(&detail.trim()) => detail.trim().to_string(),
+        "CRASH_RESTART" => "goethed started again after an unclean stop".to_string(),
+        "PRIVATE_KEY_UNTRUSTED" => detail
+            .strip_prefix("workspace key version ")
+            .and_then(|rest| rest.split_once(" refused"))
+            .filter(|(ver, _)| !ver.is_empty() && ver.chars().all(|c| c.is_ascii_digit()))
+            .map(|(ver, _)| format!("workspace key version {ver} refused"))
+            .unwrap_or_default(),
+        _ => String::new(),
+    }
+}
+
 pub fn pending(home: &Path, after: &(i64, String)) -> Vec<Event> {
-    // The oldest unsent rows, at most SEND_MAX per heartbeat, ordered by (time, code): a row's key, since a code is logged at most once a second, so a second with many rows (one doctor run) is never cut.
+    // The oldest unsent rows, at most SEND_MAX per heartbeat, ordered by (time, code), with upload detail restricted to allowlisted structured metadata.
     let text = fs::read_to_string(home.join(FILE)).unwrap_or_default();
-    let mut rows: Vec<Event> = rows(&text).filter(|e| (e.t, &e.code) > (after.0, &after.1)).collect();
+    let acknowledged = |code: &str| after.1.split(',').any(|sent| sent == code);
+    let mut rows: Vec<Event> = rows(&text).filter(|e| e.t > after.0 || (e.t == after.0 && !acknowledged(&e.code))).collect();
     rows.sort_by(|a, b| (a.t, &a.code).cmp(&(b.t, &b.code)));
     rows.truncate(SEND_MAX);
     for r in &mut rows {
-        r.detail = crate::scrub::scrub(&r.detail);
+        r.detail = upload_detail(&r.code, &r.detail);
     }
     rows
 }
@@ -378,41 +416,95 @@ pub fn sent_to(con: &rusqlite::Connection) -> (i64, String) {
     crate::db::setting(con, SENT_KEY).and_then(|v| v.split_once(' ').and_then(|(t, code)| Some((t.parse().ok()?, code.to_string())))).unwrap_or((0, String::new()))
 }
 
-pub fn mark_sent(home: &Path, last: &Event) {
-    // The console has every row up to and including `last`.
-    if let Ok(con) = crate::db::open(home) {
-        let _ = crate::db::set_setting(&con, SENT_KEY, &format!("{} {}", last.t, last.code));
+pub fn mark_sent(home: &Path, batch: &[Event]) {
+    // All acknowledged codes in the boundary second are retained, including late arrivals.
+    let Some(last) = batch.last() else { return };
+    let Ok(mut con) = crate::db::open(home) else { return };
+    let Ok(tx) = con.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate) else { return };
+    let (time, sent) = sent_to(&tx);
+    if time > last.t {
+        return;
     }
+    let mut codes: std::collections::BTreeSet<&str> = batch.iter().filter(|e| e.t == last.t).map(|e| e.code.as_str()).collect();
+    if time == last.t {
+        codes.extend(sent.split(',').filter(|code| !code.is_empty()));
+    }
+    let value = format!("{} {}", last.t, codes.into_iter().collect::<Vec<_>>().join(","));
+    if crate::db::set_setting(&tx, SENT_KEY, &value).is_ok() {
+        let _ = tx.commit();
+    }
+}
+
+fn reports_off_for(env_val: Option<&str>, env_file: &str) -> bool {
+    // Any opt-out wins: env GOETHE_NO_ERROR_REPORTS=1 OR saved GOETHE_HOME/goethe.env opt-out disables uploads.
+    if env_val.is_some_and(|v| v.trim() == "1") {
+        return true;
+    }
+    crate::paths::parse_env_file(env_file)
+        .remove(REPORTS_OFF)
+        .is_some_and(|v| v.trim() == "1")
 }
 
 pub fn reports_off() -> bool {
-    crate::paths::setting(REPORTS_OFF).is_some_and(|v| v.trim() == "1")
+    reports_off_in(&crate::paths::goethe_home())
+}
+
+pub fn reports_off_in(home: &Path) -> bool {
+    reports_off_with_env(home, std::env::var(REPORTS_OFF).ok().as_deref())
+}
+
+pub(crate) fn reports_off_with_env(home: &Path, env_val: Option<&str>) -> bool {
+    let file = fs::read_to_string(home.join("goethe.env")).unwrap_or_default();
+    reports_off_for(env_val, &file)
+}
+
+fn retry_delay(failures: u32) -> Duration {
+    let shift = failures.saturating_sub(1).min(4);
+    REPORT_BACKOFF_BASE.saturating_mul(1u32 << shift).min(REPORT_BACKOFF_MAX)
+}
+
+fn deliver_unlinked_with(
+    home: &Path,
+    state: &mut ReportState,
+    now: Instant,
+    disabled: bool,
+    send_fn: impl FnOnce(&serde_json::Value) -> bool,
+) -> bool {
+    if disabled || crate::client::login::is_linked(home) {
+        return false;
+    }
+    let Ok(modified) = fs::metadata(home.join(FILE)).and_then(|m| m.modified()) else { return false };
+    if state.seen_mtime == Some(modified) || state.next_retry.is_some_and(|t| now < t) {
+        return false;
+    }
+    let Ok(con) = crate::db::open(home) else { return false };
+    let rows = pending(home, &sent_to(&con));
+    if rows.is_empty() {
+        state.seen_mtime = Some(modified);
+        return false;
+    }
+    if send_fn(&report_body(&rows)) {
+        mark_sent(home, &rows);
+        state.seen_mtime = None;
+        state.next_retry = None;
+        state.failures = 0;
+        true
+    } else {
+        state.failures = state.failures.saturating_add(1);
+        state.next_retry = Some(now + retry_delay(state.failures));
+        false
+    }
 }
 
 pub fn report_unlinked(home: &Path) {
-    // A machine without a console login sends its unsent rows (code, version, component, scrubbed detail, OS and CPU arch; nothing that names it) to the platform's public error endpoint; a linked node sends them with its heartbeat. REPORTED keeps errors.log's modified time as last sent and the last failed send, so a call reads the log only when it changed and waits REPORT_RETRY after a failure. Never fatal, never prints.
-    if cfg!(test) || reports_off() || crate::client::login::is_linked(home) {
+    // A machine without a console login sends its unsent rows (code, version, component, scrubbed detail, OS and CPU arch; nothing that names it) to the platform's public error endpoint; a linked node sends them with its heartbeat. REPORTED keeps errors.log's modified time and exponential retry backoff, so empty queues make no network calls and failed sends retry with backoff. Never fatal, never prints.
+    if cfg!(test) {
         return;
     }
-    let Ok(modified) = fs::metadata(home.join(FILE)).and_then(|m| m.modified()) else { return };
-    let Ok(mut seen) = REPORTED.lock() else { return };
-    if seen.0 == Some(modified) || seen.1.is_some_and(|t| t.elapsed() < REPORT_RETRY) {
-        return;
-    }
-    let Ok(con) = crate::db::open(home) else { return };
-    let rows = pending(home, &sent_to(&con));
-    let Some(last) = rows.last().cloned() else {
-        seen.0 = Some(modified);
-        return;
-    };
+    let Ok(mut state) = REPORTED.lock() else { return };
     let Ok(base) = crate::client::link::platform_url() else { return };
-    if send(&format!("{base}/api/errors"), &report_body(&rows)) {
-        mark_sent(home, &last);
-        seen.0 = None;
-        seen.1 = None;
-    } else {
-        seen.1 = Some(Instant::now());
-    }
+    let url = format!("{base}/api/errors");
+    deliver_unlinked_with(home, &mut state, Instant::now(), reports_off_in(home), |body| send(&url, body));
 }
 
 fn report_body(rows: &[Event]) -> serde_json::Value {
@@ -570,9 +662,25 @@ mod tests {
             append(h.path(), 7, &format!("DOCTOR_{i:02}"), "1.0", "d").unwrap();
         }
         let first = pending(h.path(), &(0, String::new()));
-        let last = first.last().unwrap();
-        let rest = pending(h.path(), &(last.t, last.code.clone()));
+        mark_sent(h.path(), &first);
+        let rest = pending(h.path(), &sent_to(&crate::db::open(h.path()).unwrap()));
         assert_eq!((first.len(), rest.len()), (SEND_MAX, 5));
+    }
+
+    #[test]
+    fn late_error_in_the_boundary_second_is_acknowledged_once() {
+        let h = tempfile::tempdir().unwrap();
+        let con = crate::db::open(h.path()).unwrap();
+        append(h.path(), 42, "MODEL_FIT", "1", "first").unwrap();
+        let first = pending(h.path(), &sent_to(&con));
+        append(h.path(), 42, "CMD_FAILED", "1", "second").unwrap();
+        mark_sent(h.path(), &first);
+        let late = pending(h.path(), &sent_to(&con));
+        assert_eq!(late.len(), 1);
+        assert_eq!(late[0].code, "CMD_FAILED");
+        mark_sent(h.path(), &late);
+        mark_sent(h.path(), &first);
+        assert!(pending(h.path(), &sent_to(&con)).is_empty());
     }
 
     #[test]
@@ -587,11 +695,11 @@ mod tests {
         assert_eq!(
             got,
             [
-                ("INSTALL_DOWNLOAD".into(), "install".into(), "could not download https://<host>".into()),
-                ("DOCTOR_DISK".into(), "doctor".into(), "disk full".into()),
-                ("MODEL_LOAD".into(), "cli".into(), "engine died on <ip> reading <path> with <secret>".into()),
+                ("INSTALL_DOWNLOAD".into(), "install".into(), String::new()),
+                ("DOCTOR_DISK".into(), "doctor".into(), String::new()),
+                ("MODEL_LOAD".into(), "cli".into(), String::new()),
             ],
-            "a row install.sh wrote is scrubbed when it is sent"
+            "free-text error details stay in local errors.log and are omitted from uploads"
         );
         let row = serde_json::to_value(&pending(h.path(), &(0, String::new()))[0]).unwrap();
         let keys: Vec<&String> = row.as_object().unwrap().keys().collect();
@@ -664,5 +772,141 @@ mod tests {
         assert!(req.starts_with("POST /api/errors") && req.contains("MODEL_PACK") && !req.to_ascii_lowercase().contains("authorization"), "{req}");
         let (moved, _h) = serve("HTTP/1.1 308 Permanent Redirect\r\nLocation: http://127.0.0.1:1/api/errors\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
         assert!(!send(&format!("{moved}/api/errors"), &body), "a redirect to plain http is not followed");
+    }
+
+    #[test]
+    fn unlinked_delivery_skips_empty_batches_backs_off_and_advances_cursor_only_on_ack() {
+        let h = tempfile::tempdir().unwrap();
+        let mut state = ReportState::default();
+        let t0 = Instant::now();
+        let mut calls = 0usize;
+        assert!(!deliver_unlinked_with(h.path(), &mut state, t0, false, |_| { calls += 1; true }));
+        assert_eq!(calls, 0);
+
+        for i in 1..=25 {
+            append(h.path(), i, &format!("C{i}"), "1.0", "d").unwrap();
+        }
+        assert!(!deliver_unlinked_with(h.path(), &mut state, t0, true, |_| { calls += 1; true }));
+        assert_eq!(calls, 0);
+
+        assert!(!deliver_unlinked_with(h.path(), &mut state, t0, false, |_| { calls += 1; false }));
+        assert_eq!(calls, 1);
+        assert_eq!(state.failures, 1);
+        assert_eq!(sent_to(&crate::db::open(h.path()).unwrap()), (0, String::new()));
+
+        assert!(!deliver_unlinked_with(h.path(), &mut state, t0 + Duration::from_secs(30), false, |_| { calls += 1; true }));
+        assert_eq!(calls, 1);
+
+        assert!(!deliver_unlinked_with(h.path(), &mut state, t0 + Duration::from_secs(60), false, |_| { calls += 1; false }));
+        assert_eq!(calls, 2);
+        assert_eq!(state.failures, 2);
+        assert_eq!(retry_delay(2), Duration::from_secs(120));
+
+        let mut sent_batches = Vec::new();
+        assert!(deliver_unlinked_with(h.path(), &mut state, t0 + Duration::from_secs(180), false, |body| {
+            calls += 1;
+            sent_batches.push(body["errors"].as_array().unwrap().len());
+            true
+        }));
+        assert_eq!(calls, 3);
+        assert_eq!(state.failures, 0);
+        assert_eq!(sent_batches, vec![SEND_MAX]);
+        assert_eq!(sent_to(&crate::db::open(h.path()).unwrap()), (20, "C20".into()));
+
+        assert!(deliver_unlinked_with(h.path(), &mut state, t0 + Duration::from_secs(181), false, |body| {
+            calls += 1;
+            sent_batches.push(body["errors"].as_array().unwrap().len());
+            true
+        }));
+        assert_eq!(sent_batches, vec![SEND_MAX, 5]);
+        assert_eq!(sent_to(&crate::db::open(h.path()).unwrap()), (25, "C25".into()));
+
+        assert!(!deliver_unlinked_with(h.path(), &mut state, t0 + Duration::from_secs(182), false, |_| { calls += 1; true }));
+        assert_eq!(calls, 4);
+    }
+
+    #[test]
+    fn error_payload_and_doctor_report_redact_synthetic_secrets_and_prompts() {
+        let h = tempfile::tempdir().unwrap();
+        let secrets = [
+            "goethe_sk_live_0123456789abcdef0123456789",
+            "hf_syntheticSecretToken1234567890",
+            "sk-ant-api03-syntheticSecretValue1234567890",
+            "alice@private-corp.example",
+            "10.42.99.7",
+            "/var/data/private-project/secret.txt",
+            "https://user:pass@internal.example/v1/chat",
+        ];
+        let detail = format!(
+            "failed prompt={} {} {} {} {} {} {}",
+            secrets[0], secrets[1], secrets[2], secrets[3], secrets[4], secrets[5], secrets[6]
+        );
+        record_at(h.path(), Code::CmdFailed, &detail);
+        let rows = pending(h.path(), &(0, String::new()));
+        assert_eq!(rows.len(), 1);
+        let body = report_body(&rows);
+        let obj = body.as_object().unwrap();
+        let mut top_keys: Vec<&str> = obj.keys().map(String::as_str).collect();
+        top_keys.sort();
+        assert_eq!(top_keys, vec!["arch", "errors", "os"]);
+        let ev_obj = body["errors"][0].as_object().unwrap();
+        let mut ev_keys: Vec<&str> = ev_obj.keys().map(String::as_str).collect();
+        ev_keys.sort();
+        assert_eq!(ev_keys, vec!["code", "component", "detail", "t", "v"]);
+
+        let payload = body.to_string();
+        let log_text = fs::read_to_string(h.path().join(FILE)).unwrap();
+        let doctor_report = crate::doctor::report(h.path());
+        for s in secrets {
+            assert!(!payload.contains(s), "secret leaked into error payload: {s}");
+            assert!(!log_text.contains(s), "secret leaked into errors.log: {s}");
+            assert!(!doctor_report.contains(s), "secret leaked into doctor report: {s}");
+        }
+    }
+
+    #[test]
+    fn reports_off_any_opt_out_wins_over_non_one_env() {
+        assert!(reports_off_for(Some("1"), ""));
+        assert!(reports_off_for(None, "GOETHE_NO_ERROR_REPORTS=1\n"));
+        assert!(reports_off_for(Some("0"), "GOETHE_NO_ERROR_REPORTS=1\n"));
+        assert!(reports_off_for(Some("false"), "export GOETHE_NO_ERROR_REPORTS=\"1\"\n"));
+        assert!(!reports_off_for(Some("0"), "GOETHE_NO_ERROR_REPORTS=0\n"));
+        assert!(!reports_off_for(None, ""));
+    }
+
+    #[test]
+    fn record_at_wakes_delivery_only_on_new_row() {
+        let h = tempfile::tempdir().unwrap();
+        let mut wakes = 0;
+        for _ in 0..2 {
+            record_with_wake(h.path(), Code::ModelFit, "first wake", || wakes += 1);
+        }
+        assert_eq!(wakes, 1);
+    }
+
+    #[test]
+    fn upload_payload_excludes_plain_text_prompts_responses_and_raw_diagnostics() {
+        let h = tempfile::tempdir().unwrap();
+        let _ = crate::db::open(h.path()).unwrap();
+        let plain_prompt = "Summarize the confidential Q4 acquisition memo for Project Falcon";
+        let plain_reply = "The acquisition price is 42 million dollars";
+        let raw_diag = "unexpected CUDA kernel failure in custom layer foo_bar_baz";
+        record_at(h.path(), Code::EngineExit, &format!("{plain_prompt} | {plain_reply} | {raw_diag}"));
+        record_at(h.path(), Code::CmdFailed, "install");
+        record_at(h.path(), Code::PrivateKeyUntrusted, &format!("workspace key version 3 refused: {raw_diag}"));
+
+        let rows = pending(h.path(), &(0, String::new()));
+        let unlinked_payload = report_body(&rows).to_string();
+        let snap = crate::snapshot::Collector::new("2026-12-30T00:00:00Z".into()).build(h.path(), "interval", None);
+        let linked_payload = String::from_utf8(crate::snapshot::encode(&snap).unwrap()).unwrap();
+        for needle in [plain_prompt, plain_reply, raw_diag, "Project Falcon", "42 million", "foo_bar_baz"] {
+            assert!(!unlinked_payload.contains(needle), "leaked into unlinked upload: {needle}");
+            assert!(!linked_payload.contains(needle), "leaked into linked upload: {needle}");
+        }
+        assert_eq!(rows.iter().find(|r| r.code == "CMD_FAILED").unwrap().detail, "install");
+        assert_eq!(rows.iter().find(|r| r.code == "ENGINE_EXIT").unwrap().detail, "");
+        assert_eq!(rows.iter().find(|r| r.code == "PRIVATE_KEY_UNTRUSTED").unwrap().detail, "workspace key version 3 refused");
+        let local_log = fs::read_to_string(h.path().join(FILE)).unwrap();
+        assert!(local_log.contains("foo_bar_baz"), "local errors.log keeps actionable local detail");
     }
 }

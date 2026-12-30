@@ -791,6 +791,52 @@ struct SchemaPage {
     key: String,
     base: String,
     at: usize,
+    choices: Vec<crate::harness::DetectedHarness>,
+    choice: usize,
+    note: Option<(String, bool)>,
+}
+
+impl SchemaPage {
+    fn offer_connect(&mut self) {
+        self.note = None;
+        self.choices.clear();
+        let user_home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+        let supported = crate::harness::detect_all(&crate::paths::goethe_home());
+        self.offer(user_home, supported);
+    }
+
+    fn offer(&mut self, user_home: Option<std::path::PathBuf>, supported: Vec<crate::harness::DetectedHarness>) {
+        let Some(user_home) = user_home else {
+            self.note = Some(("HOME is not set; set HOME, then run goethe connect <harness>".into(), false));
+            return;
+        };
+        match supported.len() {
+            0 => self.note = Some(("No supported harness found. Install OpenCode, Hermes, Pi or Grok Build, then run goethe connect".into(), false)),
+            1 => self.connect_choice(&supported[0].harness, &user_home),
+            _ => {
+                self.choices = supported;
+                self.choice = 0;
+            }
+        }
+    }
+
+    fn connect_choice(&mut self, id: &str, user_home: &std::path::Path) {
+        let home = crate::paths::goethe_home();
+        let result = crate::harness::Harness::parse(id).and_then(|h| {
+            crate::harness::connect(&home, user_home, h, Some(std::slice::from_ref(&self.model)))
+        });
+        self.note = Some(match result {
+            Ok(o) => {
+                let mut msg = format!("Connected {} (v{}) to {}. Models: {}", o.harness, o.version, o.endpoint, o.models.join(", "));
+                if !o.skipped_models.is_empty() {
+                    let skip = o.skipped_models.iter().map(|s| format!("{} ({} < {})", s.model, s.context, s.min_context)).collect::<Vec<_>>().join(", ");
+                    msg.push_str(&format!(" (skipped: {skip})"));
+                }
+                (msg, true)
+            }
+            Err(e) => (format!("Connect failed: {e}"), false),
+        });
+    }
 }
 
 impl Page for SchemaPage {
@@ -810,14 +856,52 @@ impl Page for SchemaPage {
             .collect();
         columns(&mut out, start, 0, &names, &[]);
         example_below(&mut out, 4, &crate::api_schema::example(crate::api_schema::NAMES[self.at], &self.base, crate::api_schema::MODEL, crate::api_schema::KEY, None));
-        screen(out, width, height, gray("\u{2191}\u{2193} move   \u{2190} back"))
+        out.push(String::new());
+        if self.choices.is_empty() {
+            out.push(format!("  {}  Connect Goethe to an existing harness (goethe connect)", paint("c", Color::Bold)));
+        } else {
+            out.push(format!("  {}", paint("Choose a harness to connect", Color::Bold)));
+            for (i, d) in self.choices.iter().enumerate() {
+                let label = format!("{} {}", d.name, d.version.as_deref().unwrap_or(""));
+                out.push(if i == self.choice { format!("{} {}", sgr(&hl(), "\u{27a4}"), sgr(&hl(), label.trim_end())) } else { format!("  {}", label.trim_end()) });
+            }
+        }
+        if let Some((note, ok)) = &self.note {
+            out.push(String::new());
+            out.extend(note.lines().map(|l| format!("  {}", paint(l, if *ok { Color::Bold } else { Color::Red }))));
+        }
+        let keys = if self.choices.is_empty() { "\u{2191}\u{2193} move   c connect harness   \u{2190} back" } else { "\u{2191}\u{2193} move   Enter connect   \u{2190} back" };
+        screen(out, width, height, gray(keys))
     }
 
     fn key(&mut self, input: Input) -> Flow {
         let n = crate::api_schema::NAMES.len();
+        if !self.choices.is_empty() {
+            let c = self.choices.len();
+            match input {
+                Input::Up | Input::Char('k') => self.choice = (self.choice + c - 1) % c,
+                Input::Down | Input::Char('j') => self.choice = (self.choice + 1) % c,
+                Input::Enter => {
+                    let id = self.choices[self.choice].harness.clone();
+                    self.choices.clear();
+                    match std::env::var_os("HOME").map(std::path::PathBuf::from) {
+                        Some(user_home) => self.connect_choice(&id, &user_home),
+                        None => self.note = Some(("HOME is not set; set HOME, then run goethe connect <harness>".into(), false)),
+                    }
+                }
+                Input::Left | Input::Esc => {
+                    self.choices.clear();
+                    self.note = None;
+                }
+                Input::Interrupt | Input::Char('q') => return Flow::Quit,
+                _ => {}
+            }
+            return Flow::Stay;
+        }
         match input {
             Input::Up | Input::Char('k') => self.at = (self.at + n - 1) % n,
             Input::Down | Input::Char('j') => self.at = (self.at + 1) % n,
+            Input::Char('c') => self.offer_connect(),
             Input::Left | Input::Esc => return Flow::Leave,
             Input::Interrupt | Input::Char('q') => return Flow::Quit,
             _ => {}
@@ -1013,7 +1097,7 @@ pub fn start() -> Result<(), String> {
 fn quick_setup(tty: &mut Tty) -> Result<(), String> {
     tty.inside_with(crate::onboard::run, false)?;
     match crate::onboard::take_ready() {
-        Some((_, model, key)) => drop(tty.run(&mut SchemaPage { model, key, base: crate::api_schema::base_url(&goethe_home()), at: 0 })?),
+        Some((_, model, key)) => drop(tty.run(&mut SchemaPage { model, key, base: crate::api_schema::base_url(&goethe_home()), at: 0, choices: Vec::new(), choice: 0, note: None })?),
         None => tty.wait_back()?,
     }
     Ok(())
@@ -2150,6 +2234,7 @@ fn apply_picks(removals: &[String], installs: &[String]) -> Result<(), String> {
             quant: None,
             fallback: false,
             engine: None,
+            dry_run: false,
         };
         if let Err(e) = crate::install::run(opts) {
             report(Err(e));
@@ -2656,7 +2741,7 @@ mod tests {
 
     #[test]
     fn quick_setup_ends_with_the_three_schemas_and_the_example_below_them() {
-        let mut p = SchemaPage { model: "org/m".into(), key: "goethe_sk_x".into(), base: "https://100.64.1.2:8443/v1".into(), at: 0 };
+        let mut p = SchemaPage { model: "org/m".into(), key: "goethe_sk_x".into(), base: "https://100.64.1.2:8443/v1".into(), at: 0, choices: Vec::new(), choice: 0, note: None };
         let t = text(p.render(200, 40));
         assert!(t.iter().any(|l| l.contains("Your API is ready")) && t.iter().any(|l| l.contains("goethe_sk_x")));
         assert!(t.iter().any(|l| l.contains("Base URL") && l.contains("https://100.64.1.2:8443/v1")), "{t:?}");
@@ -2666,6 +2751,32 @@ mod tests {
         p.key(Input::Down);
         p.key(Input::Down);
         assert!(text(p.render(200, 40)).iter().any(|l| l.contains("x-litellm-api-key: API_KEY")));
+    }
+
+    fn detected(id: &str, name: &str) -> crate::harness::DetectedHarness {
+        crate::harness::DetectedHarness { harness: id.into(), name: name.into(), version: Some("1.0.0".into()), supported: true, connected: false, detail: String::new() }
+    }
+
+    #[test]
+    fn quick_setup_connect_lists_several_harnesses_and_shows_the_result() {
+        let mut p = SchemaPage { model: "org/m".into(), key: "k".into(), base: "http://127.0.0.1:1/v1".into(), at: 0, choices: Vec::new(), choice: 0, note: None };
+        p.choices = vec![detected("pi", "Pi"), detected("hermes", "Hermes")];
+        let t = text(p.render(200, 40));
+        assert!(t.iter().any(|l| l.contains("Choose a harness to connect")) && t.iter().any(|l| l.contains("Hermes 1.0.0")), "{t:?}");
+        p.key(Input::Down);
+        assert_eq!(p.choice, 1);
+        p.key(Input::Esc);
+        assert!(p.choices.is_empty() && p.note.is_none(), "back leaves the list without connecting");
+        p.offer(None, vec![detected("pi", "Pi")]);
+        assert_eq!(p.note.as_ref().map(|(n, ok)| (n.contains("HOME is not set"), *ok)), Some((true, false)));
+        assert!(text(p.render(200, 40)).iter().any(|l| l.contains("HOME is not set")));
+        p.offer(Some("/nonexistent".into()), Vec::new());
+        assert!(p.note.as_ref().is_some_and(|(n, ok)| n.starts_with("No supported harness found") && !ok));
+        p.offer(Some("/nonexistent".into()), vec![detected("pi", "Pi"), detected("hermes", "Hermes")]);
+        assert_eq!(p.choices.len(), 2, "several supported harnesses are listed for the user to choose");
+        p.choices.clear();
+        p.note = Some(("Connect failed: endpoint unavailable".into(), false));
+        assert!(text(p.render(200, 40)).iter().any(|l| l.contains("Connect failed: endpoint unavailable")));
     }
 
     #[test]

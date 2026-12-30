@@ -74,6 +74,14 @@ pub fn nginx_prefix(home: &Path) -> PathBuf {
     home.join("nginx")
 }
 
+pub fn tls_cert_path(home: &Path) -> PathBuf {
+    nginx_prefix(home).join("certs/server.crt")
+}
+
+pub fn tls_key_path(home: &Path) -> PathBuf {
+    nginx_prefix(home).join("certs/server.key")
+}
+
 pub fn write_private(path: &Path, data: &[u8]) -> Result<(), String> {
     crate::paths::write_private(path, data).map_err(|e| format!("write {}: {e}", path.display()))
 }
@@ -471,8 +479,8 @@ fn render_gateway_on(home: &Path, bin: &Path, bind: IpAddr) -> Result<String, St
     let ssl_block = if tls {
         format!(
             "    ssl_certificate {};\n    ssl_certificate_key {};\n    ssl_protocols TLSv1.2 TLSv1.3;\n    ssl_session_cache shared:goethe_tls:10m;\n    ssl_session_timeout 1h;\n",
-            quote(&dir.join("certs/server.crt")),
-            quote(&dir.join("certs/server.key")),
+            quote(&tls_cert_path(home)),
+            quote(&tls_key_path(home)),
         )
     } else {
         String::new()

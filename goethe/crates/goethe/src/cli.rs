@@ -76,6 +76,11 @@ pub(crate) enum Commands {
         fallback: bool,
         #[arg(long, value_name = "goethe-engine|sglang", value_parser = clap::builder::PossibleValuesParser::new(install::PINNED_ENGINES), help = "Serve with this engine instead of the automatic choice (a kernel pack when one runs here, else SGLang); refused when it cannot serve the weights. Installing again without it chooses again.")]
         engine: Option<String>,
+        #[arg(
+            long = "dry-run",
+            help = "Run install preflight (pinned revision, runtime, disk and VRAM fit) without downloading weights."
+        )]
+        dry_run: bool,
         #[arg(last = true, help = "Extra engine flags, only after --.")]
         extra: Vec<String>,
     },
@@ -178,6 +183,43 @@ Without MODEL: the one loaded model, a pick list on a terminal when several are 
         #[arg(last = true, help = "Arguments for the agent, or the command to run when no agent is named.")]
         rest: Vec<String>,
     },
+    #[command(add = CmdMeta::change().needs(&[Daemon, Loaded]), display_order = 10,
+        about = "Connect a coding harness (opencode, pi, grok, hermes) to Goethe's local API.",
+        long_about = "Connect an existing coding harness (opencode, pi, grok or hermes) to Goethe's local API.\n\n\
+Creates one scoped, revocable, non-admin API key for the approved serving models and adds dedicated Goethe-owned entries to the harness's config file without changing your existing providers, logins or default model. Re-running updates only Goethe-owned entries idempotently.\n\n\
+Without HARNESS, lists detected harnesses and their connection status. Claude Code and Codex are session-only and use goethe launch.")]
+    Connect {
+        #[arg(
+            add = ArgMeta::of(spec::Value::Text),
+            value_name = "HARNESS",
+            help = "Harness to connect: opencode, pi, grok or hermes. Omit to detect installed harnesses."
+        )]
+        harness: Option<String>,
+        #[arg(
+            add = ArgMeta::of(spec::Value::InstalledModel),
+            long,
+            value_delimiter = ',',
+            value_name = "MODEL",
+            help = "Approve these serving model ids (comma-separated). Omit to keep the current scope or initially select all loaded models."
+        )]
+        models: Vec<String>,
+        #[arg(long, help = "Emit machine-readable JSON without secrets.")]
+        json: bool,
+    },
+    #[command(add = CmdMeta::change(), display_order = 11,
+        about = "Disconnect a coding harness from Goethe and revoke its scoped API key.",
+        long_about = "Disconnect a connected coding harness (opencode, pi, grok or hermes) from Goethe.\n\n\
+Revokes the harness's scoped API key, removes only Goethe-owned entries from the harness config file while preserving any later user edits, and deletes Goethe's stored credential for that harness.")]
+    Disconnect {
+        #[arg(
+            add = ArgMeta::of(spec::Value::Text),
+            value_name = "HARNESS",
+            help = "Harness to disconnect: opencode, pi, grok or hermes."
+        )]
+        harness: String,
+        #[arg(long, help = "Emit machine-readable JSON.")]
+        json: bool,
+    },
     #[command(add = CmdMeta::read().shows(&[Installed]), display_order = 10,
         about = "Installed and catalog models; also recommend, scan and alias.",
         visible_alias = "list",
@@ -247,6 +289,12 @@ Without MODEL: the one loaded model, a pick list on a terminal when several are 
         explain: Option<String>,
         #[arg(long, help = "Print a redacted block to paste when asking for help: error codes, versions, GPU, the last 20 errors.")]
         report: bool,
+        #[arg(
+            long,
+            conflicts_with_all = ["fix", "model", "report", "snapshot", "explain", "deep", "public", "hardware"],
+            help = "Run read-only security checks (exposure, TLS, allowlist, key scope/expiry, reporting, credential permissions, daemon user, LD_LIBRARY_PATH, pack index)."
+        )]
+        security: bool,
     },
     #[command(args_conflicts_with_subcommands = true, add = CmdMeta::download().confirms(), display_order = 17, about = "Install a signed update of Goethe, its engines or kernel packs; rollback puts the previous kernel packs back.")]
     Update {

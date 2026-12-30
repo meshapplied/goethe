@@ -177,14 +177,25 @@ pub struct ResolvedKey {
 
 pub fn key_expired(expires_at: &Option<String>) -> bool {
     // A node key expires after its day (YYYY-MM-DD); a workspace key at its second (RFC 3339).
-    let Some(raw) = expires_at.as_ref().filter(|s| !s.is_empty()) else {
+    key_expired_at(expires_at, chrono::Utc::now().timestamp())
+}
+
+pub fn key_expired_at(expires_at: &Option<String>, now_unix: i64) -> bool {
+    // Deterministic expiry check at now_unix for both RFC 3339 instants and YYYY-MM-DD calendar dates.
+    let Some(raw) = expires_at
+        .as_ref()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+    else {
         return false;
     };
     if let Ok(t) = chrono::DateTime::parse_from_rfc3339(raw) {
-        return chrono::Utc::now() >= t;
+        return now_unix >= t.timestamp();
     }
-    let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
-    today.as_str() > raw.as_str()
+    let today = chrono::DateTime::from_timestamp(now_unix, 0)
+        .map(|d| d.format("%Y-%m-%d").to_string())
+        .unwrap_or_default();
+    today.as_str() > raw
 }
 
 pub fn model_allowed(scope: &Option<String>, model: &str) -> bool {
@@ -254,6 +265,21 @@ fn insert_key(home: &Path, name: &str, (key_hash, prefix): (&str, &str), rpm: Op
     let model_scope = models.map(model_scope_list).transpose()?;
     let expires_at = expires.map(parse_expires).transpose()?;
     let con = db::open(home).map_err(|e| e.to_string())?;
+    let key_id = insert_key_row(&con, name, (key_hash, prefix), rpm_limit, expires_at, model_scope, admin)?;
+    write_api_keys_best_effort(home, &con);
+    Ok(key_id)
+}
+
+pub(crate) fn insert_key_row(
+    con: &Connection,
+    name: &str,
+    (key_hash, prefix): (&str, &str),
+    rpm_limit: i64,
+    expires_at: Option<String>,
+    model_scope: Option<String>,
+    admin: bool,
+) -> Result<String, String> {
+    // The row is inserted on the caller's connection so related state may be committed with it.
     let key_id = random_hex(6);
     con.execute(
         "INSERT INTO api_keys (key_id, name, token_hash, raw_prefix, rpm_limit, expires_at, model_scope, is_admin)
@@ -261,7 +287,6 @@ fn insert_key(home: &Path, name: &str, (key_hash, prefix): (&str, &str), rpm: Op
         rusqlite::params![key_id, name, key_hash, prefix, rpm_limit, expires_at, model_scope, i64::from(admin)],
     )
     .map_err(|e| e.to_string())?;
-    write_api_keys_best_effort(home, &con);
     Ok(key_id)
 }
 
@@ -304,8 +329,7 @@ pub fn model_scope_list(models: &str) -> Result<String, String> {
 pub fn key_set_models(key_id: &str, models: Option<&str>) -> Result<(), String> {
     // Change which models a key may use (None: every model); the gateway applies it on the next request.
     let scope = models.map(model_scope_list).transpose()?;
-    let home = goethe_home();
-    let con = db::open(&home).map_err(|e| e.to_string())?;
+    let con = db::open(&goethe_home()).map_err(|e| e.to_string())?;
     let n = con
         .execute("UPDATE api_keys SET model_scope = ?1 WHERE key_id = ?2", rusqlite::params![scope, key_id])
         .map_err(|e| e.to_string())?;
@@ -487,7 +511,7 @@ fn rewrite_api_keys_conf(con: &Connection, home: &Path) -> Result<(), String> {
     nginx::write_private(&home.join("nginx/api_keys.conf"), out.as_bytes())
 }
 
-fn new_token() -> String {
+pub(crate) fn new_token() -> String {
     format!("goethe_sk_{}", random_hex(16))
 }
 
@@ -514,7 +538,14 @@ mod tests {
         assert!(import_key(dir.path(), "default", &a).unwrap());
         assert!(!import_key(dir.path(), "default", &a).unwrap(), "the same secret changes nothing");
         let con = db::open(dir.path()).unwrap();
-        let row = |con: &Connection| con.query_row("SELECT key_id, token_hash FROM api_keys WHERE name = 'default'", [], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).unwrap();
+        let row = |con: &Connection| {
+            con.query_row(
+                "SELECT key_id, token_hash FROM api_keys WHERE name = 'default'",
+                [],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+            )
+            .unwrap()
+        };
         let (id, hash) = row(&con);
         assert_eq!(hash, token_hash(&a));
         assert!(import_key(dir.path(), "default", &b).unwrap());
@@ -591,12 +622,26 @@ mod tests {
         fs::write(home.join("nginx/nginx.conf"), "events {}\n").unwrap();
         fs::write(home.join("nginx/allowlist.conf"), "allow 192.0.2.1/32;\n").unwrap();
         let con = db::open(home).unwrap();
-        con.execute("INSERT INTO ip_allowlist (cidr, description) VALUES ('10.0.0.0/8', '')", []).unwrap();
-        let err = apply_allowlist(&con, home, || con.execute("DELETE FROM ip_allowlist WHERE cidr = '10.0.0.0/8'", []))
-            .unwrap_err();
-        assert!(err.contains("rolled back") && err.contains("fake rejection"), "{err}");
-        assert_eq!(fs::read_to_string(home.join("nginx/allowlist.conf")).unwrap(), "allow 192.0.2.1/32;\n");
-        let n: i64 = con.query_row("SELECT COUNT(*) FROM ip_allowlist", [], |r| r.get(0)).unwrap();
+        con.execute(
+            "INSERT INTO ip_allowlist (cidr, description) VALUES ('10.0.0.0/8', '')",
+            [],
+        )
+        .unwrap();
+        let err = apply_allowlist(&con, home, || {
+            con.execute("DELETE FROM ip_allowlist WHERE cidr = '10.0.0.0/8'", [])
+        })
+        .unwrap_err();
+        assert!(
+            err.contains("rolled back") && err.contains("fake rejection"),
+            "{err}"
+        );
+        assert_eq!(
+            fs::read_to_string(home.join("nginx/allowlist.conf")).unwrap(),
+            "allow 192.0.2.1/32;\n"
+        );
+        let n: i64 = con
+            .query_row("SELECT COUNT(*) FROM ip_allowlist", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(n, 0, "the DB change is undone too");
     }
 

@@ -9,6 +9,7 @@ use hyper::{Method, Request, StatusCode};
 use hyper_util::rt::TokioIo;
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -20,6 +21,27 @@ const RETRY_MIN: Duration = Duration::from_secs(1);
 const RETRY_MAX: Duration = Duration::from_secs(60);
 const REFUSED_WAIT: Duration = Duration::from_secs(300);
 const NONCE_CAP: usize = 4096;
+
+static LIVE: AtomicBool = AtomicBool::new(false);
+
+pub fn is_live() -> bool {
+    LIVE.load(Ordering::Acquire)
+}
+
+struct LiveGuard;
+
+impl LiveGuard {
+    fn enter() -> LiveGuard {
+        LIVE.store(true, Ordering::Release);
+        LiveGuard
+    }
+}
+
+impl Drop for LiveGuard {
+    fn drop(&mut self) {
+        LIVE.store(false, Ordering::Release);
+    }
+}
 
 trait Io: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Io for T {}
@@ -160,6 +182,7 @@ async fn once(url: &str, home: &Path, gateway: &Gateway) -> Outcome {
         Err(e) => return Outcome::Failed(e.to_string()),
     };
     let node = Arc::new(Node::new(home.to_path_buf(), &creds.node_id, &key.hash()));
+    let _live = LiveGuard::enter();
     let _ = serve(TokioIo::new(upgraded), node, gateway.clone()).await;
     Outcome::Closed
 }

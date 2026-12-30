@@ -135,16 +135,36 @@ pub fn plan(a: &Agent, gw: &Gateway, key: &str, m: &Served, keep_traffic: bool) 
 }
 
 pub fn loaded(home: &Path) -> Vec<Served> {
-    // Serving models with the context their fit settled on and whether their card says reasoning, by id.
-    let Ok(con) = crate::db::open(home) else { return Vec::new() };
+    // Serving models and card metadata are gathered for a session launch.
+    served_models(home, "MAX")
+}
+
+pub(crate) fn loaded_for_harness(home: &Path) -> Vec<Served> {
+    // The smallest replica context is used because a persistent client can hit any replica.
+    served_models(home, "MIN")
+}
+
+fn served_models(home: &Path, context_aggregate: &str) -> Vec<Served> {
+    // Both clients use the same served models and reasoning metadata.
+    let Ok(con) = crate::db::open(home) else {
+        return Vec::new();
+    };
     let rows: Vec<(String, i64, Option<String>)> = con
-        .prepare("SELECT model_id, MAX(ctx_len), (SELECT local_path FROM installed_models i WHERE i.model_id = l.model_id) FROM loaded_instances l WHERE status = 'RUNNING' GROUP BY model_id ORDER BY model_id")
+        .prepare(&format!("SELECT model_id, {context_aggregate}(ctx_len), (SELECT local_path FROM installed_models i WHERE i.model_id = l.model_id) FROM loaded_instances l WHERE status = 'RUNNING' GROUP BY model_id ORDER BY model_id"))
         .and_then(|mut s| s.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect())
         .unwrap_or_default();
     rows.into_iter()
         .map(|(model, ctx, path)| {
-            let card = path.and_then(|p| std::fs::read_to_string(home.join(p).join(crate::install::CARD_FILE)).ok()).and_then(|t| toml::from_str::<toml::Value>(&t).ok());
-            Served { model, ctx: ctx.max(0) as u64, reasoning: card.is_some_and(|c| crate::chooser::card_reasoning(&c)) }
+            let card = path
+                .and_then(|p| {
+                    std::fs::read_to_string(home.join(p).join(crate::install::CARD_FILE)).ok()
+                })
+                .and_then(|t| toml::from_str::<toml::Value>(&t).ok());
+            Served {
+                model,
+                ctx: ctx.max(0) as u64,
+                reasoning: card.is_some_and(|c| crate::chooser::card_reasoning(&c)),
+            }
         })
         .collect()
 }
@@ -152,8 +172,14 @@ pub fn loaded(home: &Path) -> Vec<Served> {
 pub fn pick(loaded: &[Served], asked: Option<&str>, who: &str) -> Result<Served, String> {
     // The model to run on: the one asked for if it serves, the only one that serves, else a refusal that says what to type.
     match (asked, loaded) {
-        (Some(m), _) => loaded.iter().find(|s| s.model == m).cloned().ok_or(format!("{m} is not loaded: run goethe load {m}")),
-        (None, []) => Err("no model is loaded: run goethe load MODEL (goethe models lists them)".to_string()),
+        (Some(m), _) => loaded
+            .iter()
+            .find(|s| s.model == m)
+            .cloned()
+            .ok_or(format!("{m} is not loaded: run goethe load {m}")),
+        (None, []) => {
+            Err("no model is loaded: run goethe load MODEL (goethe models lists them)".to_string())
+        }
         (None, [one]) => Ok(one.clone()),
         (None, many) => Err(format!("several models are loaded ({}): name one: goethe launch {who}", many.iter().map(|s| s.model.as_str()).collect::<Vec<_>>().join(", "))),
     }
@@ -169,9 +195,10 @@ extern "C" fn forward(sig: libc::c_int) {
     }
 }
 
-fn on_path(bin: &str) -> bool {
+pub fn on_path(bin: &str) -> bool {
     // A name with a slash is a path; any other is looked up in PATH, as the shell would.
-    let runnable = |p: &Path| std::fs::metadata(p).is_ok_and(|m| m.is_file());
+    use std::os::unix::fs::PermissionsExt;
+    let runnable = |p: &Path| std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0);
     bin.contains('/') && runnable(Path::new(bin)) || !bin.contains('/') && std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).any(|d| runnable(&d.join(bin)))
 }
 
@@ -310,5 +337,56 @@ mod tests {
         assert!(left.num_minutes() > 23 * 60 && left.num_minutes() <= 24 * 60, "{left}");
         drop(k);
         assert!(rows(home.path()).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fake_claude_and_codex_launch_preserves_exit_code_cleans_key_and_touches_no_user_config() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().unwrap();
+        let bin_dir = tempfile::tempdir().unwrap();
+        let user_cfg = bin_dir.path().join("user-claude-settings.json");
+        std::fs::write(&user_cfg, "{\"theme\":\"dark\"}\n").unwrap();
+
+        let fake_bin = bin_dir.path().join("fake-harness");
+        std::fs::write(&fake_bin, "#!/bin/sh\ntest -n \"$ANTHROPIC_AUTH_TOKEN\" && test \"$ANTHROPIC_BASE_URL\" = \"http://127.0.0.1:4242\" && exit 7\nexit 1\n").unwrap();
+        std::fs::set_permissions(&fake_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let gw = Gateway {
+            root: "http://127.0.0.1:4242",
+            cert: None,
+        };
+        let m = served("qwen/qwen3-coder-30b", 32768, true);
+        let code = run(
+            home.path(),
+            &GENERIC,
+            &[fake_bin.display().to_string()],
+            &gw,
+            &m,
+            false,
+        )
+        .unwrap();
+        assert_eq!(code, 7, "child exit code must be preserved");
+
+        let con = crate::db::open(home.path()).unwrap();
+        let key_count: i64 = con
+            .query_row("SELECT COUNT(*) FROM api_keys", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(key_count, 0, "ephemeral launch key must be removed on exit");
+        assert_eq!(
+            std::fs::read_to_string(&user_cfg).unwrap(),
+            "{\"theme\":\"dark\"}\n"
+        );
+
+        let missing = Agent {
+            name: "missing-agent",
+            bin: "/nonexistent/goethe-missing-bin",
+            ..*agent("codex").unwrap()
+        };
+        let err = run(home.path(), &missing, &[], &gw, &m, false).unwrap_err();
+        assert!(
+            err.contains("not on PATH") && err.contains("does not install"),
+            "missing executable must fail cleanly: {err}"
+        );
     }
 }

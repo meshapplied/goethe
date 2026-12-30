@@ -108,6 +108,8 @@ pub(crate) const HELP_SECTIONS: &[(&str, &[(&str, &str)])] = &[
         ("goethe remove MODEL", "unload and delete it"),
         ("goethe run MODEL", "try it by hand: chat, one reply, embedding or transcript"),
         ("goethe launch claude MODEL", "run a coding agent (or any command after --) on a loaded model"),
+        ("goethe connect opencode", "connect opencode, pi, grok or hermes to Goethe's local API"),
+        ("goethe disconnect opencode", "disconnect a coding harness and revoke its scoped API key"),
         ("goethe models", "installed and catalog models"),
         ("goethe models recommend", "catalog models that fit your GPUs"),
         ("goethe models scan FOLDER", "register a folder you put in GOETHE_HOME/models"),

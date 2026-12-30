@@ -1,6 +1,6 @@
 # Goethe command reference
 
-Every `goethe` command and its options. For a walkthrough, see the [user guide](user-guide.md).
+Every `goethe` command and its options. See the [install guide](user-guide.md#quick-install) for release installation and platform instructions.
 
 ```text
 goethe <command> [options]
@@ -116,12 +116,13 @@ Downloads a model from Hugging Face, or registers a model folder on this machine
 | `--ctx <N>` | Default context length (default: the model's full context window; a load uses the largest that fits in VRAM) |
 | `--max-conc <N>` | Default number of requests served at the same time (default 4; a load serves fewer when only that fits) |
 | `--gpu <gpuN>...` | Default GPUs; several split the model across them |
-| `--trust-remote-code` | Allow Python code that ships with the model; only for models you trust |
+| `--trust-remote-code` | Owner opt-in letting SGLang execute Python referenced by `config.json` `auto_map` in the model repository. Use only after reviewing the model code. |
 | `--hf-token` | Ask for a Hugging Face token, for gated or private models; used for this download only, never stored |
 | `--yes` | Don't ask: download without confirming, and with `--load` load next to other programs on the GPU |
 | `--force` | Download again, or replace an existing install, and rebuild the model's saved settings from the defaults |
 | `--fallback` | Serve the model with its plain runtime (llama.cpp or SGLang) when its kernel pack cannot run here, even with `GOETHE_ALLOW_FALLBACK=0` (the plain runtime takes over by default) |
 | `--engine <goethe-engine\|sglang>` | Serve with this engine instead of the automatic choice (a kernel pack when one runs here, else SGLang); refused when it cannot serve the weights. Installing again without it chooses again |
+| `--dry-run` | Preview the selected files, runtime, disk use and available fit estimates before weight transfer. Local and offline previews use available files. Pack matching can depend on downloaded headers. |
 | `--name <id>` | Id for a local folder |
 | `--copy` | Copy a local folder instead of linking to it |
 | `-- <options>` | Extra engine options, after `--`, saved with the model |
@@ -242,6 +243,25 @@ Settings go in environment variables, flags and an inline config; your own agent
 | Option | Description |
 |---|---|
 | `--keep-agent-traffic` | Leave the agent's own telemetry, error reports, update checks and other nonessential traffic on. By default each is turned off with the agent's documented variables (Claude Code `DISABLE_TELEMETRY`, `DISABLE_ERROR_REPORTING`, `DISABLE_AUTOUPDATER`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`; Codex `analytics.enabled` and `check_for_update_on_startup`; OpenCode `OPENCODE_DISABLE_AUTOUPDATE`, `OPENCODE_DISABLE_MODELS_FETCH`) |
+
+### `goethe connect [HARNESS]`
+
+Connects an existing coding harness (`opencode`, `pi`, `grok` or `hermes`) to Goethe's local API. Without HARNESS, detects installed supported harnesses and prints their version and connection status.
+
+Creates one scoped, revocable, non-admin API key limited to the approved serving models and adds dedicated Goethe-owned entries to the harness's config file (`~/.config/opencode/opencode.json` or `.jsonc`, `~/.pi/agent/models.json`, `~/.grok/config.toml`, or `~/.hermes/config.yaml`) without modifying existing providers, logins, comments or default model. The key is stored owner-only (`0600`) where each harness reads credentials itself, so starting the harness normally needs no exported variable or config edit: OpenCode reads `<goethe_home>/harnesses/opencode.key` through `{file:...}`, Pi runs `cat <goethe_home>/harnesses/pi.key` through the `!command` form of `apiKey`, Grok Build runs `cat <goethe_home>/harnesses/grok.key` through `[auth_provider.goethe]`, and Hermes reads `GOETHE_HERMES_API_KEY` from `~/.hermes/.env`. Hermes skips models with served context below 64,000 tokens and refuses to connect if no model qualifies. `goethe disconnect` removes only that key. Reconnecting preserves the approved model scope. Pass `--models` to change it. An unchanged connection reuses its key. A scope change rotates the key. If a provider entry was edited outside Goethe, review it before reconnecting. Claude Code and Codex use `goethe launch` for one session. Supported OpenCode and Hermes versions use native discovery. Reconnect Pi and Grok Build to refresh their static entries.
+
+| Option | Description |
+|---|---|
+| `--models <MODEL>` | Approve these serving model IDs, comma-separated. The first connection defaults to all eligible loaded models. Later connections keep the approved scope unless this flag is supplied. |
+| `--json` | Emit machine-readable JSON without secrets |
+
+### `goethe disconnect <HARNESS>`
+
+Disconnects a connected coding harness (`opencode`, `pi`, `grok` or `hermes`) from Goethe. Revokes its scoped API key, removes only Goethe-owned entries from the harness config file while preserving any later user edits, and deletes Goethe's stored credential for that harness.
+
+| Option | Description |
+|---|---|
+| `--json` | Emit machine-readable JSON |
 
 ### `goethe metrics`
 
@@ -512,6 +532,7 @@ Checks the machine and the setup: GPU and driver, compiler, FFmpeg, Python envir
 | `--yes` | With `--fix`, make every change without asking |
 | `--explain CODE` | Print what an error code means and the next step, e.g. `MODEL_FIT`; the full table is `docs/errors.md` |
 | `--report` | Print a redacted block to paste when asking for help: error codes, versions, GPU, the last 20 errors |
+| `--security` | Run read-only security checks (listener exposure, TLS, IP allowlist, API key scope and expiry, reporting settings, credential file permissions, daemon privilege, `LD_LIBRARY_PATH`, local pack index metadata). Combine with `--json` for machine-readable output. |
 
 ### `goethe update [engine | rollback]`
 
@@ -591,7 +612,7 @@ port = 8443
 
 ## Console
 
-Linking is optional. A node that is not linked never sends heartbeats or analytics to the console, but it still reaches other Goethe services on its own: Hugging Face (`huggingface.co`, or `HF_ENDPOINT`) to download model weights, `pkg.goethe.sh` (or `GOETHE_PKG_URL`/`GOETHE_REGISTRY_URL`) for updates (goethed reads the published `VERSION` at most once a day for the "update available" line), the signed kernel pack index and the packs themselves, the platform's `/api/errors` (see the error rows below), and the platform's `/api/ip` (or `GOETHE_PUBLIC_IP_URL`) to learn its public address when opening the public gateway (`goethe api share`). None of these calls require a link. A linked node's goethed also sends a health snapshot every 10 seconds (the console can set the pace, between 5 and 60 seconds), and right after a model loads or unloads: OS, environment (bare metal, VM, container, cloud), the address scopes it has (no addresses), whether the gateway and the public gateway are open and their ports, GPUs with memory use, installed and loaded models, the node's API key inventory (id, prefix, model scope, expiry; the names are sealed, the raw key never leaves), the finished minutes of the [usage log](#usage-log) the console has not confirmed yet (per model, GPU and host; never per API key, never prompt or reply text), and error rows. It never sends API key secrets, engine keys, prompts, traces, environment variables or command lines. Inference never depends on the console.
+Linking is optional. A node that is not linked never sends heartbeats or analytics to the console, but it still reaches other Goethe services on its own: Hugging Face (`huggingface.co`, or `HF_ENDPOINT`) to download model weights, `pkg.goethe.sh` (or `GOETHE_PKG_URL`/`GOETHE_REGISTRY_URL`) for updates (goethed reads the published `VERSION` at most once a day for the "update available" line), the signed kernel pack index and the packs themselves, the platform's `/api/errors` (see the error rows below), and the platform's `/api/ip` (or `GOETHE_PUBLIC_IP_URL`) to learn its public address when opening the public gateway (`goethe api share`). None of these calls require a link. Linked nodes send snapshots on startup, changes, pending telemetry, and periodic reconciliation. Compatible consoles can negotiate compact presence updates for idle nodes. A full snapshot contains OS, environment (bare metal, VM, container, cloud), the address scopes it has (no addresses), whether the gateway and the public gateway are open and their ports, GPUs with memory use, installed and loaded models, the node's API key inventory (id, prefix, model scope, expiry; the names are sealed, the raw key never leaves), the finished minutes of the [usage log](#usage-log) the console has not confirmed yet (per model, GPU and host; never per API key, never prompt or reply text), and error rows. It never sends API key secrets, engine keys, prompts, traces, environment variables or command lines. Inference never depends on the console.
 
 ### Usage log
 
@@ -629,17 +650,21 @@ Links this node to a workspace. Prints a link and a code, then waits until the l
 | `--lifetime <when>` | How long the login lasts: `never`, or a time such as `12h`, `30d` or `4w`. On a linked node it only changes that |
 | `--platform-url <url>` | Another console URL (default: `GOETHE_PLATFORM_URL`, else `https://goethe.sh`). Must be HTTPS; plain HTTP only for `localhost` and `*.localhost` |
 
-The installer takes the same flags: `curl -fsSL .../install.sh | bash -s -- --authkey msh_ak_...` (or `GOETHE_AUTHKEY=...`); the installer then hands the key to `goethe login` on stdin.
+For the [shell installer](user-guide.md#quick-install), supply an auth key through `GOETHE_AUTHKEY` or `--authkey`. The installer passes it to `goethe login --authkey -` on stdin. Prefer `goethe login --authkey -` after installation when entering a key interactively.
 
 A link pins one person's key, so the console's commands and workspace key are trusted from the start: with a browser login, the approver's; with an auth key, the key of the person who made it, from the pairing they signed when making it. Both are checked on the node before anything is pinned, and `goethe login` prints the fingerprint to compare with the console. An auth key made before pairings existed pins nobody; link again with a new one.
 
 The credentials and the heartbeat state live in `GOETHE_HOME/platform/` (directory 0700, files 0600). Goethe refuses a credentials file or folder other users can read, a symlink, or one you do not own, and says how to fix it; it also refuses a `GOETHE_HOME` that every user can write to (a group-writable one is fine). When the console revokes the node (for example after it is removed there), heartbeats stop and `goethe status` says `Revoked` until the next `goethe login`.
 
-What the heartbeat sends in clear is analytics only: numbers, versions, ids, fixed names (such as `install_channel`: `stable`, `dev` or `local`), product names (OS, CPU, GPU, model ids; a model not from the catalog is marked `custom`), and scrubbed error rows. Counters of the CLI commands run, of API paths, and of the SDK each request came from (`openai-python`, `curl`, `other`...) go with it; the raw User-Agent never leaves the node. The hostname, API key names, network addresses, the gateway's URL, bind address and interface, and GPU UUIDs and PCI bus ids are sealed to the workspace key: only the workspace's members can read them in the console, never Goethe's servers. Linking does not send the hostname either. The node uses a workspace key only when a passkey pinned on it signed it for this workspace, and never goes back to an older version; it keeps the record in `GOETHE_HOME/workspace_key.json` (0600). Until it has one, it sends none of the sealed fields, and a refused key is logged once under `PRIVATE_KEY_UNTRUSTED`. `goethe status` and the other commands still show everything on the machine itself.
+The heartbeat's readable fields include numbers, versions, ids, fixed names (such as `install_channel`: `stable`, `dev` or `local`), product names (OS, CPU, GPU, model ids; a model not from the catalog is marked `custom`), and scrubbed error rows. Counters of the CLI commands run, of API paths, and of the SDK each request came from (`openai-python`, `curl`, `other`...) go with it; the raw User-Agent never leaves the node. The hostname, API key names, network addresses, the gateway's URL, bind address and interface, and GPU UUIDs and PCI bus ids are sealed to the workspace key: workspace members can read them in the console. Goethe's servers receive ciphertext for those fields. Linking does not send the hostname either. The node uses a workspace key only when a passkey pinned on it signed it for this workspace, and never goes back to an older version; it keeps the record in `GOETHE_HOME/workspace_key.json` (0600). Until it has one, it sends none of the sealed fields, and a refused key is logged once under `PRIVATE_KEY_UNTRUSTED`. `goethe status` and the other commands still show everything on the machine itself.
 
-Error rows are `{t, code, v, component, detail}`: a fixed code (such as `MODEL_DOWNLOAD`, `ENGINE_EXIT` when an engine ends without being asked, `CRASH_PANIC` when goethe or goethed panics, `CRASH_RESTART` when goethed starts after an unclean stop, `DOCTOR_<CHECK>` for each failed or warned `goethe doctor` check), the Goethe version, the part that failed (`cli`, `daemon`, `engine`, `doctor`, `install`, `remote`, `link`...) and one detail line that Goethe can read to fix the product. The detail is scrubbed on the node before it is written to `GOETHE_HOME/errors.log`: IP and MAC addresses, the hostname, the user name and home directory, paths (only a goethe source file's name stays), URLs (scheme only), emails and anything shaped like a token or key become placeholders, and it is cut to 500 characters. The same row is written at most once an hour (a doctor finding once a day), and the log keeps at most 64 KB. A linked node sends its rows with the heartbeat. Any other machine, and the installer when it fails, sends them to the platform's public `/api/errors`: only the rows above, the OS (`linux`, `macos` or `wsl`) and the CPU arch; no hostname, node id, account or any other id, and Goethe keeps only a daily count of each distinct row. `GOETHE_NO_ERROR_REPORTS=1` turns that off; the rows are still written to `errors.log`.
+Workspace API keys (`goethe_ck_`, made in the console) work on every node of the workspace, also when Goethe's servers are down: each heartbeat reply carries the workspace's keys as records signed by an owner's or admin's passkey, and the node keeps those a passkey pinned on it signed, with the node's cluster, in `state.db`. The gateway takes a `goethe_ck_` key by its hash when it has not expired, is for every cluster or this node's, allows the model, and stays within its requests per minute on this node. A key that drops out of the list is revoked on the node for good. Requests forwarded by the Layer 7 router are checked on the node with the client's key. The router receives that credential in transit and omits it from request analytics. A refused request (`401`, `403` for a model the key may not use or a workspace key for another cluster, `429`) never reaches an engine. Keys made with `goethe api keys` show in the console with their prefix and can be revoked from it; a console command on something changed on the machine since (a key already revoked, a model already unloaded) is refused with the node's code (`REMOTE_ARGS`), never retried. Every linked node holds the platform connection the console names.
 
-Workspace API keys (`goethe_ck_`, made in the console) work on every node of the workspace, also when Goethe's servers are down: each heartbeat reply carries the workspace's keys as records signed by an owner's or admin's passkey, and the node keeps those a passkey pinned on it signed, with the node's cluster, in `state.db`. The gateway takes a `goethe_ck_` key by its hash when it has not expired, is for every cluster or this node's, allows the model, and stays within its requests per minute on this node. A key that drops out of the list is revoked on the node for good. Requests the console's router forwards to this node are checked the same way, with the client's own key: Goethe's servers hold no API keys. A refused request (`401`, `403` for a model the key may not use or a workspace key for another cluster, `429`) never reaches an engine. Keys made with `goethe api keys` show in the console with their prefix and can be revoked from it; a console command on something changed on the machine since (a key already revoked, a model already unloaded) is refused with the node's code (`REMOTE_ARGS`), never retried. Every linked node holds the platform connection the console names.
+### Error reporting
+
+The local `GOETHE_HOME/errors.log` records a timestamp, error code, version, component, and scrubbed detail. It is capped at 64 KB. Detail is limited to 500 characters. The CLI and daemon scrub details using the shared redactor. The shell installer uses a shorter scrubbed detail line.
+
+Linked nodes send pending errors with their heartbeat. Only error codes and allowlisted metadata are uploaded. Free-text detail stays in the local log. Unlinked nodes and the shell installer send error rows, OS, and CPU architecture to the public `/api/errors` endpoint, which stores aggregate daily counts. Set `GOETHE_NO_ERROR_REPORTS=1` (in the environment or `GOETHE_HOME/goethe.env`) to disable error uploads across the installer, unlinked processes, and linked node heartbeats. Local logging continues. To stop console heartbeats entirely, use `goethe logout`. See the [security guide](security.md) for what each path sends and retains.
 
 ### `goethe logout`
 

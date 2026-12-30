@@ -573,6 +573,8 @@ mod tests {
             ("goethe unload", Action("model.unload")),
             ("goethe run", Never(INTERACTIVE)),
             ("goethe launch", Never(INTERACTIVE)),
+            ("goethe connect", Never(INTERACTIVE)),
+            ("goethe disconnect", Never(INTERACTIVE)),
             ("goethe models", Action("models.catalog")),
             ("goethe models recommend", Planned("models.read")),
             ("goethe models scan", Planned("models.scan")),

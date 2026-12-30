@@ -79,7 +79,9 @@ pub(crate) fn exact_installed(id: &str, installed: &[String], aliases: &[(String
 pub(crate) fn quant_suffix(query: &str) -> (String, Option<String>) {
     // `model:QUANT` (Hugging Face style): the model, and the quant after the last ':'; a folder named with a ':' stays whole.
     match query.rsplit_once(':') {
-        Some((m, q)) if !std::path::Path::new(query).is_dir() => (m.to_string(), Some(q.to_string()).filter(|q| !q.is_empty())),
+        Some((m, q)) if !std::path::Path::new(query).is_dir() => {
+            (m.to_string(), Some(q.to_string()).filter(|q| !q.is_empty()))
+        }
         _ => (query.to_string(), None),
     }
 }
@@ -116,7 +118,9 @@ pub(crate) fn do_alias(a: AliasArgs) -> Result<(), String> {
             let model = if attached { model } else { installed_id(&model, true, false) };
             alias::set(&alias, &model).map(|()| println!("Alias {alias} now points to {model}"))
         }
-        Some(AliasCommands::Remove { aliases }) => each(aliases, |x| alias::remove(&x).map(|()| println!("Removed alias {x}"))),
+        Some(AliasCommands::Remove { aliases }) => each(aliases, |x| {
+            alias::remove(&x).map(|()| println!("Removed alias {x}"))
+        }),
         None => alias::list().map(|rows| print!("{}", alias_text(&rows))),
     }
 }
@@ -245,7 +249,10 @@ pub(crate) fn unload_counts(model_id: Option<&str>) -> (i64, i64) {
     let Ok(con) = db::open(&home) else {
         return (0, 0);
     };
-    let count = |sql: &str| con.query_row(sql, [model_id], |r| r.get::<_, i64>(0)).unwrap_or(0);
+    let count = |sql: &str| {
+        con.query_row(sql, [model_id], |r| r.get::<_, i64>(0))
+            .unwrap_or(0)
+    };
     let only = "(?1 IS NULL OR model_id = ?1)";
     let live = count(&format!(
         "SELECT COUNT(*) FROM loaded_instances WHERE status IN ('STARTING', 'RUNNING', 'RESTARTING') AND {only}"
@@ -377,6 +384,122 @@ pub(crate) fn do_ps(json: bool) -> Result<(), String> {
         println!("{}", Value::Array(rows));
     } else {
         print_ps_table(&rows);
+    }
+    Ok(())
+}
+
+pub(crate) fn do_connect(
+    harness_name: Option<String>,
+    models: Vec<String>,
+    json: bool,
+) -> Result<(), String> {
+    use goethe_core::harness::{self, Harness};
+    let home = goethe_home();
+    let Some(name) = harness_name else {
+        let detected = harness::detect_all(&home);
+        if json {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&detected).map_err(|e| e.to_string())?
+            );
+            return Ok(());
+        }
+        if detected.is_empty() {
+            println!("No supported persistent harness is installed.");
+        } else {
+            println!("Installed harnesses:");
+        }
+        for d in &detected {
+            println!("  {:<10} {:<12} {}", d.harness, d.name, d.detail);
+        }
+        if !detected.is_empty() {
+            println!("Connect with goethe connect <harness>");
+        }
+        for agent in ["claude", "codex"] {
+            if goethe_core::launch::on_path(agent) {
+                println!("Start a single session with goethe launch {agent}");
+            }
+        }
+        return Ok(());
+    };
+    let h = Harness::parse(&name)?;
+    let user_home = std::env::var_os("HOME")
+        .map(std::path::PathBuf::from)
+        .ok_or("HOME is not set")?;
+    let req = if models.is_empty() {
+        None
+    } else {
+        Some(models.as_slice())
+    };
+    let out = harness::connect(&home, &user_home, h, req)?;
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&out).map_err(|e| e.to_string())?
+        );
+        return Ok(());
+    }
+    println!(
+        "Connected {} (v{}) to {}",
+        h.display_name(),
+        out.version,
+        out.endpoint
+    );
+    println!(
+        "  Key ID:  {} ({})",
+        out.key_id,
+        if out.reused_key { "reused" } else { "created" }
+    );
+    println!("  Models:  {}", out.models.join(", "));
+    for s in &out.skipped_models {
+        println!(
+            "  Skipped: {} (context {} < minimum {} for {})",
+            s.model,
+            s.context,
+            s.min_context,
+            h.display_name()
+        );
+    }
+    println!("  Config:  {}", out.config_path);
+    println!("  Creds:   {}", out.cred_path);
+    Ok(())
+}
+
+pub(crate) fn do_disconnect(harness_name: String, json: bool) -> Result<(), String> {
+    use goethe_core::harness::{self, Harness};
+    let home = goethe_home();
+    let user_home = std::env::var_os("HOME")
+        .map(std::path::PathBuf::from)
+        .ok_or("HOME is not set")?;
+    let h = Harness::parse(&harness_name)?;
+    let out = harness::disconnect(&home, &user_home, h)?;
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&out).map_err(|e| e.to_string())?
+        );
+        return Ok(());
+    }
+    if out.key_id.is_empty() {
+        println!("{} is already disconnected", h.display_name());
+        return Ok(());
+    }
+    println!(
+        "Disconnected {} (key {} {})",
+        h.display_name(),
+        out.key_id,
+        if out.key_revoked {
+            "revoked"
+        } else {
+            "already absent"
+        }
+    );
+    println!("  Config:  {}", out.config_path);
+    if !out.removed_entries.is_empty() {
+        println!("  Removed: {}", out.removed_entries.join(", "));
+    }
+    if !out.preserved_entries.is_empty() {
+        println!("  Preserved edited entries: {}", out.preserved_entries.join(", "));
     }
     Ok(())
 }

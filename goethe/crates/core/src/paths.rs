@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 
 pub const HOME_MARKER: &str = ".goethe-home";
-const ENV_FILE_KEYS: [&str; 3] = ["GOETHE_PKG_URL", "GOETHE_REGISTRY_URL", "GOETHE_PKG_TOKEN"];
+const ENV_FILE_KEYS: [&str; 4] = ["GOETHE_PKG_URL", "GOETHE_REGISTRY_URL", "GOETHE_PKG_TOKEN", "GOETHE_NO_ERROR_REPORTS"];
 
 pub fn image() -> Option<String> {
     // The release this goethe was installed with when it runs in the container image (GOETHE_IMAGE is set there, nowhere else).
@@ -47,9 +47,14 @@ fn home_of_binary(exe: &Path) -> Option<PathBuf> {
 }
 
 pub fn setting(key: &str) -> Option<String> {
-    // Process env first, then GOETHE_HOME/goethe.env for the installer's package and registry keys.
+    // Process env first, then GOETHE_HOME/goethe.env for the allowed keys.
+    setting_in(&goethe_home(), key)
+}
+
+pub fn setting_in(home: &Path, key: &str) -> Option<String> {
+    // Process env first, then <home>/goethe.env for the allowed keys.
     let from_env = std::env::var(key).ok().filter(|v| !v.is_empty());
-    let file = || std::fs::read_to_string(goethe_home().join("goethe.env")).unwrap_or_default();
+    let file = || std::fs::read_to_string(home.join("goethe.env")).unwrap_or_default();
     from_env.or_else(|| ENV_FILE_KEYS.contains(&key).then(|| parse_env_file(&file()).remove(key)).flatten())
 }
 
@@ -392,6 +397,40 @@ mod tests {
         std::fs::write(h.path().join("AGENTS.md"), "old").unwrap();
         super::ensure_layout(h.path()).unwrap();
         assert_eq!(std::fs::read_to_string(h.path().join("AGENTS.md")).unwrap(), super::AGENTS_MD);
-        assert!(super::AGENTS_MD.contains("GOETHE_NO_ERROR_REPORTS") && AGENTS_MD.contains("end-to-end encrypted"));
+        let error_report_opt_out = format!("`{}=1`", crate::errcode::REPORTS_OFF);
+        assert!(super::AGENTS_MD.contains(&error_report_opt_out) && AGENTS_MD.contains("end-to-end encrypted"));
+        assert!(!super::AGENTS_MD.contains("Prompts, replies and weights stay on this machine"));
+        assert!(include_str!("../../../../docs/security.md").contains(&error_report_opt_out));
+    }
+
+    #[test]
+    fn documented_defaults_match_code() {
+        let security = include_str!("../../../../docs/security.md");
+        let cli = include_str!("../../../../docs/cli.md");
+        let guide = include_str!("../../../../docs/user-guide.md");
+        let traces = include_str!("../../../../docs/traces.md");
+        let readme = include_str!("../../../../README.md");
+        let opt_out = format!("`{}=1`", crate::errcode::REPORTS_OFF);
+        assert!(security.contains(&opt_out) && cli.contains(&opt_out));
+        assert!(security.contains("PRIVATE_KEY_UNTRUSTED") && super::AGENTS_MD.contains("PRIVATE_KEY_UNTRUSTED"));
+        let min_keep = format!("{} hours", crate::usage_log::MINUTE_KEEP_S / 3600);
+        let hour_keep = format!("{} days", crate::usage_log::HOUR_KEEP_S / 86400);
+        assert!(security.contains(&min_keep) && security.contains(&hour_keep));
+        let max_kb = format!("{} KB", crate::errcode::MAX_BYTES / 1024);
+        let max_chars = format!("{} characters", crate::scrub::MAX_CHARS);
+        assert!(security.contains(&max_kb) && cli.contains(&max_kb));
+        assert!(security.contains(&max_chars) && cli.contains(&max_chars));
+        let trace_gb = format!("{} GB", crate::trace::DEFAULT_MAX_GB as u64);
+        assert!(security.contains(&trace_gb) && traces.contains(&trace_gb));
+        for action in crate::client::exec::actions() {
+            assert!(security.contains(&format!("`{action}`")), "docs/security.md missing action {action}");
+        }
+        for doc in [security, cli, guide] {
+            assert!(doc.contains("`auto_map`") && doc.contains("`--trust-remote-code`"));
+        }
+        assert!(guide.contains("other platforms such as AMD ROCm later"));
+        for doc in [readme, guide, super::AGENTS_MD] {
+            assert!(!doc.contains("Prompts, replies and weights stay on"));
+        }
     }
 }

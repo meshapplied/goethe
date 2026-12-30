@@ -212,6 +212,37 @@ class Matrix(unittest.TestCase):
             self.assertIn("full log: ", r.out + r.err)
             self.assertLessEqual(r.lines, 4, r.out + r.err)
 
+    def test_preflight_validates_the_selected_revision_and_local_files(self) -> None:
+        """A missing shard is refused before transfer and offline previews use the installed files."""
+        with self.cell() as c:
+            repo = "e2e/plain-gguf"
+            preview = c.run("install", repo, "--dry-run")
+            clean(self, preview)
+            self.assertIn("llama.cpp", preview.out)
+            self.assertIn("aaaaaaaaaaaa", preview.out)
+            self.assertFalse(self.fetched(repo))
+            offline = {"HF_HUB_OFFLINE": "1"}
+            self.assertNotEqual(c.run("install", repo, "--dry-run", env=offline).code, 0)
+            clean(self, c.run("install", repo, "--yes"))
+            cached = c.run("install", repo, "--dry-run", env=offline)
+            clean(self, cached)
+            self.assertIn("llama.cpp", cached.out)
+            empty = c.home / "empty"
+            empty.mkdir()
+            clean(self, c.run("install", str(empty), "--dry-run"), ok=False)
+
+            repo = "e2e/packed"
+            files = self.world.repos[repo].files
+            index = "model.safetensors.index.json"
+            files[index] = json.dumps({"weight_map": {"layer": "missing.safetensors"}}).encode()
+            try:
+                refused = c.run("install", repo, "--engine", "sglang", "--yes")
+                clean(self, refused, ok=False)
+                self.assertIn("missing.safetensors", refused.err + refused.out)
+                self.assertFalse(self.fetched(repo))
+            finally:
+                del files[index]
+
     def test_ctrl_c_stops_the_downloader_and_the_rerun_finishes(self) -> None:
         with self.cell() as c:
             r = c.run("install", "e2e/slow-gguf", "--yes", interrupt_after=1.5)

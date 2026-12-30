@@ -7,17 +7,16 @@ mod complete;
 mod container;
 mod help;
 mod spec;
+use clap::{CommandFactory, Parser, Subcommand};
 use cli::*;
 use cmd::{api::*, model::*, settings::*, system::*};
-use help::*;
-use clap::{CommandFactory, Parser, Subcommand};
-use spec::{ArgMeta, CmdMeta, Fact::{Daemon, Gpu, Installed, Key, Loaded}};
 use goethe_core::alias;
 use goethe_core::config::{self, ConfigOpts};
 use goethe_core::db;
 use goethe_core::gpu_policy;
 use goethe_core::hw;
 use goethe_core::install::{self, InstallOpts};
+use goethe_core::learn;
 use goethe_core::models;
 use goethe_core::nginx;
 use goethe_core::paths::{ensure_layout, goethe_home, validate_model_id};
@@ -26,9 +25,13 @@ use goethe_core::rpc;
 use goethe_core::security;
 use goethe_core::settings::{self, Settings, Source};
 use goethe_core::shutdown;
-use goethe_core::learn;
 use goethe_core::trace;
+use help::*;
 use serde_json::{json, Value};
+use spec::{
+    ArgMeta, CmdMeta,
+    Fact::{Daemon, Gpu, Installed, Key, Loaded},
+};
 
 use goethe_core::chooser::{CTX_MAX, MAX_CONC};
 
@@ -122,8 +125,10 @@ fn main() {
         print_version();
         return;
     }
-    if let Some(name) = matches.subcommand_name() {
-        goethe_core::features::command(&goethe_core::paths::goethe_home(), name);
+    if !matches!(cli.command, Commands::Doctor { security: true, .. }) {
+        if let Some(name) = matches.subcommand_name() {
+            goethe_core::features::command(&goethe_core::paths::goethe_home(), name);
+        }
     }
     goethe_core::step::set_verbose(cli.verbose);
     goethe_core::step::begin(&goethe_core::paths::goethe_home(), args.iter().skip(1).find(|a| !a.starts_with('-')).map_or("goethe", String::as_str));
@@ -137,12 +142,16 @@ fn main() {
         Commands::Container { check } => std::process::exit(container::run(check)),
         Commands::Start => goethe_core::menu::start(),
         Commands::Up { no_boot } => do_up(!no_boot),
-        Commands::Down { keep_engines: false } => shutdown::run_down(),
-        Commands::Down { keep_engines: true } => goethe_core::service::stop_keeping_engines().map(|(before, kept)| {
-            if before > 0 {
-                println!("{}", goethe_core::service::kept_text(before, kept));
-            }
-        }),
+        Commands::Down {
+            keep_engines: false,
+        } => shutdown::run_down(),
+        Commands::Down { keep_engines: true } => {
+            goethe_core::service::stop_keeping_engines().map(|(before, kept)| {
+                if before > 0 {
+                    println!("{}", goethe_core::service::kept_text(before, kept));
+                }
+            })
+        }
         Commands::Status => do_status(),
         Commands::Metrics => goethe_core::menu::metrics(),
         Commands::Ps { json } => do_ps(json),
@@ -161,6 +170,7 @@ fn main() {
             copy,
             fallback,
             engine,
+            dry_run,
             extra,
         } => {
             if hf_token {
@@ -199,6 +209,7 @@ fn main() {
                 quant,
                 fallback,
                 engine,
+                dry_run,
             })
         }
         Commands::Remove { model, yes, force, traces } => {
@@ -272,12 +283,39 @@ fn main() {
         }
         Commands::Unload { model, all, force } => match (model.is_empty(), all) {
             (true, _) => do_unload(None, force),
-            _ => each(model, |id| do_unload(Some(&installed_id(&id, false, false)), force)),
+            _ => each(model, |id| {
+                do_unload(Some(&installed_id(&id, false, false)), force)
+            }),
         },
-        Commands::Attach { name, url } => goethe_core::attach::attach(&goethe_home(), &name, &url).map(|text| print!("{text}")),
-        Commands::Detach { name } => goethe_core::attach::detach(&goethe_home(), &name).map(|ids| println!("Detached {name}: {}", ids.join(", "))),
-        Commands::Launch { words, keep_agent_traffic, rest } => do_launch(words, keep_agent_traffic, rest),
-        Commands::Run { args, keep, plain, thinking } => goethe_core::run::run(&args, goethe_core::run::Opts { keep, plain, thinking }),
+        Commands::Attach { name, url } => {
+            goethe_core::attach::attach(&goethe_home(), &name, &url).map(|text| print!("{text}"))
+        }
+        Commands::Detach { name } => goethe_core::attach::detach(&goethe_home(), &name)
+            .map(|ids| println!("Detached {name}: {}", ids.join(", "))),
+        Commands::Launch {
+            words,
+            keep_agent_traffic,
+            rest,
+        } => do_launch(words, keep_agent_traffic, rest),
+        Commands::Connect {
+            harness,
+            models,
+            json,
+        } => do_connect(harness, models, json),
+        Commands::Disconnect { harness, json } => do_disconnect(harness, json),
+        Commands::Run {
+            args,
+            keep,
+            plain,
+            thinking,
+        } => goethe_core::run::run(
+            &args,
+            goethe_core::run::Opts {
+                keep,
+                plain,
+                thinking,
+            },
+        ),
         Commands::Models {
             json,
             installed,
@@ -291,8 +329,14 @@ fn main() {
         Commands::Logs { target, follow, lines } => {
             let target = target.join(" ");
             match target.as_str() {
-                "goethed" | "daemon" => goethe_core::logs::run_logs(goethe_core::logs::LogTarget::Daemon, follow, lines),
-                "gateway" => goethe_core::logs::run_logs(goethe_core::logs::LogTarget::Gateway, follow, lines),
+                "goethed" | "daemon" => {
+                    goethe_core::logs::run_logs(goethe_core::logs::LogTarget::Daemon, follow, lines)
+                }
+                "gateway" => goethe_core::logs::run_logs(
+                    goethe_core::logs::LogTarget::Gateway,
+                    follow,
+                    lines,
+                ),
                 t => {
                     let t = if t.starts_with("inst-") { t.to_string() } else { installed_id(t, false, false) };
                     goethe_core::logs::run_logs(goethe_core::logs::LogTarget::Model(&t), follow, lines)
@@ -300,23 +344,45 @@ fn main() {
             }
         }
         Commands::Api { json, cmd: None } => do_api(json),
-        Commands::Api { cmd: Some(ApiCommands::Keys(k)), .. } => do_keys(k),
-        Commands::Api { cmd: Some(ApiCommands::Expose(e)), .. } => do_expose(e),
-        Commands::Api { cmd: Some(ApiCommands::Allow(a)), .. } => do_allow(a),
-        Commands::Api { cmd: Some(ApiCommands::Domain(DomainArgs { cmd })), .. } => match cmd {
-            Some(DomainCommands::Check { domain }) => goethe_core::domain::check(&domain).map(|text| print!("{text}")),
+        Commands::Api {
+            cmd: Some(ApiCommands::Keys(k)),
+            ..
+        } => do_keys(k),
+        Commands::Api {
+            cmd: Some(ApiCommands::Expose(e)),
+            ..
+        } => do_expose(e),
+        Commands::Api {
+            cmd: Some(ApiCommands::Allow(a)),
+            ..
+        } => do_allow(a),
+        Commands::Api {
+            cmd: Some(ApiCommands::Domain(DomainArgs { cmd })),
+            ..
+        } => match cmd {
+            Some(DomainCommands::Check { domain }) => {
+                goethe_core::domain::check(&domain).map(|text| print!("{text}"))
+            }
             None => goethe_core::domain::explain().map(|text| print!("{text}")),
         },
-        Commands::Api { cmd: Some(ApiCommands::Share(ShareArgs { cmd: Some(ShareCommands::Stop { key }), .. })), .. } => do_share("stop", &key, &[], false, None),
         Commands::Api {
-            cmd: Some(ApiCommands::Share(ShareArgs {
-                duration,
-                key,
-                allow,
-                dangerously_allow_all_inbound,
-                port,
-                cmd: None,
-            })),
+            cmd:
+                Some(ApiCommands::Share(ShareArgs {
+                    cmd: Some(ShareCommands::Stop { key }),
+                    ..
+                })),
+            ..
+        } => do_share("stop", &key, &[], false, None),
+        Commands::Api {
+            cmd:
+                Some(ApiCommands::Share(ShareArgs {
+                    duration,
+                    key,
+                    allow,
+                    dangerously_allow_all_inbound,
+                    port,
+                    cmd: None,
+                })),
             ..
         } => do_share(
             duration.as_deref().unwrap_or("status"),
@@ -363,6 +429,11 @@ fn main() {
             println!("{}", goethe_core::doctor::report(&goethe_home()));
             Ok(())
         }
+        Commands::Doctor {
+            security: true,
+            json,
+            ..
+        } => goethe_core::doctor_security::run(&goethe_home(), json),
         Commands::Doctor { snapshot: true, .. } => {
             let snap = goethe_core::snapshot::Collector::new(goethe_core::snapshot::now_rfc3339()).build(&goethe_home(), "interval", None);
             goethe_core::snapshot::encode(&snap).map(|data| println!("{}", String::from_utf8_lossy(&data)))
@@ -395,19 +466,40 @@ fn main() {
                 }
             }
         },
-        Commands::Uninstall { keep_models, yes } => goethe_core::uninstall::run(goethe_core::uninstall::UninstallOpts { keep_models, yes }),
-        Commands::Login { platform_url, authkey, lifetime } => {
+        Commands::Uninstall { keep_models, yes } => {
+            goethe_core::uninstall::run(goethe_core::uninstall::UninstallOpts { keep_models, yes })
+        }
+        Commands::Login {
+            platform_url,
+            authkey,
+            lifetime,
+        } => {
             let linked = goethe_core::client::login::is_linked(&goethe_home());
             let login = if linked && lifetime.is_some() { Ok(()) } else { goethe_core::client::login::login(platform_url.as_deref(), authkey.as_deref()) };
             match (login, lifetime) {
-                (Ok(()), Some(l)) if goethe_core::client::login::is_linked(&goethe_home()) => goethe_core::client::login::token_lifetime(&l),
+                (Ok(()), Some(l)) if goethe_core::client::login::is_linked(&goethe_home()) => {
+                    goethe_core::client::login::token_lifetime(&l)
+                }
                 (r, _) => r,
             }
         }
         Commands::Logout => goethe_core::client::login::logout(),
         Commands::Remote { cmd } => do_remote(cmd),
-        Commands::Setup { pkg_url, from, keep_file_url, platform_url, no_link, allow_downgrade } => goethe_core::setup::run(goethe_core::setup::Opts {
-            pkg: pkg_url.or_else(|| std::env::var("GOETHE_PKG_URL").ok().filter(|v| !v.is_empty())).unwrap_or_else(|| goethe_core::setup::DEFAULT_PKG_URL.to_string()),
+        Commands::Setup {
+            pkg_url,
+            from,
+            keep_file_url,
+            platform_url,
+            no_link,
+            allow_downgrade,
+        } => goethe_core::setup::run(goethe_core::setup::Opts {
+            pkg: pkg_url
+                .or_else(|| {
+                    std::env::var("GOETHE_PKG_URL")
+                        .ok()
+                        .filter(|v| !v.is_empty())
+                })
+                .unwrap_or_else(|| goethe_core::setup::DEFAULT_PKG_URL.to_string()),
             from,
             keep_file_url,
             platform_url,
@@ -439,7 +531,12 @@ fn main() {
         record_uncoded(&args, msg);
     }
     if goethe_core::errcode::recorded() {
-        goethe_core::errcode::report_unlinked(&goethe_home());
+        let home = goethe_home();
+        if goethe_core::client::login::is_linked(&home) {
+            goethe_core::client::link::poke_daemon();
+        } else {
+            goethe_core::errcode::report_unlinked(&home);
+        }
     }
     if let Err(msg) = result {
         fail(msg)
