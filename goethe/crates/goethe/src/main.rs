@@ -122,8 +122,10 @@ fn main() {
         print_version();
         return;
     }
-    if let Some(name) = matches.subcommand_name() {
-        goethe_core::features::command(&goethe_core::paths::goethe_home(), name);
+    if !matches!(cli.command, Commands::Doctor { security: true, .. }) {
+        if let Some(name) = matches.subcommand_name() {
+            goethe_core::features::command(&goethe_core::paths::goethe_home(), name);
+        }
     }
     goethe_core::step::set_verbose(cli.verbose);
     goethe_core::step::begin(&goethe_core::paths::goethe_home(), args.iter().skip(1).find(|a| !a.starts_with('-')).map_or("goethe", String::as_str));
@@ -738,4 +740,5 @@ mod tests {
         let renewed = key_secret_stdout(token, "a1b2c3d4e5f6", "ops", false, true);
         assert!(renewed.starts_with("New secret for ops (id a1b2c3d4e5f6):") && renewed.contains("old secret no longer works"), "{renewed}");
     }
+
 }

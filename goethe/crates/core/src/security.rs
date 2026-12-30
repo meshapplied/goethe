@@ -177,14 +177,21 @@ pub struct ResolvedKey {
 
 pub fn key_expired(expires_at: &Option<String>) -> bool {
     // A node key expires after its day (YYYY-MM-DD); a workspace key at its second (RFC 3339).
-    let Some(raw) = expires_at.as_ref().filter(|s| !s.is_empty()) else {
+    key_expired_at(expires_at, chrono::Utc::now().timestamp())
+}
+
+pub fn key_expired_at(expires_at: &Option<String>, now_unix: i64) -> bool {
+    // Deterministic expiry check at now_unix for both RFC 3339 instants and YYYY-MM-DD calendar dates.
+    let Some(raw) = expires_at.as_ref().map(|s| s.trim()).filter(|s| !s.is_empty()) else {
         return false;
     };
     if let Ok(t) = chrono::DateTime::parse_from_rfc3339(raw) {
-        return chrono::Utc::now() >= t;
+        return now_unix >= t.timestamp();
     }
-    let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
-    today.as_str() > raw.as_str()
+    let today = chrono::DateTime::from_timestamp(now_unix, 0)
+        .map(|d| d.format("%Y-%m-%d").to_string())
+        .unwrap_or_default();
+    today.as_str() > raw
 }
 
 pub fn model_allowed(scope: &Option<String>, model: &str) -> bool {
