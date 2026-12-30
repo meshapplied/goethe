@@ -210,7 +210,7 @@ impl Collector {
                     started_at: self.daemon_started_at.clone(),
                     gateway_running,
                 },
-                install_channel: install_channel(&crate::update::pkg_base_url(), env!("CARGO_PKG_VERSION"), cfg!(debug_assertions)).to_string(),
+                install_channel: install_channel(&crate::update::pkg_base_url_in(home), env!("CARGO_PKG_VERSION"), cfg!(debug_assertions)).to_string(),
                 cpu_class: host.map(|h| clean_text(&h.cpu.model, 128)).filter(|m| !m.is_empty()),
                 driver: host.and_then(|h| h.nvidia_driver.as_deref()).map(|v| clean_text(v, 32)).filter(|v| !v.is_empty()),
                 cuda: host.and_then(|h| h.cuda_driver.as_deref()).map(|v| clean_text(v, 32)).filter(|v| !v.is_empty()),
@@ -764,7 +764,7 @@ mod tests {
         assert_eq!(node, s.node_private);
         assert!(node.gateway.url.starts_with("http://127.0.0.1:"), "a loopback gateway is plain HTTP: {}", node.gateway.url);
         assert_eq!((node.hostname, node.apis.len(), node.apis[0].name.as_str()), (crate::client::link::hostname(), 1, "app"), "names travel sealed");
-        assert_eq!(v["errors"][0]["detail"], "engine exited on <ip> in <path>", "errors are class A, scrubbed again when sent");
+        assert_eq!(v["errors"][0]["detail"], "", "free-text error detail stays local and is not uploaded");
         let text = serde_json::to_string(&v).unwrap();
         for gone in ["\"hostname\"", "\"uuid\"", "\"pci_bus_id\"", "\"public_ip\"", "\"addresses\"", "\"bind\"", "\"url\"", "10.1.2.3"] {
             assert!(!text.contains(gone), "{gone} in clear: {text}");
@@ -877,7 +877,8 @@ mod tests {
         for key in ["install_channel", "cpu_class", "driver", "cuda"] {
             assert!(v["node"].get(key).is_some(), "node.{key}");
         }
-        assert_eq!(v["node"]["install_channel"], "local", "a test build");
+        let expected_channel = install_channel(&crate::update::pkg_base_url_in(&home), env!("CARGO_PKG_VERSION"), cfg!(debug_assertions));
+        assert_eq!(v["node"]["install_channel"], expected_channel, "channel matches active build profile and isolated home");
         let gw = &v["network"]["gateway"];
         assert!(gw["port"].is_u64() && gw["waiting"].is_boolean() && gw.get("public").is_some(), "{gw}");
         let network_keys: Vec<&String> = v["network"].as_object().unwrap().keys().collect();

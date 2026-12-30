@@ -321,7 +321,11 @@ fn engine_compare(recorded: Option<String>, file_sha: Option<&str>, published: &
 pub const DEFAULT_PKG_URL: &str = "https://pkg.goethe.sh";
 
 pub fn pkg_base_url() -> String {
-    crate::paths::setting("GOETHE_PKG_URL")
+    pkg_base_url_in(&crate::paths::goethe_home())
+}
+
+pub fn pkg_base_url_in(home: &Path) -> String {
+    crate::paths::setting_in(home, "GOETHE_PKG_URL")
         .unwrap_or_else(|| DEFAULT_PKG_URL.to_string())
         .trim_end_matches('/')
         .to_string()

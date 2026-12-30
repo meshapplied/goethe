@@ -4,6 +4,8 @@ use crate::client::link::{self, PlatformState};
 use crate::client::api::{ApiError, Client};
 use crate::snapshot::{self, Collector};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 pub const INTERVAL: Duration = Duration::from_secs(10);
@@ -39,6 +41,7 @@ pub struct Worker {
     last_state_sig: Option<u64>,
     server_interval: Option<u64>,
     stream_url: Option<String>,
+    stream_live: Option<Arc<AtomicBool>>,
     last_note: Option<String>,
     refused_key: Option<u64>,
     install_key: crate::client::install_key::Registrar,
@@ -46,6 +49,16 @@ pub struct Worker {
 }
 
 impl Worker {
+    #[cfg(test)]
+    fn with_stream_live(mut self, flag: Arc<AtomicBool>) -> Worker {
+        self.stream_live = Some(flag);
+        self
+    }
+
+    fn is_stream_live(&self) -> bool {
+        self.stream_live.as_ref().map_or_else(crate::client::connect::is_live, |f| f.load(Ordering::Acquire))
+    }
+
     pub fn stream_url(&self) -> Option<&str> {
         // The platform the console told this node to dial, as of the last accepted heartbeat.
         self.stream_url.as_deref()
@@ -57,7 +70,7 @@ impl Worker {
             .map(|d| d.as_nanos() as u64)
             .unwrap_or(1)
             ^ ((std::process::id() as u64) << 32);
-        Worker { home, collector, client: None, failures: 0, last_loaded: None, last_state_sig: None, server_interval: None, stream_url: None, last_note: None, refused_key: None, install_key: Default::default(), seed: seed | 1 }
+        Worker { home, collector, client: None, failures: 0, last_loaded: None, last_state_sig: None, server_interval: None, stream_url: None, stream_live: None, last_note: None, refused_key: None, install_key: Default::default(), seed: seed | 1 }
     }
 
     pub fn step(&mut self, reason: Reason) -> (Outcome, Duration) {
@@ -226,7 +239,7 @@ impl Worker {
 
     fn next_interval(&mut self, idle: bool) -> Duration {
         // Server interval within 5 s to 60 s when set; otherwise 60 s lease fallback on idle nodes with a live managed stream, else 10 s, with up to 1 s of jitter either way.
-        let fallback = if idle && self.stream_url.is_some() { IDLE_LEASE_INTERVAL } else { INTERVAL };
+        let fallback = if idle && self.stream_url.is_some() && self.is_stream_live() { IDLE_LEASE_INTERVAL } else { INTERVAL };
         let base = self.server_interval.map(|s| Duration::from_secs(s.clamp(5, 60))).unwrap_or(fallback);
         self.seed ^= self.seed << 13;
         self.seed ^= self.seed >> 7;
@@ -504,20 +517,32 @@ mod tests {
         let m = mock::serve(vec![
             (200, r#"{"ok":true,"stream":{"url":"https://server.goethe.sh"}}"#.into()),
             (200, r#"{"ok":true,"stream":{"url":"https://server.goethe.sh"}}"#.into()),
+            (200, r#"{"ok":true,"stream":{"url":"https://server.goethe.sh"}}"#.into()),
+            (200, r#"{"ok":true,"stream":{"url":"https://server.goethe.sh"}}"#.into()),
             (200, r#"{"ok":true,"stream":{"url":"https://server.goethe.sh"},"interval":15}"#.into()),
         ]);
         let dir = home();
         link(dir.path(), &m.url);
-        let mut w = worker(dir.path());
+        let live = Arc::new(AtomicBool::new(false));
+        let mut w = worker(dir.path()).with_stream_live(live.clone());
         let (out1, next1) = w.step(Reason::Start);
         assert_eq!(out1, Outcome::Sent);
         assert!(next1 <= Duration::from_secs(12), "initial start keeps normal interval: {next1:?}");
         let (out2, next2) = w.step(Reason::Interval);
         assert_eq!(out2, Outcome::Sent);
-        assert!(next2 >= Duration::from_secs(59) && next2 <= Duration::from_secs(61), "idle stream node uses 60s lease fallback: {next2:?}");
+        assert!(next2 <= Duration::from_secs(12), "stream URL without live connection keeps 10s interval: {next2:?}");
+        live.store(true, Ordering::Release);
         let (out3, next3) = w.step(Reason::Interval);
         assert_eq!(out3, Outcome::Sent);
-        assert!(next3 >= Duration::from_secs(14) && next3 <= Duration::from_secs(16), "explicit server interval preserved for compatibility: {next3:?}");
+        assert!(next3 >= Duration::from_secs(59) && next3 <= Duration::from_secs(61), "live stream + idle uses 60s lease fallback: {next3:?}");
+        live.store(false, Ordering::Release);
+        let (out4, next4) = w.step(Reason::Interval);
+        assert_eq!(out4, Outcome::Sent);
+        assert!(next4 <= Duration::from_secs(12), "disconnected stream returns to 10s interval: {next4:?}");
+        live.store(true, Ordering::Release);
+        let (out5, next5) = w.step(Reason::Interval);
+        assert_eq!(out5, Outcome::Sent);
+        assert!(next5 >= Duration::from_secs(14) && next5 <= Duration::from_secs(16), "explicit server interval preserved for compatibility: {next5:?}");
     }
 
     #[test]

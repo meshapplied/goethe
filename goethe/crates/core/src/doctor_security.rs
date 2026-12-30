@@ -3,23 +3,38 @@
 use crate::doctor::Check;
 use rusqlite::{Connection, OpenFlags};
 use std::fs;
+use std::net::Ipv4Addr;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 const PACK_EXPIRY_WARN_DAYS: i64 = 14;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VerifiedPackIndex {
+    pub serial: u64,
+    pub expires: String,
+}
+
+pub enum PackIndexState {
+    Verified(VerifiedPackIndex),
+    Unverified(String),
+    Unavailable,
+}
 
 pub struct SecurityProbe {
     pub now_unix: i64,
     pub daemon_uid: Option<u32>,
     pub ld_library_path_set: bool,
     pub credential_files: Vec<(String, PathBuf)>,
+    pub interface_ip: fn(&str) -> Option<Ipv4Addr>,
+    pub pack_index: Box<dyn Fn(&Path) -> PackIndexState>,
 }
 
 impl SecurityProbe {
     pub fn live(home: &Path) -> SecurityProbe {
         let mut credential_files = vec![
-            ("platform/credentials.json".into(), home.join("platform/credentials.json")),
-            ("certs/server.key".into(), home.join("certs/server.key")),
+            ("platform/credentials".into(), crate::client::link::credentials_path(home)),
+            ("nginx/certs/server.key".into(), crate::nginx::tls_key_path(home)),
             ("goethe.env".into(), home.join("goethe.env")),
         ];
         if let Some(user_home) = std::env::var_os("HOME").map(PathBuf::from) {
@@ -37,6 +52,8 @@ impl SecurityProbe {
             daemon_uid: read_daemon_uid(home),
             ld_library_path_set: std::env::var_os("LD_LIBRARY_PATH").is_some_and(|v| !v.is_empty()),
             credential_files,
+            interface_ip: crate::nginx::interface_ipv4,
+            pack_index: Box::new(verify_local_pack_index),
         }
     }
 }
@@ -53,22 +70,25 @@ pub fn run(home: &Path, json: bool) -> Result<(), String> {
     Ok(())
 }
 
+enum DbState {
+    Missing,
+    Open(Connection),
+    Error,
+}
+
 pub fn security_checks(home: &Path, probe: &SecurityProbe) -> Vec<Check> {
-    let con = open_readonly_db(home);
-    let bind = con.as_ref().and_then(|c| crate::db::setting(c, "public_bind")).map(|v| v.trim().to_string()).filter(|v| !v.is_empty()).unwrap_or_else(|| "127.0.0.1".to_string());
-    let is_loopback = bind.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback());
-    let sharing = crate::public_share::active(home).is_some_and(|s| s.until > probe.now_unix);
-    let exposed = !is_loopback || sharing;
+    let db = open_readonly_db(home);
+    let (listener_check, exposed) = check_listener(home, &db, probe);
     vec![
-        check_listener(&bind, crate::nginx::public_port_u16(home), is_loopback, sharing),
+        listener_check,
         check_tls(home, exposed),
-        check_allowlist(con.as_ref(), exposed),
-        check_api_keys(con.as_ref(), probe.now_unix),
+        check_allowlist(&db, exposed),
+        check_api_keys(&db, probe.now_unix),
         check_reporting(home),
         check_credential_perms(&probe.credential_files),
         check_daemon_privilege(probe.daemon_uid),
         check_ld_library_path(probe.ld_library_path_set),
-        check_pack_index(home, probe.now_unix),
+        check_pack_index(&(probe.pack_index)(home), probe.now_unix),
     ]
 }
 
@@ -76,12 +96,25 @@ fn item(name: &str, status: &str, hint: impl Into<String>) -> Check {
     Check { name: name.into(), status: status.into(), hint: crate::scrub::scrub(&hint.into()) }
 }
 
-fn open_readonly_db(home: &Path) -> Option<Connection> {
+fn open_readonly_db(home: &Path) -> DbState {
     let path = home.join("state.db");
-    if !path.is_file() {
-        return None;
+    if !path.exists() {
+        return DbState::Missing;
     }
-    Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX).ok()
+    let has_wal = home.join("state.db-wal").exists();
+    let opened = if has_wal {
+        Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)
+    } else {
+        let uri = format!("file:{}?mode=ro&immutable=1", path.to_string_lossy());
+        Connection::open_with_flags(uri, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI | OpenFlags::SQLITE_OPEN_NO_MUTEX)
+    };
+    match opened {
+        Ok(con) => match con.query_row("SELECT 1 FROM sqlite_master LIMIT 1", [], |r| r.get::<_, i64>(0)) {
+            Ok(_) | Err(rusqlite::Error::QueryReturnedNoRows) => DbState::Open(con),
+            Err(_) => DbState::Error,
+        },
+        Err(_) => DbState::Error,
+    }
 }
 
 fn read_daemon_uid(home: &Path) -> Option<u32> {
@@ -96,44 +129,127 @@ fn read_daemon_uid(home: &Path) -> Option<u32> {
         .ok()
 }
 
-fn check_listener(bind: &str, port: u16, is_loopback: bool, sharing: bool) -> Check {
+fn verify_local_pack_index(home: &Path) -> PackIndexState {
+    let work = home.join("packs");
+    let (ix, sg) = (work.join("index.json"), work.join("index.sig"));
+    if !ix.is_file() || !sg.is_file() {
+        if work.join("catalog").join("index.json").is_file() {
+            return PackIndexState::Unverified("only unverified catalog index present; verified pack-index metadata unavailable".into());
+        }
+        return PackIndexState::Unavailable;
+    }
+    let python = home.join("py-env/bin/python");
+    if !python.is_file() {
+        return PackIndexState::Unverified("signed pack index present but local verifier (goethe-engine) is unavailable".into());
+    }
+    let last = crate::packs::last_serial(home);
+    let out = std::process::Command::new(python)
+        .args([
+            "-m",
+            "goethe_engine.pack",
+            "index",
+            "verify",
+            "--index",
+            &ix.to_string_lossy(),
+            "--sig",
+            &sg.to_string_lossy(),
+            "--last-serial",
+            &last.to_string(),
+        ])
+        .output();
+    let Ok(out) = out else {
+        return PackIndexState::Unverified("could not execute pack index verifier".into());
+    };
+    if !out.status.success() {
+        return PackIndexState::Unverified("local pack index signature or rollback check failed".into());
+    }
+    let Ok(v) = serde_json::from_slice::<serde_json::Value>(&out.stdout) else {
+        return PackIndexState::Unverified("pack index verifier returned unreadable output".into());
+    };
+    match (v["serial"].as_u64(), v["expires"].as_str()) {
+        (Some(serial), Some(expires)) => PackIndexState::Verified(VerifiedPackIndex { serial, expires: expires.to_string() }),
+        _ => PackIndexState::Unverified("pack index verifier output missing serial or expires".into()),
+    }
+}
+
+fn check_listener(home: &Path, db: &DbState, probe: &SecurityProbe) -> (Check, bool) {
+    let port = crate::nginx::public_port_u16(home);
+    let sharing = crate::public_share::active(home).is_some_and(|s| s.until > probe.now_unix);
+    let con = match db {
+        DbState::Error => return (item("listener", "FAIL", "state.db is unreadable; cannot determine gateway bind exposure"), true),
+        DbState::Missing => None,
+        DbState::Open(c) => Some(c),
+    };
+    if let Some(iface) = con
+        .and_then(|c| crate::db::setting(c, "public_bind_interface"))
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+    {
+        return match (probe.interface_ip)(&iface) {
+            Some(ip) if ip.is_loopback() && !sharing => (item("listener", "OK", format!("loopback interface {iface} ({ip}:{port}), public sharing closed")), false),
+            Some(ip) => (
+                item("listener", "WARN", format!("gateway follows non-loopback interface {iface} ({ip}:{port}); keep IP allowlist tight or run goethe api expose local")),
+                true,
+            ),
+            None => (
+                item("listener", "WARN", format!("gateway follows interface {iface} (waiting for IPv4; will expose on port {port} when up); keep IP allowlist tight or run goethe api expose local")),
+                true,
+            ),
+        };
+    }
+    let bind = con
+        .and_then(|c| crate::db::setting(c, "public_bind"))
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "127.0.0.1".to_string());
+    let is_loopback = bind.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback());
     if !is_loopback {
-        item(
-            "listener",
-            "WARN",
-            format!("gateway binds {bind}:{port} (non-loopback); keep an IP allowlist tight or run goethe api expose --local"),
+        (
+            item("listener", "WARN", format!("gateway binds {bind}:{port} (non-loopback); keep an IP allowlist tight or run goethe api expose local")),
+            true,
         )
     } else if sharing {
-        item("listener", "WARN", format!("loopback bind {bind}:{port} with temporary public sharing active; run goethe api expose --local to close"))
+        (
+            item("listener", "WARN", format!("loopback bind {bind}:{port} with temporary public sharing active; run goethe api expose local to close")),
+            true,
+        )
     } else {
-        item("listener", "OK", format!("loopback only ({bind}:{port}), public sharing closed"))
+        (item("listener", "OK", format!("loopback only ({bind}:{port}), public sharing closed")), false)
     }
 }
 
 fn check_tls(home: &Path, exposed: bool) -> Check {
-    let cert = home.join("certs/server.crt");
-    let key = home.join("certs/server.key");
+    let cert = crate::nginx::tls_cert_path(home);
+    let key = crate::nginx::tls_key_path(home);
     if !exposed {
         return item("tls", "OK", "loopback listener (TLS not required for 127.0.0.1)");
     }
     if !cert.is_file() || !key.is_file() {
-        return item("tls", "FAIL", "exposed listener is missing certs/server.crt or certs/server.key; regenerate gateway TLS certificates");
+        return item("tls", "FAIL", "exposed listener is missing nginx/certs/server.crt or nginx/certs/server.key; regenerate gateway TLS certificates");
     }
     let mode = fs::metadata(&key).map(|m| m.permissions().mode() & 0o777).unwrap_or(0o777);
     if mode & 0o077 != 0 {
-        return item("tls", "WARN", format!("certs/server.key permissions are {mode:04o}; tighten with chmod 600"));
+        return item("tls", "WARN", format!("nginx/certs/server.key permissions are {mode:04o}; tighten with chmod 600"));
     }
     item("tls", "OK", "gateway TLS certificate and private key present with restricted permissions")
 }
 
-fn check_allowlist(con: Option<&Connection>, exposed: bool) -> Check {
-    let cidrs: Vec<String> = con
-        .and_then(|c| {
-            let mut stmt = c.prepare("SELECT cidr FROM ip_allowlist").ok()?;
-            let rows = stmt.query_map([], |r| r.get(0)).ok()?.collect::<Result<Vec<String>, _>>().ok();
-            rows
-        })
-        .unwrap_or_default();
+fn check_allowlist(db: &DbState, exposed: bool) -> Check {
+    let cidrs = match db {
+        DbState::Error => return item("allowlist", "FAIL", "state.db is unreadable; cannot verify IP allowlist"),
+        DbState::Missing => Vec::new(),
+        DbState::Open(con) => {
+            let mut stmt = match con.prepare("SELECT cidr FROM ip_allowlist") {
+                Ok(s) => s,
+                Err(_) => return item("allowlist", "FAIL", "ip_allowlist table is unreadable in state.db"),
+            };
+            let rows = stmt.query_map([], |r| r.get(0)).and_then(|it| it.collect::<Result<Vec<String>, _>>());
+            match rows {
+                Ok(v) => v,
+                Err(_) => return item("allowlist", "FAIL", "failed to read ip_allowlist rows from state.db"),
+            }
+        }
+    };
     if !exposed {
         return item("allowlist", "OK", format!("loopback only ({} allowlist entries stored)", cidrs.len()));
     }
@@ -146,15 +262,23 @@ fn check_allowlist(con: Option<&Connection>, exposed: bool) -> Check {
     item("allowlist", "OK", format!("{} explicit CIDR allowlist entries", cidrs.len()))
 }
 
-fn check_api_keys(con: Option<&Connection>, now_unix: i64) -> Check {
-    let Some(con) = con else {
-        return item("api_keys", "OK", "no local state database yet");
+fn check_api_keys(db: &DbState, now_unix: i64) -> Check {
+    let con = match db {
+        DbState::Error => return item("api_keys", "FAIL", "state.db is unreadable; cannot audit API keys"),
+        DbState::Missing => return item("api_keys", "OK", "no local state database yet"),
+        DbState::Open(c) => c,
     };
-    let rows: Vec<(Option<String>, Option<String>, i64)> = con
-        .prepare("SELECT expires_at, model_scope, is_admin FROM api_keys")
-        .ok()
-        .and_then(|mut s| s.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).ok()?.collect::<Result<Vec<_>, _>>().ok())
-        .unwrap_or_default();
+    let mut stmt = match con.prepare("SELECT expires_at, model_scope, is_admin FROM api_keys") {
+        Ok(s) => s,
+        Err(_) => return item("api_keys", "FAIL", "api_keys table is unreadable in state.db"),
+    };
+    let rows = match stmt
+        .query_map([], |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, i64>(2)?)))
+        .and_then(|it| it.collect::<Result<Vec<_>, _>>())
+    {
+        Ok(v) => v,
+        Err(_) => return item("api_keys", "FAIL", "failed to read api_keys rows from state.db"),
+    };
     if rows.is_empty() {
         return item("api_keys", "OK", "no API keys configured");
     }
@@ -162,11 +286,7 @@ fn check_api_keys(con: Option<&Connection>, now_unix: i64) -> Check {
     let mut unscoped = 0usize;
     let mut expired = 0usize;
     for (exp, scope, is_admin) in &rows {
-        let is_expired = exp
-            .as_deref()
-            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
-            .is_some_and(|dt| dt.timestamp() <= now_unix);
-        if is_expired {
+        if crate::security::key_expired_at(exp, now_unix) {
             expired += 1;
             continue;
         }
@@ -183,7 +303,7 @@ fn check_api_keys(con: Option<&Connection>, now_unix: i64) -> Check {
             "api_keys",
             "WARN",
             format!(
-                "{} total keys ({no_expiry} without expiry, {unscoped} unscoped, {expired} expired); rotate or scope keys with goethe api key",
+                "{} total keys ({no_expiry} without expiry, {unscoped} unscoped, {expired} expired); rotate or scope keys with goethe api keys",
                 rows.len()
             ),
         );
@@ -194,7 +314,11 @@ fn check_api_keys(con: Option<&Connection>, now_unix: i64) -> Check {
 fn check_reporting(home: &Path) -> Check {
     let off = crate::errcode::reports_off_in(home);
     let linked = crate::client::login::is_linked(home);
-    let mode = if off { "error uploads disabled (GOETHE_NO_ERROR_REPORTS=1)" } else { "error uploads enabled (codes + scrubbed metadata; set GOETHE_NO_ERROR_REPORTS=1 to disable)" };
+    let mode = if off {
+        "error uploads disabled (GOETHE_NO_ERROR_REPORTS=1)"
+    } else {
+        "error uploads enabled (codes + allowlisted metadata; set GOETHE_NO_ERROR_REPORTS=1 to disable)"
+    };
     let link = if linked { "linked to console" } else { "unlinked" };
     item("reporting", "OK", format!("{mode}; node {link}"))
 }
@@ -235,34 +359,29 @@ fn check_ld_library_path(set: bool) -> Check {
     }
 }
 
-fn check_pack_index(home: &Path, now_unix: i64) -> Check {
-    let serial = fs::read_to_string(home.join("packs/serial")).ok().and_then(|s| s.trim().parse::<u64>().ok());
-    let cached = fs::read_to_string(home.join("packs/catalog/index.json")).ok();
-    let parsed = cached.as_deref().and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok());
-    let idx_serial = parsed.as_ref().and_then(|v| v.get("serial").and_then(|x| x.as_u64())).or(serial);
-    let expires_str = parsed.as_ref().and_then(|v| v.get("expires_at").or_else(|| v.get("expires")).and_then(|x| x.as_str()));
-    let Some(exp_s) = expires_str else {
-        let note = idx_serial.map_or_else(|| "no local pack index metadata cached".into(), |s| format!("local pack serial {s}; index expiry unavailable locally"));
-        return item("pack_index", "OK", note);
-    };
-    let Some(exp_ts) = chrono::DateTime::parse_from_rfc3339(exp_s).ok().map(|d| d.timestamp()) else {
-        return item("pack_index", "WARN", "cached pack index has an unreadable expires_at timestamp");
-    };
-    let days = (exp_ts - now_unix) / 86_400;
-    let serial_note = idx_serial.map_or_else(String::new, |s| format!("serial {s}, "));
-    if exp_ts <= now_unix {
-        item("pack_index", "WARN", format!("{serial_note}cached pack index expired; refresh with goethe update --check"))
-    } else if days <= PACK_EXPIRY_WARN_DAYS {
-        item("pack_index", "WARN", format!("{serial_note}cached pack index expires in {days}d; refresh with goethe update --check"))
-    } else {
-        item("pack_index", "OK", format!("{serial_note}cached pack index valid for {days}d"))
+fn check_pack_index(state: &PackIndexState, now_unix: i64) -> Check {
+    match state {
+        PackIndexState::Unavailable => item("pack_index", "OK", "verified pack-index metadata unavailable locally"),
+        PackIndexState::Unverified(why) => item("pack_index", "WARN", why.clone()),
+        PackIndexState::Verified(v) => {
+            let Some(exp_ts) = chrono::DateTime::parse_from_rfc3339(&v.expires).ok().map(|d| d.timestamp()) else {
+                return item("pack_index", "WARN", format!("verified pack index serial {} has unreadable expiry", v.serial));
+            };
+            let days = (exp_ts - now_unix) / 86_400;
+            if exp_ts <= now_unix {
+                item("pack_index", "WARN", format!("verified pack index serial {} expired; refresh with goethe update --check", v.serial))
+            } else if days <= PACK_EXPIRY_WARN_DAYS {
+                item("pack_index", "WARN", format!("verified pack index serial {} expires in {days}d; refresh with goethe update --check", v.serial))
+            } else {
+                item("pack_index", "OK", format!("verified pack index serial {}, valid for {days}d", v.serial))
+            }
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
     fn write_mode(path: &Path, bytes: &[u8], mode: u32) {
         if let Some(p) = path.parent() {
@@ -277,54 +396,60 @@ mod tests {
         let h = tempfile::tempdir().unwrap();
         let now = 1_800_000_000i64;
         write_mode(&h.path().join("goethe.env"), b"GOETHE_NO_ERROR_REPORTS=1\n", 0o600);
-        write_mode(&h.path().join("packs/serial"), b"42\n", 0o600);
-        let future = chrono::DateTime::from_timestamp(now + 60 * 86_400, 0).unwrap().to_rfc3339();
-        write_mode(&h.path().join("packs/catalog/index.json"), format!(r#"{{"serial":42,"expires_at":"{future}"}}"#).as_bytes(), 0o600);
+        write_mode(&crate::client::link::credentials_path(h.path()), b"{\"token\":\"mesh_node_secret\"}", 0o600);
+        write_mode(&crate::nginx::tls_cert_path(h.path()), b"cert", 0o644);
+        write_mode(&crate::nginx::tls_key_path(h.path()), b"key", 0o600);
+        let future_date = chrono::DateTime::from_timestamp(now + 60 * 86_400, 0).unwrap().format("%Y-%m-%d").to_string();
+        let future_rfc = chrono::DateTime::from_timestamp(now + 60 * 86_400, 0).unwrap().to_rfc3339();
         {
             let con = crate::db::open(h.path()).unwrap();
             con.execute(
                 "INSERT INTO api_keys (key_id, name, token_hash, raw_prefix, expires_at, model_scope, is_admin, token) VALUES ('k1', 'ci', 'hash1', 'goethe_sk_', ?1, 'qwen', 0, 'goethe_sk_live_secret_value_999')",
-                [&future],
+                [&future_date],
             ).unwrap();
         }
-        let cred = h.path().join("harness.json");
-        write_mode(&cred, b"{\"api_key\":\"sk-ant-secret-123\"}", 0o600);
         let probe = SecurityProbe {
             now_unix: now,
             daemon_uid: Some(1000),
             ld_library_path_set: false,
-            credential_files: vec![("harness".into(), cred), ("goethe.env".into(), h.path().join("goethe.env"))],
+            credential_files: vec![
+                ("platform/credentials".into(), crate::client::link::credentials_path(h.path())),
+                ("nginx/certs/server.key".into(), crate::nginx::tls_key_path(h.path())),
+                ("goethe.env".into(), h.path().join("goethe.env")),
+            ],
+            interface_ip: |_| None,
+            pack_index: Box::new(move |_| PackIndexState::Verified(VerifiedPackIndex { serial: 42, expires: future_rfc.clone() })),
         };
         let checks = security_checks(h.path(), &probe);
         assert!(checks.iter().all(|c| c.status == "OK"), "{checks:?}");
         let json = serde_json::to_string(&checks).unwrap();
         assert!(!json.contains("goethe_sk_live_secret_value_999"));
-        assert!(!json.contains("sk-ant-secret-123"));
-        assert!(!h.path().join("errors.log").exists(), "security check must never write errors.log");
+        assert!(!json.contains("mesh_node_secret"));
+        assert!(!h.path().join("errors.log").exists());
     }
 
     #[test]
-    fn insecure_fixture_flags_findings_without_leaking_secrets_or_creating_files() {
+    fn insecure_fixture_flags_interface_bind_date_expiry_loose_creds_and_expired_pack() {
         let h = tempfile::tempdir().unwrap();
         let now = 1_800_000_000i64;
-
-        let past = chrono::DateTime::from_timestamp(now - 86_400, 0).unwrap().to_rfc3339();
-        write_mode(&h.path().join("packs/catalog/index.json"), format!(r#"{{"serial":7,"expires_at":"{past}"}}"#).as_bytes(), 0o644);
+        let past_date = chrono::DateTime::from_timestamp(now - 2 * 86_400, 0).unwrap().format("%Y-%m-%d").to_string();
+        let past_rfc = chrono::DateTime::from_timestamp(now - 86_400, 0).unwrap().to_rfc3339();
         {
             let con = crate::db::open(h.path()).unwrap();
-            crate::db::set_setting(&con, "public_bind", "0.0.0.0").unwrap();
+            crate::db::set_setting(&con, "public_bind_interface", "eth0").unwrap();
             con.execute(
-                "INSERT INTO api_keys (key_id, name, token_hash, raw_prefix, expires_at, model_scope, is_admin, token) VALUES ('k1', 'open', 'hash1', 'goethe_sk_', NULL, NULL, 0, 'goethe_sk_leaked_token_abc')",
-                [],
+                "INSERT INTO api_keys (key_id, name, token_hash, raw_prefix, expires_at, model_scope, is_admin, token) VALUES ('k1', 'expired-day', 'hash1', 'goethe_sk_', ?1, 'qwen', 0, 'goethe_sk_leaked_token_abc')",
+                [&past_date],
             ).unwrap();
         }
-        let loose = h.path().join("opencode.json");
-        write_mode(&loose, b"secret", 0o644);
+        write_mode(&crate::client::link::credentials_path(h.path()), b"secret", 0o644);
         let probe = SecurityProbe {
             now_unix: now,
             daemon_uid: Some(0),
             ld_library_path_set: true,
-            credential_files: vec![("opencode config".into(), loose)],
+            credential_files: vec![("platform/credentials".into(), crate::client::link::credentials_path(h.path()))],
+            interface_ip: |_| Some(Ipv4Addr::new(10, 0, 0, 5)),
+            pack_index: Box::new(move |_| PackIndexState::Verified(VerifiedPackIndex { serial: 7, expires: past_rfc.clone() })),
         };
         let checks = security_checks(h.path(), &probe);
         let by = |name: &str| checks.iter().find(|c| c.name == name).unwrap();
@@ -332,6 +457,7 @@ mod tests {
         assert_eq!(by("tls").status, "FAIL");
         assert_eq!(by("allowlist").status, "FAIL");
         assert_eq!(by("api_keys").status, "WARN");
+        assert!(by("api_keys").hint.contains("1 expired"), "{}", by("api_keys").hint);
         assert_eq!(by("credentials").status, "WARN");
         assert_eq!(by("daemon_user").status, "WARN");
         assert_eq!(by("ld_library_path").status, "WARN");
@@ -339,5 +465,27 @@ mod tests {
         let json = serde_json::to_string(&checks).unwrap();
         assert!(!json.contains("goethe_sk_leaked_token_abc"));
         assert!(!h.path().join("errors.log").exists());
+    }
+
+    #[test]
+    fn corrupt_db_fails_closed_and_unverified_pack_catalog_is_flagged() {
+        let h = tempfile::tempdir().unwrap();
+        fs::write(h.path().join("state.db"), b"not a sqlite database").unwrap();
+        write_mode(&h.path().join("packs/catalog/index.json"), b"{\"serial\":99}", 0o600);
+        let probe = SecurityProbe {
+            now_unix: 1_800_000_000,
+            daemon_uid: None,
+            ld_library_path_set: false,
+            credential_files: Vec::new(),
+            interface_ip: |_| None,
+            pack_index: Box::new(verify_local_pack_index),
+        };
+        let checks = security_checks(h.path(), &probe);
+        let by = |name: &str| checks.iter().find(|c| c.name == name).unwrap();
+        assert_eq!(by("listener").status, "FAIL");
+        assert_eq!(by("allowlist").status, "FAIL");
+        assert_eq!(by("api_keys").status, "FAIL");
+        assert_eq!(by("pack_index").status, "WARN");
+        assert!(by("pack_index").hint.contains("unverified"), "{}", by("pack_index").hint);
     }
 }

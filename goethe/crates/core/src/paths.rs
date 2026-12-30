@@ -412,6 +412,7 @@ mod tests {
         let readme = include_str!("../../../../README.md");
         let opt_out = format!("`{}=1`", crate::errcode::REPORTS_OFF);
         assert!(security.contains(&opt_out) && cli.contains(&opt_out));
+        assert!(security.contains("PRIVATE_KEY_UNTRUSTED") && super::AGENTS_MD.contains("PRIVATE_KEY_UNTRUSTED"));
         let min_keep = format!("{} hours", crate::usage_log::MINUTE_KEEP_S / 3600);
         let hour_keep = format!("{} days", crate::usage_log::HOUR_KEEP_S / 86400);
         assert!(security.contains(&min_keep) && security.contains(&hour_keep));
