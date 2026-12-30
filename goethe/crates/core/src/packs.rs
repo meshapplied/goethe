@@ -7,6 +7,9 @@ use std::cell::RefCell;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+#[cfg(unix)]
+use std::os::unix::io::AsRawFd;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 pub trait Broker {
@@ -609,13 +612,38 @@ pub fn model_gb(home: &Path, o: &Offer) -> Option<f64> {
     gb
 }
 
+static SERIAL_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
 pub fn store_serial(home: &Path, serial: u64) -> Result<(), String> {
-    // Remember the newest index serial installed, so an older index is refused.
+    // Remember the highest index serial installed under an exclusive lock and atomic rename so concurrent or interrupted writes cannot lower or corrupt it.
     let path = serial_path(home);
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let dir = path.parent().ok_or_else(|| "missing packs dir".to_string())?;
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let _lock = lock_serial(dir)?;
+    if path.exists() && last_serial(home) >= serial {
+        return Ok(());
     }
-    std::fs::write(path, format!("{serial}\n")).map_err(|e| e.to_string())
+    let seq = SERIAL_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = dir.join(format!("serial.{}.{seq}.tmp", std::process::id()));
+    let write_res = (|| -> Result<(), String> {
+        let mut f = std::fs::OpenOptions::new().create_new(true).write(true).open(&tmp).map_err(|e| e.to_string())?;
+        f.write_all(format!("{serial}\n").as_bytes()).map_err(|e| e.to_string())?;
+        f.sync_all().map_err(|e| e.to_string())?;
+        std::fs::rename(&tmp, &path).map_err(|e| e.to_string())
+    })();
+    if write_res.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    write_res
+}
+
+fn lock_serial(dir: &Path) -> Result<std::fs::File, String> {
+    let lock = std::fs::OpenOptions::new().create(true).write(true).truncate(false).open(dir.join("serial.lock")).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) } != 0 {
+        return Err(format!("lock serial: {}", std::io::Error::last_os_error()));
+    }
+    Ok(lock)
 }
 
 fn serial_path(home: &Path) -> PathBuf {
@@ -1332,6 +1360,9 @@ mod tests {
         let err = plan(home.path(), "org/m-gguf", "sm_120a", None, &b, &engine(&b.pack, &[])).unwrap_err();
         assert_eq!(err, PlanError::Refused("index verify: its serial is older than the one installed".to_string()));
         store_serial(home.path(), 7).unwrap();
+        assert_eq!(last_serial(home.path()), 8, "older serial must not lower stored serial");
+        std::fs::remove_file(home.path().join("packs/serial")).unwrap();
+        store_serial(home.path(), 7).unwrap();
         assert!(plan(home.path(), "org/m-gguf", "sm_120a", None, &b, &engine(&b.pack, &[])).unwrap().is_some(), "the same serial again is taken");
         assert_eq!(accepted_serial(0, None, 0), Err("the engine gave no serial".to_string()));
         assert!(accepted_serial(3, Some(9), 0).is_err());
@@ -1515,5 +1546,41 @@ mod tests {
         let (store, seen) = serve("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}".into());
         assert_eq!(HttpBroker::new(&store, None).index().unwrap(), b"{}");
         assert!(!seen.join().unwrap().to_ascii_lowercase().contains("authorization"));
+    }
+
+    #[test]
+    fn store_serial_is_monotonic_under_concurrent_writes() {
+        let home = tempfile::tempdir().unwrap();
+        let root = std::sync::Arc::new(home.path().to_path_buf());
+        let mut handles = Vec::new();
+        for t in 0..12u64 {
+            let h = std::sync::Arc::clone(&root);
+            handles.push(std::thread::spawn(move || {
+                for s in [t + 1, 20 - t, t + 1, 15, 25, 3, 25] {
+                    store_serial(&h, s).unwrap();
+                }
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+        assert_eq!(last_serial(home.path()), 25);
+        store_serial(home.path(), 24).unwrap();
+        store_serial(home.path(), 25).unwrap();
+        assert_eq!(last_serial(home.path()), 25);
+    }
+
+    #[test]
+    fn store_serial_survives_interrupted_temp_file() {
+        let (home, dir) = dirs();
+        let b = fake();
+        store_serial(home.path(), 8).unwrap();
+        std::fs::write(home.path().join("packs/serial.99999.0.tmp"), "corrupt").unwrap();
+        assert_eq!(last_serial(home.path()), 8);
+        let err = plan(home.path(), "org/m-gguf", "sm_120a", None, &b, &engine(&b.pack, &[])).unwrap_err();
+        assert_eq!(err, PlanError::Refused("index verify: its serial is older than the one installed".to_string()));
+        store_serial(home.path(), 12).unwrap();
+        assert_eq!(last_serial(home.path()), 12);
+        nothing_left(dir.path());
     }
 }

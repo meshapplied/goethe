@@ -290,7 +290,7 @@ goethe install zai-org/GLM-5.3-Flash            # download it
 goethe install zai-org/GLM-5.3-Flash --load     # download and load in one step
 ```
 
-The model id is the Hugging Face repo name. Any [supported model](#supported-models) on Hugging Face works, not only the catalog. Useful flags: `--load`, `--ctx`, `--max-conc`, `--trust-remote-code` (only for models you trust) and `--hf-token`.
+The model id is the Hugging Face repo name. Any [supported model](#supported-models) on Hugging Face works, not only the catalog. Useful flags: `--dry-run` (run preflight without downloading weights), `--load`, `--ctx`, `--max-conc`, `--trust-remote-code` (only for models you trust) and `--hf-token`.
 
 **Custom model code (`auto_map`):** a model repository's `config.json` can include an `auto_map` entry that points to Python files shipped inside the repository. Loading such a model with SGLang executes that Python code. For models outside reviewed catalog entries that already declare `--trust-remote-code`, `goethe install` does not enable it automatically and prints a note when `auto_map` is present. Review the repository code first, then pass `--trust-remote-code` to `goethe install` to opt in.
 

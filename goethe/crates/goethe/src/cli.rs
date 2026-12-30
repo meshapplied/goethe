@@ -76,6 +76,8 @@ pub(crate) enum Commands {
         fallback: bool,
         #[arg(long, value_name = "goethe-engine|sglang", value_parser = clap::builder::PossibleValuesParser::new(install::PINNED_ENGINES), help = "Serve with this engine instead of the automatic choice (a kernel pack when one runs here, else SGLang); refused when it cannot serve the weights. Installing again without it chooses again.")]
         engine: Option<String>,
+        #[arg(long = "dry-run", help = "Run install preflight (pinned revision, runtime, disk and VRAM fit) without downloading weights.")]
+        dry_run: bool,
         #[arg(last = true, help = "Extra engine flags, only after --.")]
         extra: Vec<String>,
     },

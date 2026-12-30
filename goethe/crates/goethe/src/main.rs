@@ -161,6 +161,7 @@ fn main() {
             copy,
             fallback,
             engine,
+            dry_run,
             extra,
         } => {
             if hf_token {
@@ -199,6 +200,7 @@ fn main() {
                 quant,
                 fallback,
                 engine,
+                dry_run,
             })
         }
         Commands::Remove { model, yes, force, traces } => {

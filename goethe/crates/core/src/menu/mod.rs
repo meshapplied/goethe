@@ -2150,6 +2150,7 @@ fn apply_picks(removals: &[String], installs: &[String]) -> Result<(), String> {
             quant: None,
             fallback: false,
             engine: None,
+            dry_run: false,
         };
         if let Err(e) = crate::install::run(opts) {
             report(Err(e));
