@@ -78,10 +78,8 @@ impl Harness {
 
     pub fn env_var(self) -> &'static str {
         match self {
-            Self::OpenCode => "GOETHE_OPENCODE_API_KEY",
-            Self::Pi => "GOETHE_PI_API_KEY",
-            Self::GrokBuild => "GOETHE_GROK_API_KEY",
             Self::Hermes => "GOETHE_HERMES_API_KEY",
+            _ => "",
         }
     }
 
@@ -105,8 +103,8 @@ impl Harness {
     pub fn cred_path(self, goethe_home: &Path, user_home: &Path) -> PathBuf {
         match self {
             Self::OpenCode => goethe_home.join("harnesses").join("opencode.key"),
-            Self::Pi => goethe_home.join("harnesses").join("pi.env"),
-            Self::GrokBuild => goethe_home.join("harnesses").join("grok.env"),
+            Self::Pi => goethe_home.join("harnesses").join("pi.key"),
+            Self::GrokBuild => goethe_home.join("harnesses").join("grok.key"),
             Self::Hermes => user_home.join(".hermes").join(".env"),
         }
     }
@@ -145,7 +143,6 @@ pub struct ConnectOutcome {
     pub config_path: String,
     pub cred_path: String,
     pub reused_key: bool,
-    pub env_hint: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -261,11 +258,7 @@ pub fn local_endpoint(goethe_home: &Path) -> Result<String, String> {
     if port == 0 {
         return Err("local API endpoint is unavailable (no gateway port configured)".to_string());
     }
-    let scheme = if nginx::tls_cert_path(goethe_home).exists() {
-        "https"
-    } else {
-        "http"
-    };
+    let scheme = nginx::gateway_scheme(goethe_home);
     Ok(format!("{scheme}://127.0.0.1:{port}"))
 }
 
@@ -444,7 +437,7 @@ pub fn connect(
         &chosen,
         prev_owned,
     )?;
-    atomic_write(&config_path, &updated_cfg, 0o644)?;
+    atomic_write(&config_path, &updated_cfg, existing_mode(&config_path))?;
 
     state.insert(
         h.id().to_string(),
@@ -462,11 +455,6 @@ pub fn connect(
     );
     save_state(goethe_home, &state)?;
 
-    let env_hint = match h {
-        Harness::Pi | Harness::GrokBuild => Some(format!("source {}", cred_path.display())),
-        Harness::OpenCode | Harness::Hermes => None,
-    };
-
     Ok(ConnectOutcome {
         harness: h.id().to_string(),
         version,
@@ -476,7 +464,6 @@ pub fn connect(
         config_path: config_path.display().to_string(),
         cred_path: cred_path.display().to_string(),
         reused_key,
-        env_hint,
     })
 }
 
@@ -498,7 +485,7 @@ pub fn disconnect(
     if let Some(existing) = read_optional(&cfg_path)? {
         let (cleaned, removed) = render_disconnect_config(h, &existing, &rec.owned_keys)?;
         removed_entries = removed;
-        atomic_write(&cfg_path, &cleaned, 0o644)?;
+        atomic_write(&cfg_path, &cleaned, existing_mode(&cfg_path))?;
     }
 
     let cred_path = if rec.cred_path.is_empty() {
@@ -535,8 +522,8 @@ fn cred_has_value(h: Harness, cred_path: &Path) -> bool {
         return false;
     };
     match h {
-        Harness::OpenCode => !text.trim().is_empty(),
-        Harness::Pi | Harness::GrokBuild | Harness::Hermes => {
+        Harness::OpenCode | Harness::Pi | Harness::GrokBuild => !text.trim().is_empty(),
+        Harness::Hermes => {
             let prefix = format!("{}=", h.env_var());
             text.lines().any(|l| {
                 let s = l.trim().strip_prefix("export ").unwrap_or(l.trim());
@@ -551,9 +538,12 @@ fn compute_owned_keys(h: Harness, models: &[Served]) -> Vec<String> {
         Harness::OpenCode => vec!["provider.goethe".to_string()],
         Harness::Pi => vec!["providers.goethe".to_string()],
         Harness::Hermes => vec!["providers.goethe".to_string()],
-        Harness::GrokBuild => models
-            .iter()
-            .map(|m| format!("model.{}", grok_slug(&m.model)))
+        Harness::GrokBuild => std::iter::once("auth_provider.goethe".to_string())
+            .chain(
+                models
+                    .iter()
+                    .map(|m| format!("model.{}", grok_slug(&m.model))),
+            )
             .collect(),
     }
 }
@@ -581,6 +571,17 @@ fn read_optional(path: &Path) -> Result<Option<String>, String> {
     }
 }
 
+fn existing_mode(path: &Path) -> u32 {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(meta) = fs::metadata(path) {
+            return meta.permissions().mode() & 0o777;
+        }
+    }
+    0o600
+}
+
 fn atomic_write(path: &Path, content: &str, mode: u32) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
@@ -601,10 +602,8 @@ fn atomic_write(path: &Path, content: &str, mode: u32) -> Result<(), String> {
 
 fn write_credential(h: Harness, cred_path: &Path, token: &str) -> Result<(), String> {
     match h {
-        Harness::OpenCode => atomic_write(cred_path, &format!("{token}\n"), 0o600),
-        Harness::Pi | Harness::GrokBuild => {
-            let line = format!("export {}={token}\n", h.env_var());
-            atomic_write(cred_path, &line, 0o600)
+        Harness::OpenCode | Harness::Pi | Harness::GrokBuild => {
+            atomic_write(cred_path, &format!("{token}\n"), 0o600)
         }
         Harness::Hermes => {
             let existing = read_optional(cred_path)?.unwrap_or_default();
@@ -714,8 +713,8 @@ fn render_connect_config(
     let v1 = format!("{endpoint}/v1");
     match h {
         Harness::OpenCode => render_opencode_connect(existing, &v1, cred_path, models),
-        Harness::Pi => render_pi_connect(existing, &v1, models),
-        Harness::GrokBuild => render_grok_connect(existing, &v1, models, prev_owned),
+        Harness::Pi => render_pi_connect(existing, &v1, cred_path, models),
+        Harness::GrokBuild => render_grok_connect(existing, &v1, cred_path, models, prev_owned),
         Harness::Hermes => render_hermes_connect(existing, &v1, models),
     }
 }
@@ -1207,6 +1206,7 @@ fn remove_jsonc_goethe_provider(raw: &str) -> Result<(String, Vec<String>), Stri
 fn render_pi_connect(
     existing: Option<&str>,
     v1: &str,
+    cred_path: &Path,
     models: &[Served],
 ) -> Result<String, String> {
     let mut doc: serde_json::Value = match existing.filter(|s| !s.trim().is_empty()) {
@@ -1240,7 +1240,7 @@ fn render_pi_connect(
         serde_json::json!({
             "baseUrl": v1,
             "api": "openai-completions",
-            "apiKey": "$GOETHE_PI_API_KEY",
+            "apiKey": format!("!cat {}", shell_quote(&cred_path.display().to_string())),
             "authHeader": true,
             "models": model_list,
         }),
@@ -1268,9 +1268,13 @@ fn render_pi_disconnect(existing: &str) -> Result<(String, Vec<String>), String>
     ))
 }
 
+fn shell_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
 fn grok_table_block(slug: &str, m: &Served, v1: &str) -> String {
     format!(
-        "[model.{slug}]\nmodel = {}\nbase_url = {}\nname = {}\nenv_key = \"GOETHE_GROK_API_KEY\"\napi_backend = \"chat_completions\"\ncontext_window = {}\nmax_completion_tokens = {}\n",
+        "[model.{slug}]\nmodel = {}\nbase_url = {}\nname = {}\nauth_provider = \"goethe\"\napi_backend = \"chat_completions\"\ncontext_window = {}\nmax_completion_tokens = {}\n",
         toml_str(&m.model),
         toml_str(v1),
         toml_str(&format!("Goethe: {}", m.model)),
@@ -1322,6 +1326,7 @@ fn strip_toml_sections(existing: &str, table_names: &[String]) -> (String, Vec<S
 fn render_grok_connect(
     existing: Option<&str>,
     v1: &str,
+    cred_path: &Path,
     models: &[Served],
     prev_owned: &[String],
 ) -> Result<String, String> {
@@ -1332,7 +1337,23 @@ fn render_grok_connect(
             to_strip.push(key);
         }
     }
+    if !to_strip.iter().any(|k| k == "auth_provider.goethe") {
+        to_strip.push("auth_provider.goethe".to_string());
+    }
     let (mut base, _) = strip_toml_sections(existing.unwrap_or(""), &to_strip);
+    if !base.is_empty() && !base.ends_with("\n\n") {
+        if !base.ends_with('\n') {
+            base.push('\n');
+        }
+        base.push('\n');
+    }
+    base.push_str(&format!(
+        "[auth_provider.goethe]\ncommand = {}\n",
+        toml_str(&format!(
+            "cat {}",
+            shell_quote(&cred_path.display().to_string())
+        ))
+    ));
     for m in models {
         if !base.is_empty() && !base.ends_with("\n\n") {
             if !base.ends_with('\n') {
@@ -1575,7 +1596,19 @@ mod tests {
         .unwrap();
         let after1 = fs::read_to_string(&cfg_path).unwrap();
         assert!(after1.contains("\"openai\""));
-        assert!(after1.contains("$GOETHE_PI_API_KEY"));
+        let auth_path = ghome.path().join("harnesses/pi.key");
+        assert!(after1.contains(&format!("\"apiKey\": \"!cat '{}'\"", auth_path.display())));
+        assert!(fs::read_to_string(&auth_path)
+            .unwrap()
+            .starts_with("goethe_sk_"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(&auth_path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
         assert!(!after1.contains("goethe_sk_"));
         assert!(!after1.contains("meta/llama-3.1-8b"));
 
@@ -1599,6 +1632,7 @@ mod tests {
         let final_cfg = fs::read_to_string(&cfg_path).unwrap();
         assert!(!final_cfg.contains("\"goethe\""));
         assert!(final_cfg.contains("\"openai\""));
+        assert!(!auth_path.exists());
     }
 
     #[test]
@@ -1625,7 +1659,9 @@ mod tests {
         assert!(after1.contains("default = \"grok-code-fast-1\""));
         assert!(after1.contains("[model.my-custom]"));
         assert!(after1.contains("[model.goethe-qwen-qwen3-coder-30b]"));
-        assert!(after1.contains("env_key = \"GOETHE_GROK_API_KEY\""));
+        assert!(after1.contains("[auth_provider.goethe]"));
+        assert!(after1.contains("auth_provider = \"goethe\""));
+        assert!(out1.cred_path.ends_with("harnesses/grok.key"));
         assert!(!after1.contains("goethe_sk_"));
 
         let disc = disconnect(ghome.path(), uhome.path(), Harness::GrokBuild).unwrap();
@@ -1635,6 +1671,7 @@ mod tests {
         assert!(final_cfg.contains("default = \"grok-code-fast-1\""));
         assert!(final_cfg.contains("[model.my-custom]"));
         assert!(!final_cfg.contains("[model.goethe-"));
+        assert!(!final_cfg.contains("[auth_provider.goethe]"));
         assert!(!Path::new(&out1.cred_path).exists());
     }
 
@@ -1786,7 +1823,7 @@ mod tests {
                     .join(".pi/agent/models.json")
                     .display()
                     .to_string(),
-                cred_path: ghome.path().join("harnesses/pi.env").display().to_string(),
+                cred_path: ghome.path().join("harnesses/pi.key").display().to_string(),
                 owned_keys: vec!["providers.goethe".to_string()],
                 status: "pending".to_string(),
             },
