@@ -21,37 +21,20 @@
 
 <p align="center">If Goethe is useful to you, a ⭐ on <a href="https://github.com/meshapplied/goethe">GitHub</a> helps others find it.</p>
 
-Goethe turns a machine into your own API, compatible with OpenAI, Anthropic and LiteLLM clients. Install it, add a model, and point your apps, your team or your other machines at one address. Prompts, replies and weights stay on your machines; [what Goethe itself sends](docs/cli.md#console).
+Goethe turns a machine into your own API, compatible with OpenAI, Anthropic and LiteLLM clients. Install it, add a model, and point your apps, your team or your other machines at one address. Direct connections serve inference on your node. See the [security guide](docs/security.md) for managed routing and reporting.
 
-For Linux and MacOS systems run this command in the terminal:
-
-```bash
-curl -fsSL https://goethe.sh/install | bash
-```
-
-For Windows 10/11 (x64), run this in PowerShell:
-
-```powershell
-irm https://goethe.sh/install | iex
-```
-
-Then:
-
-```bash
-goethe          # interactive menu
-goethe start    # quick setup: install a model, serve it and open the gateway
-```
+Follow the [install guide](docs/user-guide.md#quick-install) for Linux, macOS, or Windows through WSL2. Then run `goethe start` in a terminal to install a model, serve it, and choose who can reach the API.
 
 Anything that speaks the OpenAI, Anthropic or LiteLLM API can use it right away, all at the same address: the OpenAI and Anthropic SDKs, LiteLLM, LangChain, LlamaIndex, Open WebUI, coding agents such as Claude Code, Codex and OpenCode (set a base URL and a key), or plain `curl`.
 
+The example uses the default local address. Run `goethe api` to find the active URL and use a key from `goethe api keys create <name>`.
+
 ```python
-import httpx
 from openai import OpenAI
 
 client = OpenAI(
-    base_url="https://<your-goethe-address>:8443/v1",
-    api_key="goethe_sk_...",  # from goethe api keys create, shown once
-    http_client=httpx.Client(verify=False),  # Goethe's own certificate; or verify="/path/to/server.crt"
+    base_url="http://127.0.0.1:8443/v1",
+    api_key="goethe_sk_...",
 )
 reply = client.chat.completions.create(
     model="nvidia/Llama-3.1-8B-Instruct-NVFP4",
@@ -91,6 +74,7 @@ Supported [model families and quantization formats](docs/user-guide.md#supported
 
 - **[User guide](docs/user-guide.md):** install, add models, share the API, and troubleshooting.
 - **[Command reference](docs/cli.md):** every `goethe` command and option.
+- **[Security guide](docs/security.md):** transport, reporting, keys, and artifact verification.
 - **Full documentation:** [goethe.sh/docs](https://goethe.sh/docs).
 
 ## Repository layout
@@ -98,8 +82,8 @@ Supported [model families and quantization formats](docs/user-guide.md#supported
 | Path | What it is |
 |------|------------|
 | [`goethe/`](goethe/) | Goethe: the `goethe` command, the `goethed` service, the gateway, packaging and the installer |
-| [`docs/`](docs/) | User guide, command reference |
-| [`install.sh`](install.sh) | Builds Goethe from source; the normal install is `goethe.sh/install` above |
+| [`docs/`](docs/) | User guide, command reference, and security guide |
+| [`install.sh`](install.sh) | Builds Goethe from source. For releases, use the [install guide](docs/user-guide.md#quick-install). |
 | [`AGENTS.md`](AGENTS.md) | Instructions for AI agents |
 
 ## License

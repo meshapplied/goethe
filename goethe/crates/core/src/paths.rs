@@ -392,6 +392,8 @@ mod tests {
         std::fs::write(h.path().join("AGENTS.md"), "old").unwrap();
         super::ensure_layout(h.path()).unwrap();
         assert_eq!(std::fs::read_to_string(h.path().join("AGENTS.md")).unwrap(), super::AGENTS_MD);
-        assert!(super::AGENTS_MD.contains("GOETHE_NO_ERROR_REPORTS") && AGENTS_MD.contains("end-to-end encrypted"));
+        let error_report_opt_out = format!("`{}=1`", crate::errcode::REPORTS_OFF);
+        assert!(super::AGENTS_MD.contains(&error_report_opt_out) && AGENTS_MD.contains("end-to-end encrypted"));
+        assert!(include_str!("../../../../docs/security.md").contains(&error_report_opt_out));
     }
 }
