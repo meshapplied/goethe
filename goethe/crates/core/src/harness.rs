@@ -423,6 +423,8 @@ pub fn connect(
 
     if let Some(tok) = raw_token_opt.as_deref() {
         write_credential(h, &cred_path, tok)?;
+    } else {
+        restrict_credential(&cred_path)?;
     }
 
     let prev_owned = prev
@@ -611,6 +613,16 @@ fn write_credential(h: Harness, cred_path: &Path, token: &str) -> Result<(), Str
             atomic_write(cred_path, &updated, 0o600)
         }
     }
+}
+
+fn restrict_credential(path: &Path) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+            .map_err(|e| format!("chmod {}: {e}", path.display()))?;
+    }
+    Ok(())
 }
 
 fn remove_credential(h: Harness, cred_path: &Path) -> Result<(), String> {
