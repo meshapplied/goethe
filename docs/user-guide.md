@@ -99,13 +99,6 @@ Hosts that only offer environment fields set Goethe up with these:
 | `GOETHE_HF_TOKEN` | a Hugging Face token for gated models; only `install ... --hf-token` lines get it |
 | `GOETHE_AUTHKEY` | links the node to the Goethe console on first start (`msh_ak_...`) |
 
-Where an image is published, verify its immutable GHCR digest with cosign before pulling (see the [security guide](security.md#container-image)):
-
-```bash
-cosign verify 'ghcr.io/meshapplied/goethe@<digest>' \
-  --certificate-identity-regexp '^https://github.com/meshapplied/goethe/\.github/workflows/image\.yml@refs/(heads/main|tags/v[0-9][^/]*)$' \
-  --certificate-oidc-issuer https://token.actions.githubusercontent.com
-```
 
 ## API compatibility
 

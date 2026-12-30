@@ -44,7 +44,7 @@ A model repository's `config.json` can contain an `auto_map` entry pointing to P
 4. Review pinned remote keys with `goethe remote trust`. Linked nodes accept signed typed actions by default, subject to the node's trust and policies. Supported typed actions: `status.read`, `models.catalog`, `doctor.read`, `logs.read`, `model.install`, `model.install.cancel`, `model.remove`, `model.load`, `model.unload`, `gpu.allow`, `gpu.deny`, `api.key.create`, `api.key.rotate`, `api.key.revoke`, `api.expose`, `api.allow`, `api.share`, `api.share.stop`, `goethe.update`, `goethe.update.rollback`, `trust.add`, `trust.remove`. Use `goethe remote off` to refuse console commands on the node. [Typed action catalog](../goethe/crates/core/src/client/exec.rs) and [remote controls](cli.md#goethe-remote).
 5. When someone leaves, remove their workspace access, revoke keys they used, remove obsolete pinned remote keys, and rotate the workspace encryption key when prompted. Rotation protects data sealed after rotation. When retiring a node, unlink it locally and remove its console record if its retained analytics should also be deleted. [Console workspace management](https://goethe.sh/docs/platform/workspaces) and [node unlinking](cli.md#goethe-logout).
 
-## Verify a release, image, or kernel pack
+## Verify a release or kernel pack
 
 ### Release package
 
@@ -58,15 +58,6 @@ bash goethe/packaging/verify_release_sig.sh goethe/packaging/release_pub.pem \
 
 [Installer signature verification](../goethe/cdn/install.sh) and [standalone release verifier](../goethe/packaging/verify_release_sig.sh).
 
-### Container image
-
-Where an image is published, use its immutable GHCR digest. Verify its Cosign signature against the Goethe publication workflow and the GitHub Actions OIDC issuer. Replace `<digest>` with the published digest, including its `sha256:` prefix, and use that same digest when pulling the image. An unavailable image or a failed verification does not establish a trusted image. [Image publication workflow](../.github/workflows/image.yml).
-
-```bash
-cosign verify 'ghcr.io/meshapplied/goethe@<digest>' \
-  --certificate-identity-regexp '^https://github.com/meshapplied/goethe/\.github/workflows/image\.yml@refs/(heads/main|tags/v[0-9][^/]*)$' \
-  --certificate-oidc-issuer https://token.actions.githubusercontent.com
-```
 
 ### Kernel pack
 
