@@ -213,7 +213,7 @@ pub(crate) fn has_weight_files(siblings: &[HfSibling]) -> bool {
     })
 }
 
-fn download_excludes(siblings: &[HfSibling]) -> Vec<String> {
+pub(crate) fn download_excludes(siblings: &[HfSibling]) -> Vec<String> {
     // Skip original/ checkpoints, non-safetensors duplicates, consolidated copies of sharded weights, and goethe's own files: a repo never writes the card or the verify cache.
     let names: Vec<&str> = siblings.iter().map(|s| s.rfilename.as_str()).collect();
     let mut ex = vec!["original/*".to_string(), "goethe_card.toml*".to_string(), ".goethe_*".to_string()];
@@ -258,6 +258,18 @@ fn wanted<'a>(siblings: &'a [HfSibling], excludes: &[String]) -> Vec<&'a HfSibli
         .iter()
         .filter(|s| !excludes.iter().any(|p| glob_match(p, &s.rfilename)))
         .collect()
+}
+
+pub(crate) fn selected_files<'a>(siblings: &'a [HfSibling], only: Option<&[String]>) -> Vec<&'a HfSibling> {
+    let ex = match only {
+        Some(files) => only_excludes(siblings, files),
+        None => download_excludes(siblings),
+    };
+    wanted(siblings, &ex)
+}
+
+pub(crate) fn additional_bytes(siblings: &[HfSibling], only: Option<&[String]>, local_dir: &Path) -> u64 {
+    bytes_needed(&selected_files(siblings, only), local_dir)
 }
 
 pub(crate) fn download_bytes(siblings: &[HfSibling]) -> u64 {
@@ -976,7 +988,7 @@ fn api_get_once(url: &str) -> Result<ApiResponse, String> {
     Ok(ApiResponse { status, body: text })
 }
 
-fn fetch_repo_json(model_id: &str, revision: &str, file: &str) -> Result<serde_json::Value, String> {
+pub(crate) fn fetch_repo_json(model_id: &str, revision: &str, file: &str) -> Result<serde_json::Value, String> {
     let url = format!("{}/{model_id}/resolve/{revision}/{file}", hf_endpoint());
     let resp = api_get(&url)?;
     if resp.status == 404 {

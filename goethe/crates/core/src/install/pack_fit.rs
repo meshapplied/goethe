@@ -69,6 +69,32 @@ pub(super) fn pack_input(cfg: &Value, entry: Option<&RegistryModel>, opts: &Inst
     Ok((input, opts.tp.or(entry.and_then(|e| e.default_tp)).filter(|t| *t > 0).map(|t| t as usize)))
 }
 
+pub(super) fn plain_input(cfg: &Value, entry: Option<&RegistryModel>, opts: &InstallOpts, weight_bytes: u64, dir: &Path) -> Result<(crate::chooser::ChooserInput, Option<usize>), String> {
+    // The budget input goethe load will build for a plain SGLang model, from config.json and selected weight bytes before download.
+    let facts = model_facts::facts_from_config(cfg, weight_bytes as f64 / GIB, entry.map(|e| e.architecture.as_str()), &opts.model_id)?;
+    let vram = vram_estimate(dir, cfg, &facts, &[], "auto");
+    let max_ctx = super::ctx_limit(&facts, entry, opts.ctx)?;
+    let ctx = opts.ctx.unwrap_or_else(|| entry.and_then(|e| e.effective_max_ctx()).unwrap_or(max_ctx)).min(max_ctx);
+    let max_conc = opts.max_conc.unwrap_or(4);
+    let mut card = toml::Table::new();
+    card.insert("runtime".into(), toml::Value::String(crate::engines::sglang::SGLANG.id.into()));
+    card.insert("kv_cache_dtype".into(), toml::Value::String("auto".into()));
+    let flags: Vec<String> = entry.map(|e| e.extra_sglang_args.clone()).unwrap_or_default().into_iter().chain(crate::sglang_infer::infer_parsers(cfg).into_iter().flat_map(|(f, v, _)| [f, v])).collect();
+    if reasons(&flags, dir, false) {
+        card.insert("reasoning".into(), toml::Value::Boolean(true));
+    }
+    let card = toml::Value::Table(card);
+    let installed = crate::chooser::CardFacts {
+        static_vram_gb: vram.weights_gb + vram.state_gb,
+        kv_bytes_per_token: vram.kv_bytes_per_token,
+        num_attention_heads: facts.num_attention_heads,
+        num_kv_heads: facts.num_kv_heads,
+        attention: facts.attention.clone(),
+        max_ctx,
+    };
+    let input = crate::chooser::ChooserInput::from_card(installed, &card, crate::memory_spec::installed_from_config(cfg, &card, &[]), ctx, max_conc);
+    Ok((input, opts.tp.or(entry.and_then(|e| e.default_tp)).filter(|t| *t > 0).map(|t| t as usize)))
+}
 pub(super) fn pack_fit(view: &crate::recommend::View, cfg: &Value, entry: Option<&RegistryModel>, opts: &InstallOpts, arch: &str, w: PackWeights, dir: &Path) -> Result<String, String> {
     // The per-GPU budget goethe load will compute for a kernel-pack model (the pack runtime's own learned rows), from its config and the listed size of its weights, before a weight byte is fetched: refused with what is missing when no GPU set fits, else the fit line with its headroom.
     let id = &opts.model_id;
