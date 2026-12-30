@@ -283,7 +283,11 @@ fn chat_template(dir: &Path) -> String {
 }
 
 pub fn wants_remote_code(cfg: &Value) -> bool {
-    cfg.get("auto_map").is_some()
+    // Mappings for unrelated tasks are ignored by the serving runtime.
+    let Some(mapping) = cfg.get("auto_map") else { return false };
+    let Some(entries) = mapping.as_object() else { return !mapping.is_null() };
+    ["AutoConfig", "AutoModel", "AutoModelForCausalLM", "AutoTokenizer", "AutoProcessor", "AutoModelForVision2Seq",
+     "AutoModelForImageTextToText"].iter().any(|name| entries.get(*name).is_some_and(|v| !v.is_null()))
 }
 
 pub fn quantization_summary(dir: &Path, cfg: &Value) -> Option<String> {
@@ -315,6 +319,12 @@ mod tests {
 
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn irrelevant_task_mappings_do_not_require_remote_execution() {
+        assert!(!wants_remote_code(&serde_json::json!({"auto_map":{"AutoModelForQuestionAnswering":"optional.QA"}})));
+        assert!(wants_remote_code(&serde_json::json!({"auto_map":{"AutoConfig":"custom.Config"}})));
     }
 
     #[test]

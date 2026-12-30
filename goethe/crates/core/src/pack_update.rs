@@ -1,7 +1,7 @@
 // Kernel pack updates for installed models: only the blocks the installed pack lacks are fetched, the swap is atomic, one rollback is kept.
 
 use crate::engines::goethe_engine::{PACK_FILE, PACK_VERIFY};
-use crate::packs::{Broker, Delta, Donor, Entry, Runner};
+use crate::packs::{Broker, Delta, Donor, Entry, Runner, SerialUpdate};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
@@ -116,7 +116,7 @@ fn verified_index(home: &Path, broker: &impl Broker, run: Runner) -> Result<(Vec
         std::fs::write(&ix, &raw).map_err(|e| e.to_string())?;
         std::fs::write(&sg, sig).map_err(|e| e.to_string())?;
         let s = |p: &Path| p.to_string_lossy().into_owned();
-        let last = crate::packs::last_serial(home);
+        let last = crate::packs::last_serial(home)?;
         let args = ["index".to_string(), "verify".into(), "--index".into(), s(&ix), "--sig".into(), s(&sg), "--last-serial".into(), last.to_string()];
         let (code, out) = run(&args).map_err(|e| format!("the pack index did not verify: {e}"))?;
         let serial = serde_json::from_str::<Value>(&out).ok().and_then(|v| v["serial"].as_u64());
@@ -142,13 +142,14 @@ pub fn refresh(home: &Path, model_id: &str, dir: &Path, arch: &str, broker: &imp
         )));
     }
     if entry.manifest_sha256 == installed {
-        let fetched = overlay_only(dir, &entry, &installed, broker, run)?;
-        crate::packs::store_serial(home, serial)?;
+        let serial = crate::packs::serial_update(home, serial)?;
+        let fetched = overlay_only(dir, &entry, &installed, broker, run, &serial)?;
         return Ok(Outcome::Overlaid(fetched));
     }
     let plan = crate::packs::plan(home, model_id, arch, None, broker, run)?.ok_or_else(|| format!("the signed index has no pack for {model_id} on {arch}"))?;
+    let serial = crate::packs::serial_update(home, plan.serial)?;
     let donor = donor_of(dir, arch, run)?;
-    let built = crate::packs::finish_as(home, dir, arch, &plan, broker, run, crate::packs::Next { suffix: NEW, donor: Some(&donor) });
+    let built = crate::packs::finish_as(home, dir, arch, &plan, broker, run, crate::packs::Next { suffix: NEW, donor: Some(&donor), serial: &serial });
     let (_, delta) = match built {
         Ok(b) => b,
         Err(e) => {
@@ -156,11 +157,10 @@ pub fn refresh(home: &Path, model_id: &str, dir: &Path, arch: &str, broker: &imp
             return Err(format!("{model_id}: the pack update was refused and the installed pack is kept: {e}"));
         }
     };
-    if let Err(e) = swap_in(dir) {
+    if let Err(e) = serial.store().and_then(|()| swap_in(dir)) {
         drop_new(dir);
         return Err(format!("{model_id}: {e}; the installed pack is kept"));
     }
-    crate::packs::store_serial(home, plan.serial)?;
     Ok(Outcome::Updated(delta))
 }
 
@@ -170,7 +170,7 @@ pub fn installed_overlays(dir: &Path) -> Vec<String> {
     v["files"].as_array().into_iter().flatten().filter_map(|f| f.as_str().map(String::from)).collect()
 }
 
-fn overlay_only(dir: &Path, entry: &Entry, installed: &str, broker: &impl Broker, run: Runner) -> Result<u64, String> {
+fn overlay_only(dir: &Path, entry: &Entry, installed: &str, broker: &impl Broker, run: Runner, serial: &SerialUpdate) -> Result<u64, String> {
     // The entry lists overlays for the installed base: fetch only those (small), check each against its hash and the engine, then stack them.
     let have = installed_overlays(dir);
     let mut files = have.clone();
@@ -195,7 +195,8 @@ fn overlay_only(dir: &Path, entry: &Entry, installed: &str, broker: &impl Broker
         fetched += o.size;
         files.push(o.file.clone());
     }
-    std::fs::write(dir.join(OVERLAYS), serde_json::json!({ "files": files }).to_string()).map_err(|e| e.to_string())?;
+    serial.store()?;
+    crate::paths::write_private(&dir.join(OVERLAYS), serde_json::json!({ "files": files }).to_string().as_bytes()).map_err(|e| e.to_string())?;
     Ok(fetched)
 }
 
@@ -590,7 +591,7 @@ mod tests {
         let mut w = world(&v1, "0.2.0", ov);
         w.files.insert("fix1.gcoverlay".into(), overlay);
         let (home, dir) = install(&v1);
-        crate::packs::store_serial(home.path(), 12).unwrap();
+        crate::packs::serial_update(home.path(), 12).unwrap().store().unwrap();
         let inner = engine(&w, &v1, false);
         let old_serial = move |a: &[String]| {
             let last: u64 = a.iter().position(|x| x == "--last-serial").and_then(|i| a.get(i + 1)).and_then(|n| n.parse().ok()).unwrap_or(0);
@@ -601,6 +602,29 @@ mod tests {
         assert!(err.contains("did not verify"), "{err}");
         untouched(home.path(), dir.path(), &v1, &b);
         assert_eq!(std::fs::read_to_string(home.path().join("packs/serial")).unwrap().trim(), "12");
+    }
+
+    #[test]
+    fn an_overlay_update_rechecks_the_serial_before_publication() {
+        let v1 = pack_v("1", &[blob(1), blob(2)]);
+        let overlay = b"overlay manifest and blocks".to_vec();
+        let ov = serde_json::json!([{"file": "fix1.gcoverlay", "base": v1.manifest_sha, "size": overlay.len(), "sha256": sha(&overlay), "sig": {"keyid": "k"}}]);
+        let mut w = world(&v1, "0.2.0", ov);
+        w.files.insert("fix1.gcoverlay".into(), overlay);
+        let (home, dir) = install(&v1);
+        let b = broker(&w);
+        let inner = engine(&w, &v1, false);
+        let run = |args: &[String]| {
+            let answer = inner(args)?;
+            if args[0] == "index" && args[1] == "verify" {
+                crate::packs::serial_update(home.path(), 10)?.store()?;
+            }
+            Ok(answer)
+        };
+        let err = refresh(home.path(), "org/m-gguf", dir.path(), "sm_120a", &b, &run).unwrap_err();
+        assert!(err.contains("older than the one installed"), "{err}");
+        untouched(home.path(), dir.path(), &v1, &b);
+        assert_eq!(crate::packs::last_serial(home.path()).unwrap(), 10);
     }
 
     #[test]

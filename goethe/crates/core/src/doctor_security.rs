@@ -24,7 +24,7 @@ pub enum PackIndexState {
 pub struct SecurityProbe {
     pub now_unix: i64,
     pub daemon_uid: Option<u32>,
-    pub ld_library_path_set: bool,
+    pub ld_library_path_set: Option<bool>,
     pub credential_files: Vec<(String, PathBuf)>,
     pub interface_ip: fn(&str) -> Option<Ipv4Addr>,
     pub pack_index: Box<dyn Fn(&Path) -> PackIndexState>,
@@ -50,10 +50,11 @@ impl SecurityProbe {
                 credential_files.push((label.into(), user_home.join(rel)));
             }
         }
+        let daemon = daemon_proc(home);
         SecurityProbe {
             now_unix: crate::sys::unix_secs(),
-            daemon_uid: read_daemon_uid(home),
-            ld_library_path_set: std::env::var_os("LD_LIBRARY_PATH").is_some_and(|v| !v.is_empty()),
+            daemon_uid: daemon.as_deref().and_then(read_daemon_uid),
+            ld_library_path_set: daemon.as_deref().and_then(daemon_library_path),
             credential_files,
             interface_ip: crate::nginx::interface_ipv4,
             pack_index: Box::new(verify_local_pack_index),
@@ -120,9 +121,21 @@ fn open_readonly_db(home: &Path) -> DbState {
     }
 }
 
-fn read_daemon_uid(home: &Path) -> Option<u32> {
+fn daemon_proc(home: &Path) -> Option<PathBuf> {
+    // A stale PID marker is ignored when the process is no longer goethed.
     let pid: u32 = fs::read_to_string(home.join("goethed.running")).ok()?.trim().parse().ok()?;
-    let status = fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+    let dir = PathBuf::from(format!("/proc/{pid}"));
+    (fs::read_to_string(dir.join("comm")).ok()?.trim() == "goethed").then_some(dir)
+}
+
+fn daemon_library_path(dir: &Path) -> Option<bool> {
+    // Only the presence of the daemon's startup setting is reported.
+    let env = fs::read(dir.join("environ")).ok()?;
+    Some(env.split(|&b| b == 0).any(|line| line.strip_prefix(b"LD_LIBRARY_PATH=").is_some_and(|v| !v.is_empty())))
+}
+
+fn read_daemon_uid(dir: &Path) -> Option<u32> {
+    let status = fs::read_to_string(dir.join("status")).ok()?;
     status
         .lines()
         .find_map(|l| l.strip_prefix("Uid:"))?
@@ -145,11 +158,15 @@ fn verify_local_pack_index(home: &Path) -> PackIndexState {
     if !python.is_file() {
         return PackIndexState::Unverified("signed pack index present but local verifier (goethe-engine) is unavailable".into());
     }
-    let last = crate::packs::last_serial(home);
-    let out = std::process::Command::new(python)
-        .args([
+    let Ok(last) = crate::packs::last_serial(home) else {
+        return PackIndexState::Unverified("local pack index serial is unreadable".into());
+    };
+    let out = crate::sys::output_within(
+        std::process::Command::new(python).args([
+            "-I",
+            "-B",
             "-m",
-            "goethe_engine.pack",
+            "goethe_engine",
             "index",
             "verify",
             "--index",
@@ -158,12 +175,14 @@ fn verify_local_pack_index(home: &Path) -> PackIndexState {
             &sg.to_string_lossy(),
             "--last-serial",
             &last.to_string(),
-        ])
-        .output();
+        ]), std::time::Duration::from_secs(15));
     let Ok(out) = out else {
         return PackIndexState::Unverified("could not execute pack index verifier".into());
     };
     if !out.status.success() {
+        if String::from_utf8_lossy(&out.stderr).contains("index expired") {
+            return PackIndexState::Unverified("local pack index expired; refresh the signed index".into());
+        }
         return PackIndexState::Unverified("local pack index signature or rollback check failed".into());
     }
     let Ok(v) = serde_json::from_slice::<serde_json::Value>(&out.stdout) else {
@@ -354,11 +373,11 @@ fn check_daemon_privilege(uid: Option<u32>) -> Check {
     }
 }
 
-fn check_ld_library_path(set: bool) -> Check {
-    if set {
-        item("ld_library_path", "WARN", "LD_LIBRARY_PATH is set in this environment and may be inherited by engines; unset it before starting goethed")
-    } else {
-        item("ld_library_path", "OK", "LD_LIBRARY_PATH is unset")
+fn check_ld_library_path(set: Option<bool>) -> Check {
+    match set {
+        Some(true) => item("ld_library_path", "WARN", "goethed started with LD_LIBRARY_PATH set; review engine inheritance"),
+        Some(false) => item("ld_library_path", "OK", "goethed started without LD_LIBRARY_PATH"),
+        None => item("ld_library_path", "WARN", "goethed startup environment unavailable"),
     }
 }
 
@@ -395,6 +414,35 @@ mod tests {
     }
 
     #[test]
+    fn pack_check_invokes_the_offline_index_subcommand() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path();
+        for path in ["packs/index.json", "packs/index.sig"] {
+            write_mode(&dir.join(path), b"fixture", 0o600);
+        }
+        let python = dir.join("py-env/bin/python");
+        let script = br#"#!/bin/sh
+[ "$1 $2 $3 $4 $5 $6" = "-I -B -m goethe_engine index verify" ] || exit 2
+echo '{"serial":16,"expires":"2027-02-27T00:00:00Z"}'
+"#;
+        write_mode(&python, script, 0o700);
+        assert!(matches!(verify_local_pack_index(dir), PackIndexState::Verified(VerifiedPackIndex { serial: 16, .. })));
+        write_mode(&python, b"#!/bin/sh\necho 'index expired' >&2\nexit 1\n", 0o700);
+        assert!(matches!(verify_local_pack_index(dir), PackIndexState::Unverified(reason) if reason.contains("expired")));
+    }
+
+    #[test]
+    fn library_path_is_checked_only_in_the_daemon_environment() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(daemon_library_path(dir.path()), None);
+        let path = dir.path().join("environ");
+        fs::write(&path, b"OTHER=LD_LIBRARY_PATH=example\0LD_LIBRARY_PATH=\0").unwrap();
+        assert_eq!(daemon_library_path(dir.path()), Some(false));
+        fs::write(&path, b"OTHER=x\0LD_LIBRARY_PATH=/private/example\0").unwrap();
+        assert_eq!(daemon_library_path(dir.path()), Some(true));
+    }
+
+    #[test]
     fn secure_fixture_passes_readonly_and_redacts_secrets() {
         let h = tempfile::tempdir().unwrap();
         let now = 1_800_000_000i64;
@@ -414,7 +462,7 @@ mod tests {
         let probe = SecurityProbe {
             now_unix: now,
             daemon_uid: Some(1000),
-            ld_library_path_set: false,
+            ld_library_path_set: Some(false),
             credential_files: vec![
                 ("platform/credentials".into(), crate::client::link::credentials_path(h.path())),
                 ("nginx/certs/server.key".into(), crate::nginx::tls_key_path(h.path())),
@@ -449,7 +497,7 @@ mod tests {
         let probe = SecurityProbe {
             now_unix: now,
             daemon_uid: Some(0),
-            ld_library_path_set: true,
+            ld_library_path_set: Some(true),
             credential_files: vec![("platform/credentials".into(), crate::client::link::credentials_path(h.path()))],
             interface_ip: |_| Some(Ipv4Addr::new(10, 0, 0, 5)),
             pack_index: Box::new(move |_| PackIndexState::Verified(VerifiedPackIndex { serial: 7, expires: past_rfc.clone() })),
@@ -478,7 +526,7 @@ mod tests {
         let probe = SecurityProbe {
             now_unix: 1_800_000_000,
             daemon_uid: None,
-            ld_library_path_set: false,
+            ld_library_path_set: Some(false),
             credential_files: Vec::new(),
             interface_ip: |_| None,
             pack_index: Box::new(verify_local_pack_index),

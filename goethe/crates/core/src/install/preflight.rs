@@ -47,11 +47,7 @@ pub struct PreflightDecision {
 impl PreflightDecision {
     pub fn summary(&self) -> String {
         // Human-readable preflight summary shared by plan (--dry-run) and install confirmation.
-        let rev = if self.pinned_revision.len() > 12 {
-            &self.pinned_revision[..12]
-        } else {
-            &self.pinned_revision
-        };
+        let rev = self.pinned_revision.get(..12).unwrap_or(&self.pinned_revision);
         let rt = match &self.runtime {
             SelectedRuntime::GoetheEngine { arch, format } => {
                 format!("goethe-engine ({format}, {arch})")
@@ -103,6 +99,7 @@ pub struct PreflightInput<'a> {
     pub pre: &'a hf::ModelPreflight,
     pub config: Option<&'a Value>,
     pub index_files: Option<&'a [String]>,
+    pub selected_gguf: Option<&'a [String]>,
     pub entry: Option<&'a RegistryModel>,
     pub opts: &'a InstallOpts,
     pub sglang_support: &'a crate::scan::SglangInfo,
@@ -122,18 +119,18 @@ pub fn pinned_revision(pre: &hf::ModelPreflight, requested: Option<&str>) -> Str
         .unwrap_or_else(|| "main".to_string())
 }
 
-pub fn index_shard_files(index: &Value) -> Vec<String> {
-    // Unique shard filenames referenced by model.safetensors.index.json weight_map.
-    let set: BTreeSet<String> = index
-        .get("weight_map")
-        .and_then(|m| m.as_object())
-        .map(|m| {
-            m.values()
-                .filter_map(|v| v.as_str().map(String::from))
-                .collect()
-        })
-        .unwrap_or_default();
-    set.into_iter().collect()
+pub fn index_shard_files(index: &Value) -> Result<Vec<String>, String> {
+    // Every selected shard must be a safetensors file within the model directory.
+    let map = index.get("weight_map").and_then(Value::as_object).filter(|m| !m.is_empty())
+        .ok_or("model.safetensors.index.json has no non-empty weight_map")?;
+    let mut files = BTreeSet::new();
+    for value in map.values() {
+        let name = value.as_str().filter(|n| n.ends_with(".safetensors"))
+            .ok_or("unsupported shard in model.safetensors.index.json")?;
+        crate::model_facts::shard_path(Path::new("."), name)?;
+        files.insert(name.to_string());
+    }
+    Ok(files.into_iter().collect())
 }
 
 fn catalog_trusts_remote_code(entry: Option<&RegistryModel>) -> bool {
@@ -185,8 +182,12 @@ pub fn evaluate(input: &PreflightInput<'_>) -> Result<PreflightDecision, String>
                 "{id} is not supported: {why_sglang}{why}; {NOTHING_DOWNLOADED}"
             ));
         }
-        let files = crate::engines::llama_cpp::pick_gguf(&names, input.opts.quant.as_deref())
-            .map_err(|e| format!("{id}: {e}; {NOTHING_DOWNLOADED}"))?;
+        let files = match input.selected_gguf {
+            Some(files) if files.iter().all(|f| names.contains(&f.as_str())) => files.to_vec(),
+            Some(_) => return Err(format!("{id}: selected GGUF files changed during preflight; {NOTHING_DOWNLOADED}")),
+            None => crate::engines::llama_cpp::pick_gguf(&names, input.opts.quant.as_deref())
+                .map_err(|e| format!("{id}: {e}; {NOTHING_DOWNLOADED}"))?,
+        };
         if let Err(why) = &input.llama_ready {
             return Err(format!(
                 "{id} is not supported: {why_sglang}{why}; {NOTHING_DOWNLOADED}"
@@ -211,7 +212,7 @@ pub fn evaluate(input: &PreflightInput<'_>) -> Result<PreflightDecision, String>
             custom_code_opt_in: false,
         })
     };
-    if input.opts.quant.is_some() || (input.config.is_none() && has_gguf) {
+    if input.selected_gguf.is_some() || input.opts.quant.is_some() || (input.config.is_none() && has_gguf) {
         return select_gguf(if input.config.is_some() {
             ""
         } else {
@@ -258,7 +259,7 @@ pub fn evaluate(input: &PreflightInput<'_>) -> Result<PreflightDecision, String>
     if let Some(shards) = input.index_files {
         if let Some(missing) = shards
             .iter()
-            .find(|f| !input.pre.siblings.iter().any(|s| &s.rfilename == *f))
+            .find(|f| !st_files.iter().any(|s| &s.rfilename == *f))
         {
             return Err(crate::errcode::coded(
                 crate::errcode::Code::ModelFiles,
@@ -418,6 +419,7 @@ mod tests {
             requested_revision: None,
             pre: &pre,
             config: Some(&cfg),
+            selected_gguf: None,
             index_files: None,
             entry: None,
             opts: &opts,
@@ -457,6 +459,7 @@ mod tests {
             requested_revision: None,
             pre: &pre,
             config: Some(&cfg),
+            selected_gguf: None,
             index_files: None,
             entry: None,
             opts: &default_opts,
@@ -485,6 +488,7 @@ mod tests {
             requested_revision: None,
             pre: &pre,
             config: Some(&cfg),
+            selected_gguf: None,
             index_files: None,
             entry: None,
             opts: &opt_in,
@@ -527,6 +531,7 @@ mod tests {
             requested_revision: None,
             pre: &pre,
             config: Some(&cfg),
+            selected_gguf: None,
             index_files: None,
             entry: None,
             opts: &opts,
@@ -546,6 +551,14 @@ mod tests {
             .selected_files
             .iter()
             .any(|f| f.ends_with(".bin") || f.ends_with(".pth") || f.ends_with(".onnx")));
+    }
+
+    #[test]
+    fn invalid_shard_references_are_refused() {
+        for bad in [serde_json::json!({}), serde_json::json!({"weight_map":{}}), serde_json::json!({"weight_map":{"a":"../other.safetensors"}}),
+                    serde_json::json!({"weight_map":{"a":"weights.bin"}}), serde_json::json!({"weight_map":{"a":42}})] {
+            assert!(index_shard_files(&bad).is_err());
+        }
     }
 
     #[test]
@@ -575,6 +588,7 @@ mod tests {
             requested_revision: None,
             pre: &pre,
             config: Some(&cfg),
+            selected_gguf: None,
             index_files: Some(&shards),
             entry: None,
             opts: &opts,
@@ -621,6 +635,7 @@ mod tests {
                 requested_revision: None,
                 pre: &pre,
                 config: Some(&cfg),
+                selected_gguf: None,
                 index_files: None,
                 entry: None,
                 opts,
@@ -670,6 +685,7 @@ mod tests {
             requested_revision: None,
             pre: &pre,
             config: None,
+            selected_gguf: None,
             index_files: None,
             entry: None,
             opts: &opts,
@@ -698,6 +714,7 @@ mod tests {
             requested_revision: None,
             pre: &pre,
             config: None,
+            selected_gguf: None,
             index_files: None,
             entry: None,
             opts: &pinned,

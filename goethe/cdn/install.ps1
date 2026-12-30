@@ -347,7 +347,7 @@ function Invoke-LinuxInstaller {
         else { $forward.Add($a) }
     }
     if (-not $env:GOETHE_AUTHKEY -and -not $env:GOETHE_LOGIN) { $env:GOETHE_LOGIN = '0' }
-    $names = @('GOETHE_PKG_URL', 'GOETHE_AUTHKEY', 'GOETHE_PKG_TOKEN', 'GOETHE_PLATFORM_URL', 'GOETHE_HOME', 'GOETHE_LOGIN', 'GOETHE_VERSION', 'GOETHE_ALLOW_HTTP')
+    $names = @('GOETHE_PKG_URL', 'GOETHE_AUTHKEY', 'GOETHE_PKG_TOKEN', 'GOETHE_PLATFORM_URL', 'GOETHE_HOME', 'GOETHE_LOGIN', 'GOETHE_VERSION', 'GOETHE_ALLOW_HTTP', 'GOETHE_NO_ERROR_REPORTS')
     $pass = @($names | Where-Object { [Environment]::GetEnvironmentVariable($_) } | ForEach-Object { "$_/u" })
     if ($env:WSLENV) { $pass = @($env:WSLENV) + $pass }
     $env:WSLENV = $pass -join ':'

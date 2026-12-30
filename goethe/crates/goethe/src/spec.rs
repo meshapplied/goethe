@@ -78,16 +78,7 @@ impl CommandExt for CmdMeta {}
 
 impl CmdMeta {
     const fn of(risk: Risk) -> Self {
-        CmdMeta {
-            risk,
-            needs: &[],
-            gives: &[],
-            confirms: false,
-            terminal: false,
-            says: &[],
-            undoes: &[],
-            shows: &[],
-        }
+        CmdMeta { risk, needs: &[], gives: &[], confirms: false, terminal: false, says: &[], undoes: &[], shows: &[] }
     }
 
     pub const fn read() -> Self {
@@ -135,18 +126,12 @@ impl CmdMeta {
 
     pub const fn confirms(self) -> Self {
         // The command asks before it deletes or replaces; Ask asks on its own screen and passes --yes.
-        CmdMeta {
-            confirms: true,
-            ..self
-        }
+        CmdMeta { confirms: true, ..self }
     }
 
     pub const fn terminal(self) -> Self {
         // The command takes over the terminal (a chat screen), so it never runs in the background.
-        CmdMeta {
-            terminal: true,
-            ..self
-        }
+        CmdMeta { terminal: true, ..self }
     }
 }
 
@@ -220,26 +205,17 @@ impl ArgExt for ArgMeta {}
 
 impl ArgMeta {
     pub const fn of(value: Value) -> Self {
-        ArgMeta {
-            value,
-            asked: Asked::No,
-        }
+        ArgMeta { value, asked: Asked::No }
     }
 
     pub const fn asked(self) -> Self {
         // Optional for the CLI (it asks on a terminal itself), but Ask asks for it before the command runs in the background.
-        ArgMeta {
-            asked: Asked::Always,
-            ..self
-        }
+        ArgMeta { asked: Asked::Always, ..self }
     }
 
     pub const fn asked_with(self, sibling: &'static str) -> Self {
         // Optional for the CLI (a remembered value may stand in), but Ask asks for it once `sibling` is given.
-        ArgMeta {
-            asked: Asked::With(sibling),
-            ..self
-        }
+        ArgMeta { asked: Asked::With(sibling), ..self }
     }
 }
 
@@ -269,14 +245,7 @@ fn value_of(arg: &Arg) -> Option<Value> {
     }
     use std::any::TypeId;
     let t = arg.get_value_parser().type_id();
-    let numeric = [
-        TypeId::of::<u16>(),
-        TypeId::of::<u32>(),
-        TypeId::of::<u64>(),
-        TypeId::of::<usize>(),
-        TypeId::of::<i64>(),
-        TypeId::of::<f64>(),
-    ];
+    let numeric = [TypeId::of::<u16>(), TypeId::of::<u32>(), TypeId::of::<u64>(), TypeId::of::<usize>(), TypeId::of::<i64>(), TypeId::of::<f64>()];
     numeric.iter().any(|n| t == *n).then_some(Value::Number)
 }
 
@@ -361,11 +330,7 @@ impl Node {
     fn find_mut(&mut self, path: &[String]) -> Option<&mut Node> {
         match path.split_first() {
             None => Some(self),
-            Some((head, rest)) => self
-                .commands
-                .iter_mut()
-                .find(|c| c.path.rsplit(' ').next() == Some(head.as_str()))?
-                .find_mut(rest),
+            Some((head, rest)) => self.commands.iter_mut().find(|c| c.path.rsplit(' ').next() == Some(head.as_str()))?.find_mut(rest),
         }
     }
 }
@@ -384,29 +349,12 @@ fn arg_doc(a: &Arg) -> ArgDoc {
         kind,
         long: a.get_long().map(str::to_string),
         short: a.get_short(),
-        value_name: takes.then(|| {
-            a.get_value_names()
-                .and_then(|v| v.first())
-                .map_or_else(|| a.get_id().to_string().to_uppercase(), |n| n.to_string())
-        }),
+        value_name: takes.then(|| a.get_value_names().and_then(|v| v.first()).map_or_else(|| a.get_id().to_string().to_uppercase(), |n| n.to_string())),
         value: value_of(a),
         required: a.is_required_set(),
-        multiple: takes
-            && (matches!(a.get_action(), clap::ArgAction::Append)
-                || a.get_num_args().is_some_and(|r| r.max_values() > 1)),
-        default: a
-            .get_default_values()
-            .first()
-            .map(|v| v.to_string_lossy().into_owned()),
-        possible_values: if takes {
-            a.get_possible_values()
-                .iter()
-                .filter(|v| !v.is_hide_set())
-                .map(|v| v.get_name().to_string())
-                .collect()
-        } else {
-            Vec::new()
-        },
+        multiple: takes && (matches!(a.get_action(), clap::ArgAction::Append) || a.get_num_args().is_some_and(|r| r.max_values() > 1)),
+        default: a.get_default_values().first().map(|v| v.to_string_lossy().into_owned()),
+        possible_values: if takes { a.get_possible_values().iter().filter(|v| !v.is_hide_set()).map(|v| v.get_name().to_string()).collect() } else { Vec::new() },
         asked: arg_meta(a).map_or(Asked::No, |m| m.asked),
         widens: a.get::<Widens>().is_some(),
         help: a.get_help().map(ToString::to_string).unwrap_or_default(),
@@ -424,12 +372,7 @@ fn node_under(cmd: &Command, path: &str, inherited: &[ArgDoc]) -> Node {
     let own: Vec<ArgDoc> = cmd.get_arguments().filter(visible).map(arg_doc).collect();
     let mut down = inherited.to_vec();
     if path.contains(' ') {
-        down.extend(
-            cmd.get_arguments()
-                .filter(visible)
-                .filter(|a| a.is_global_set())
-                .map(arg_doc),
-        );
+        down.extend(cmd.get_arguments().filter(visible).filter(|a| a.is_global_set()).map(arg_doc));
     }
     Node {
         path: path.to_string(),
@@ -451,19 +394,10 @@ fn examples(cmd: &Command, out: &mut Vec<String>) {
     // The copyable lines (marked with an arrow) under each command's help.
     if let Some(after) = cmd.get_after_help() {
         let text = after.to_string();
-        out.extend(
-            text.lines()
-                .filter_map(|l| l.split_once("\u{2192} goethe "))
-                .map(|(_, rest)| {
-                    let rest = rest
-                        .split("  ")
-                        .next()
-                        .unwrap_or(rest)
-                        .trim()
-                        .trim_end_matches(')');
-                    format!("goethe {rest}")
-                }),
-        );
+        out.extend(text.lines().filter_map(|l| l.split_once("\u{2192} goethe ")).map(|(_, rest)| {
+            let rest = rest.split("  ").next().unwrap_or(rest).trim().trim_end_matches(')');
+            format!("goethe {rest}")
+        }));
     }
     for sub in cmd.get_subcommands().filter(|s| !s.is_hide_set()) {
         examples(sub, out);
@@ -489,10 +423,7 @@ fn filled(example: &str) -> Vec<&str> {
 #[cfg(test)]
 fn example_path(root: &Command, example: &str) -> Result<Vec<String>, String> {
     // The command an example runs, found by parsing it the way goethe would.
-    let m = root
-        .clone()
-        .try_get_matches_from(filled(example))
-        .map_err(|e| format!("{example}: {}", e.kind()))?;
+    let m = root.clone().try_get_matches_from(filled(example)).map_err(|e| format!("{example}: {}", e.kind()))?;
     let mut path = Vec::new();
     let mut at = &m;
     while let Some((name, sub)) = at.subcommand() {
@@ -510,18 +441,10 @@ pub fn reference() -> Result<Node, String> {
     let mut doc = node(&root, "goethe");
     let mut lines = Vec::new();
     examples(&root, &mut lines);
-    lines.extend(
-        crate::HELP_SECTIONS
-            .iter()
-            .flat_map(|(_, rows)| rows.iter())
-            .map(|(c, _)| c.to_string())
-            .filter(|c| c.split_whitespace().nth(1).is_some() && !crate::is_ask(c)),
-    );
+    lines.extend(crate::HELP_SECTIONS.iter().flat_map(|(_, rows)| rows.iter()).map(|(c, _)| c.to_string()).filter(|c| c.split_whitespace().nth(1).is_some() && !crate::is_ask(c)));
     for ex in lines {
         let path = example_path(&root, &ex)?;
-        let at = doc
-            .find_mut(&path)
-            .ok_or_else(|| format!("{ex}: no command {path:?} in the reference"))?;
+        let at = doc.find_mut(&path).ok_or_else(|| format!("{ex}: no command {path:?} in the reference"))?;
         if !at.examples.iter().any(|e| filled(e) == filled(&ex)) {
             at.examples.push(ex);
         }
@@ -535,10 +458,7 @@ mod tests {
     use clap::CommandFactory;
 
     fn visible(cmd: &Command, path: &mut Vec<String>, out: &mut Vec<(String, Command)>) {
-        for sub in cmd
-            .get_subcommands()
-            .filter(|s| !s.is_hide_set() && s.get_name() != "help")
-        {
+        for sub in cmd.get_subcommands().filter(|s| !s.is_hide_set() && s.get_name() != "help") {
             path.push(sub.get_name().to_string());
             out.push((path.join(" "), sub.clone()));
             visible(sub, path, out);
@@ -548,11 +468,7 @@ mod tests {
 
     fn commands() -> Vec<(String, Command)> {
         let mut out = Vec::new();
-        visible(
-            &crate::Cli::command(),
-            &mut vec!["goethe".to_string()],
-            &mut out,
-        );
+        visible(&crate::Cli::command(), &mut vec!["goethe".to_string()], &mut out);
         out
     }
 
@@ -568,22 +484,14 @@ mod tests {
     fn all_paths() -> Vec<String> {
         // Every CLI command, hidden or not, including the root itself: the console catalog classifies goethe remote even while it stays out of --help.
         let mut out = vec!["goethe".to_string()];
-        all(
-            &crate::Cli::command(),
-            &mut vec!["goethe".to_string()],
-            &mut out,
-        );
+        all(&crate::Cli::command(), &mut vec!["goethe".to_string()], &mut out);
         out
     }
 
     #[test]
     fn every_visible_command_says_what_it_risks() {
         // A new command without a CmdMeta fails here, listed by name.
-        let gaps: Vec<String> = commands()
-            .into_iter()
-            .filter(|(_, c)| cmd_meta(c).is_none())
-            .map(|(p, _)| p)
-            .collect();
+        let gaps: Vec<String> = commands().into_iter().filter(|(_, c)| cmd_meta(c).is_none()).map(|(p, _)| p).collect();
         assert!(gaps.is_empty(), "commands without CmdMeta: {gaps:#?}");
     }
 
@@ -592,10 +500,7 @@ mod tests {
         // A value-taking argument needs a declared kind unless clap's possible values or number parser already say it.
         let mut gaps = Vec::new();
         for (path, cmd) in commands() {
-            for a in cmd
-                .get_arguments()
-                .filter(|a| !a.is_hide_set() && !a.is_last_set() && a.get_action().takes_values())
-            {
+            for a in cmd.get_arguments().filter(|a| !a.is_hide_set() && !a.is_last_set() && a.get_action().takes_values()) {
                 if value_of(a).is_none() {
                     gaps.push(format!("{path} {}", a.get_id()));
                 }
@@ -610,11 +515,7 @@ mod tests {
         for (path, cmd) in commands() {
             for a in cmd.get_arguments() {
                 if let Some(Asked::With(s)) = arg_meta(a).map(|m| m.asked) {
-                    assert!(
-                        cmd.get_arguments().any(|b| b.get_id() == s),
-                        "{path} --{}: asked_with {s} is not an argument here",
-                        a.get_id()
-                    );
+                    assert!(cmd.get_arguments().any(|b| b.get_id() == s), "{path} --{}: asked_with {s} is not an argument here", a.get_id());
                 }
             }
         }
@@ -624,11 +525,7 @@ mod tests {
     fn each_fact_has_exactly_one_command_that_gives_it() {
         // Ask puts the giver of a missing fact first, so there must be one and only one.
         for fact in [Fact::Daemon, Fact::Installed, Fact::Loaded, Fact::Key] {
-            let givers: Vec<String> = commands()
-                .into_iter()
-                .filter(|(_, c)| cmd_meta(c).is_some_and(|m| m.gives.contains(&fact)))
-                .map(|(p, _)| p)
-                .collect();
+            let givers: Vec<String> = commands().into_iter().filter(|(_, c)| cmd_meta(c).is_some_and(|m| m.gives.contains(&fact))).map(|(p, _)| p).collect();
             assert_eq!(givers.len(), 1, "{fact:?} is given by {givers:?}");
         }
     }
@@ -639,18 +536,9 @@ mod tests {
         let doc = reference().expect("every example parses");
         let mut all = Vec::new();
         doc.walk(&mut all);
-        let mut gaps: Vec<String> = all
-            .iter()
-            .filter(|n| n.path != "goethe" && n.about.trim().is_empty())
-            .map(|n| format!("{} (about)", n.path))
-            .collect();
+        let mut gaps: Vec<String> = all.iter().filter(|n| n.path != "goethe" && n.about.trim().is_empty()).map(|n| format!("{} (about)", n.path)).collect();
         for n in &all {
-            gaps.extend(
-                n.args
-                    .iter()
-                    .filter(|a| a.help.trim().is_empty())
-                    .map(|a| format!("{} {}", n.path, a.id)),
-            );
+            gaps.extend(n.args.iter().filter(|a| a.help.trim().is_empty()).map(|a| format!("{} {}", n.path, a.id)));
         }
         assert!(gaps.is_empty(), "missing help: {gaps:#?}");
     }
@@ -725,10 +613,7 @@ mod tests {
             ("goethe update", Action("goethe.update")),
             ("goethe update engine", Action("goethe.update")),
             ("goethe update rollback", Action("goethe.update.rollback")),
-            (
-                "goethe uninstall",
-                Never("irreversible, and removes the agent that could undo it"),
-            ),
+            ("goethe uninstall", Never("irreversible, and removes the agent that could undo it")),
             ("goethe login", Never(LOCAL)),
             ("goethe logout", Never(CHANNEL)),
             ("goethe remote", Planned("remote.read")),
@@ -739,15 +624,9 @@ mod tests {
             ("goethe remote trust list", Planned("remote.read")),
             ("goethe remote trust add", Action("trust.add")),
             ("goethe remote trust remove", Action("trust.remove")),
-            (
-                "goethe remote reseal",
-                Never("a local secret the console never reaches, by design"),
-            ),
+            ("goethe remote reseal", Never("a local secret the console never reaches, by design")),
             ("goethe config", Planned("config.set")),
-            (
-                "goethe config path",
-                Never("prints a local path, a way out of the catalog"),
-            ),
+            ("goethe config path", Never("prints a local path, a way out of the catalog")),
             ("goethe config status", Planned("config.read")),
             ("goethe config edit", Never(INTERACTIVE)),
             ("goethe receipt", Never(LOCAL)),
@@ -756,34 +635,18 @@ mod tests {
             ("goethe completion install", Never(LOCAL)),
             ("goethe completion remove", Never(LOCAL)),
             ("goethe completion status", Never(LOCAL)),
-            (
-                "goethe setup",
-                Never("run only by install.sh, never by a signed console command"),
-            ),
-            (
-                "goethe container",
-                Never("the container entrypoint, run once at image start, never after"),
-            ),
+            ("goethe setup", Never("run only by install.sh, never by a signed console command")),
+            ("goethe container", Never("the container entrypoint, run once at image start, never after")),
         ];
         let paths = all_paths();
         let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
-        let unclassified: Vec<&str> = paths
-            .iter()
-            .copied()
-            .filter(|p| !table.iter().any(|(t, _)| t == p))
-            .collect();
+        let unclassified: Vec<&str> = paths.iter().copied().filter(|p| !table.iter().any(|(t, _)| t == p)).collect();
         assert!(unclassified.is_empty(), "classify these CLI commands for the console (remote action, planned action or never remote): {unclassified:?}");
         for (path, how) in table {
             assert!(paths.contains(path), "{path} is no longer a CLI command");
             match how {
-                Action(a) => assert!(
-                    goethe_proto::Action::kind_of(a).is_some(),
-                    "{path}: {a} is not in the catalog"
-                ),
-                Planned(a) => assert!(
-                    goethe_proto::Action::kind_of(a).is_none(),
-                    "{path}: {a} is in the catalog now; mark it Action"
-                ),
+                Action(a) => assert!(goethe_proto::Action::kind_of(a).is_some(), "{path}: {a} is not in the catalog"),
+                Planned(a) => assert!(goethe_proto::Action::kind_of(a).is_none(), "{path}: {a} is in the catalog now; mark it Action"),
                 Never(why) => assert!(!why.is_empty()),
             }
         }
@@ -792,33 +655,13 @@ mod tests {
     #[test]
     fn cli_md_names_every_command_and_each_its_flags() {
         // docs/cli.md is written by hand around examples; every command appears in it, and each flag, long and short, in its command's section (the closest `### goethe ...` heading; global flags anywhere). O(commands x sections).
-        let md = std::fs::read_to_string(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../docs/cli.md"),
-        )
-        .expect("docs/cli.md");
+        let md = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../docs/cli.md")).expect("docs/cli.md");
         let sections: Vec<(String, &str)> = md
             .split("\n### `")
             .skip(1)
-            .map(|s| {
-                (
-                    s.split('`')
-                        .next()
-                        .unwrap_or("")
-                        .split_whitespace()
-                        .take_while(|w| !w.starts_with(['[', '<']))
-                        .collect::<Vec<_>>()
-                        .join(" "),
-                    s,
-                )
-            })
+            .map(|s| (s.split('`').next().unwrap_or("").split_whitespace().take_while(|w| !w.starts_with(['[', '<'])).collect::<Vec<_>>().join(" "), s))
             .collect();
-        let section = |path: &str| {
-            sections
-                .iter()
-                .filter(|(h, _)| path == h || path.starts_with(&format!("{h} ")))
-                .max_by_key(|(h, _)| h.len())
-                .map_or("", |(_, s)| *s)
-        };
+        let section = |path: &str| sections.iter().filter(|(h, _)| path == h || path.starts_with(&format!("{h} "))).max_by_key(|(h, _)| h.len()).map_or("", |(_, s)| *s);
         fn walk<'a>(n: &'a Node, out: &mut Vec<&'a Node>) {
             out.push(n);
             n.commands.iter().for_each(|c| walk(c, out));
@@ -831,27 +674,11 @@ mod tests {
             if !md.contains(n.path.as_str()) {
                 missing.push(n.path.clone());
             }
-            let text = if n.path == root.path {
-                md.as_str()
-            } else {
-                section(&n.path)
-            };
-            let flags = n.args.iter().flat_map(|a| {
-                a.long
-                    .iter()
-                    .map(|l| format!("--{l}"))
-                    .chain(a.short.map(|c| format!("`-{c}`")))
-            });
-            missing.extend(
-                flags
-                    .filter(|f| !text.contains(f.as_str()))
-                    .map(|f| format!("{} {f}", n.path)),
-            );
+            let text = if n.path == root.path { md.as_str() } else { section(&n.path) };
+            let flags = n.args.iter().flat_map(|a| a.long.iter().map(|l| format!("--{l}")).chain(a.short.map(|c| format!("`-{c}`"))));
+            missing.extend(flags.filter(|f| !text.contains(f.as_str())).map(|f| format!("{} {f}", n.path)));
         }
-        assert!(
-            missing.is_empty(),
-            "docs/cli.md does not document: {missing:?}"
-        );
+        assert!(missing.is_empty(), "docs/cli.md does not document: {missing:?}");
     }
 
     #[test]
@@ -863,11 +690,7 @@ mod tests {
             for p in path {
                 c = c.find_subcommand(p).unwrap_or_else(|| panic!("no {p}"));
             }
-            c.get_arguments()
-                .find(|a| a.get_id() == id)
-                .unwrap_or_else(|| panic!("no {id}"))
-                .get::<ArgValueCandidates>()
-                .is_some()
+            c.get_arguments().find(|a| a.get_id() == id).unwrap_or_else(|| panic!("no {id}")).get::<ArgValueCandidates>().is_some()
         };
         for (path, id) in [
             (&["install"][..], "gpu"),
@@ -900,27 +723,12 @@ mod tests {
     #[test]
     fn feature_names_come_from_the_clap_commands_sdk_families_and_api_names() {
         // ask is handled outside clap (never a registered subcommand), so its feature name is added by hand.
-        let mut want: Vec<String> = crate::Cli::command()
-            .get_subcommands()
-            .filter(|c| c.get_name() != "help")
-            .map(|c| format!("cli.{}", c.get_name()))
-            .collect();
+        let mut want: Vec<String> = crate::Cli::command().get_subcommands().filter(|c| c.get_name() != "help").map(|c| format!("cli.{}", c.get_name())).collect();
         want.push("cli.ask".to_string());
-        want.extend(
-            goethe_core::features::sdk_families()
-                .iter()
-                .map(|f| format!("sdk.{f}")),
-        );
-        want.extend(
-            goethe_core::features::API_NAMES
-                .iter()
-                .map(|n| format!("api.{n}")),
-        );
+        want.extend(goethe_core::features::sdk_families().iter().map(|f| format!("sdk.{f}")));
+        want.extend(goethe_core::features::API_NAMES.iter().map(|n| format!("api.{n}")));
         want.sort();
-        let mut have: Vec<String> = goethe_proto::FEATURES
-            .iter()
-            .map(|f| f.to_string())
-            .collect();
+        let mut have: Vec<String> = goethe_proto::FEATURES.iter().map(|f| f.to_string()).collect();
         have.sort();
         assert_eq!(have, want, "goethe_proto::FEATURES must list exactly the clap subcommands, sdk families and api names");
     }

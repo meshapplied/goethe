@@ -162,7 +162,7 @@ pub fn cached() -> Option<Registry> {
     cached_in(&goethe_home())
 }
 
-fn cached_in(home: &Path) -> Option<Registry> {
+pub(crate) fn cached_in(home: &Path) -> Option<Registry> {
     let text = std::fs::read_to_string(home.join("registry.cache.json")).ok()?;
     parse_registry(&serde_json::from_str::<RegistryCache>(&text).ok()?.body).ok()
 }

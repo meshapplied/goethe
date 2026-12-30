@@ -6,10 +6,11 @@ use crate::snapshot::{self, Collector};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub const INTERVAL: Duration = Duration::from_secs(10);
-pub const IDLE_LEASE_INTERVAL: Duration = Duration::from_secs(60);
+const IDLE_LEASE_INTERVAL: Duration = Duration::from_secs(30);
+const FULL_REFRESH: Duration = Duration::from_secs(300);
 const MAX_BACKOFF: Duration = Duration::from_secs(60);
 const SEND_TIMEOUT: Duration = Duration::from_secs(5);
 pub const DEBOUNCE: Duration = Duration::from_secs(1);
@@ -39,6 +40,7 @@ pub struct Worker {
     failures: u32,
     last_loaded: Option<usize>,
     last_state_sig: Option<u64>,
+    lease_until: Option<Instant>,
     server_interval: Option<u64>,
     stream_url: Option<String>,
     stream_live: Option<Arc<AtomicBool>>,
@@ -70,7 +72,7 @@ impl Worker {
             .map(|d| d.as_nanos() as u64)
             .unwrap_or(1)
             ^ ((std::process::id() as u64) << 32);
-        Worker { home, collector, client: None, failures: 0, last_loaded: None, last_state_sig: None, server_interval: None, stream_url: None, stream_live: None, last_note: None, refused_key: None, install_key: Default::default(), seed: seed | 1 }
+        Worker { home, collector, client: None, failures: 0, last_loaded: None, last_state_sig: None, lease_until: None, server_interval: None, stream_url: None, stream_live: None, last_note: None, refused_key: None, install_key: Default::default(), seed: seed | 1 }
     }
 
     pub fn step(&mut self, reason: Reason) -> (Outcome, Duration) {
@@ -90,10 +92,11 @@ impl Worker {
         };
         let mut state = link::load_state(&self.home, &link::link_key(&creds));
         if state.revoked_at.is_some() {
-            self.client = None;
+            self.forget();
             return (Outcome::Revoked, INTERVAL);
         }
         if self.client.as_ref().map(|(url, _)| url.as_str()) != Some(creds.platform_url.as_str()) {
+            self.lease_until = None;
             match Client::new(&creds.platform_url, SEND_TIMEOUT) {
                 Ok(c) => self.client = Some((creds.platform_url.clone(), c)),
                 Err(e) => return (self.failed(&mut state, e), self.backoff()),
@@ -102,10 +105,17 @@ impl Worker {
         let snap = self.collector.build(&self.home, &self.reason_word(reason), state.public_ip.as_deref());
         let loaded = snap.models.loaded.len();
         let state_sig = state_signature(&snap);
-        let idle = reason == Reason::Interval && self.last_state_sig == Some(state_sig) && snap.usage.is_none() && snap.errors.is_empty() && snap.features.is_empty();
-        let (data, usage_to) = match snapshot::encode_sent(&snap) {
-            Ok(d) => d,
-            Err(e) => return (self.failed(&mut state, e), self.backoff()),
+        let pending_usage = snap.usage.as_ref().is_some_and(|u| !u.models.is_empty() || !u.requests.is_empty());
+        let idle = reason == Reason::Interval && self.last_state_sig == Some(state_sig)
+            && !pending_usage && snap.errors.is_empty() && snap.features.is_empty();
+        let lease = idle && state.last_ok_at.is_some() && self.failures == 0 && self.lease_until.is_some_and(|until| Instant::now() < until);
+        let (data, usage_to) = if lease {
+            (br#"{"lease":true}"#.to_vec(), snap.usage.as_ref().map(|u| u.to))
+        } else {
+            match snapshot::encode_sent(&snap) {
+                Ok(d) => d,
+                Err(e) => return (self.failed(&mut state, e), self.backoff()),
+            }
         };
         let Some((_, client)) = self.client.as_ref() else {
             return (Outcome::Failed("no client".into()), self.backoff());
@@ -115,14 +125,17 @@ impl Worker {
                 let install_line = self.install_key.step(&self.home, &creds, client, reply.install_key.take(), &mut state);
                 self.last_loaded = Some(loaded);
                 self.last_state_sig = Some(state_sig);
+                if !reply.lease_supported {
+                    self.lease_until = None;
+                } else if !lease {
+                    self.lease_until = Some(Instant::now() + FULL_REFRESH);
+                }
                 self.server_interval = reply.interval;
                 self.stream_url = reply.stream_url;
                 if let Some(to) = usage_to {
                     crate::usage_log::mark_sent(&self.home, to);
                 }
-                if let Some(last) = snap.errors.last() {
-                    crate::errcode::mark_sent(&self.home, last);
-                }
+                crate::errcode::mark_sent(&self.home, &snap.errors);
                 crate::features::mark_sent(&self.home, &snap.features);
                 if let Some(raw) = reply.workspace_key {
                     self.workspace_key(&creds.workspace.id, &raw);
@@ -223,6 +236,7 @@ impl Worker {
         self.last_loaded = None;
         self.last_state_sig = None;
         self.server_interval = None;
+        self.lease_until = None;
     }
 
     fn note(&mut self, line: &str) {
@@ -238,9 +252,10 @@ impl Worker {
     }
 
     fn next_interval(&mut self, idle: bool) -> Duration {
-        // Server interval within 5 s to 60 s when set; otherwise 60 s lease fallback on idle nodes with a live managed stream, else 10 s, with up to 1 s of jitter either way.
+        // Idle leases are renewed inside the console's 45-second presence window.
         let fallback = if idle && self.stream_url.is_some() && self.is_stream_live() { IDLE_LEASE_INTERVAL } else { INTERVAL };
         let base = self.server_interval.map(|s| Duration::from_secs(s.clamp(5, 60))).unwrap_or(fallback);
+        let base = if self.lease_until.is_some() { base.min(IDLE_LEASE_INTERVAL) } else { base };
         self.seed ^= self.seed << 13;
         self.seed ^= self.seed >> 7;
         self.seed ^= self.seed << 17;
@@ -254,6 +269,11 @@ fn state_signature(snap: &snapshot::StateSnapshot) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     serde_json::json!({
         "v": &snap.node.goethe_version,
+        "gateway": &snap.node.daemon.gateway_running,
+        "private": &snap.node_private,
+        "sealed_version": snap.private.as_ref().map(|p| p.ver),
+        "directory": &snap.directory,
+        "gpu_policy": snap.gpus.iter().map(|g| (g.index, g.allowed)).collect::<Vec<_>>(),
         "models": &snap.models,
         "network": &snap.network,
         "apis": &snap.apis,
@@ -307,7 +327,7 @@ mod tests {
     }
 
     fn worker(home: &std::path::Path) -> Worker {
-        Worker::new(home.to_path_buf(), Collector::new("2026-11-11T10:00:00Z".into()))
+        Worker::new(home.to_path_buf(), Collector::fixture("2026-11-11T10:00:00Z".into()))
     }
 
     #[test]
@@ -513,6 +533,74 @@ mod tests {
     }
 
     #[test]
+    fn idle_leases_require_negotiation_and_periodic_full_refresh() {
+        let reply = r#"{"ok":true,"lease_supported":true,"interval":30}"#;
+        let m = mock::serve(vec![(200, reply.into()), (200, reply.into()), (200, reply.into()), (200, "{}".into()), (200, reply.into())]);
+        let dir = home();
+        link(dir.path(), &m.url);
+        let mut w = worker(dir.path());
+        assert_eq!(w.step(Reason::Start).0, Outcome::Sent);
+        assert_eq!(w.step(Reason::Interval).0, Outcome::Sent);
+        w.lease_until = Some(Instant::now());
+        assert_eq!(w.step(Reason::Interval).0, Outcome::Sent);
+        assert!(matches!(w.step(Reason::Interval).0, Outcome::Failed(_)));
+        assert_eq!(w.step(Reason::Interval).0, Outcome::Sent);
+        let seen = m.seen.lock().unwrap();
+        let lease = r#"{"lease":true}"#;
+        assert_eq!(seen[1].body, lease);
+        for i in [0, 2, 4] {
+            assert!(seen[i].body.contains("\"node\""));
+        }
+    }
+
+    #[test]
+    fn lease_refusal_after_a_console_rollback_restores_full_snapshots() {
+        let m = mock::serve(vec![
+            (200, r#"{"ok":true,"lease_supported":true}"#.into()),
+            (400, r#"{"error":"unsupported_payload"}"#.into()),
+            (200, r#"{"ok":true}"#.into()),
+            (200, r#"{"ok":true}"#.into()),
+        ]);
+        let dir = home();
+        link(dir.path(), &m.url);
+        let mut w = worker(dir.path());
+        assert_eq!(w.step(Reason::Start).0, Outcome::Sent);
+        assert!(matches!(w.step(Reason::Interval).0, Outcome::Failed(_)));
+        assert_eq!(w.step(Reason::Interval).0, Outcome::Sent);
+        assert_eq!(w.step(Reason::Interval).0, Outcome::Sent);
+        let seen = m.seen.lock().unwrap();
+        assert_eq!(seen[1].body, r#"{"lease":true}"#);
+        for request in &seen[2..] {
+            let body: serde_json::Value = serde_json::from_str(&request.body).unwrap();
+            assert!(body["node"].is_object());
+        }
+    }
+
+    #[test]
+    fn pending_usage_and_errors_override_the_idle_lease() {
+        let reply = r#"{"ok":true,"lease_supported":true,"interval":60}"#;
+        let m = mock::serve(vec![(200, reply.into()); 3]);
+        let dir = home();
+        link(dir.path(), &m.url);
+        let mut w = worker(dir.path());
+        let (_, next) = w.step(Reason::Start);
+        assert!(next <= Duration::from_secs(31));
+        let now = chrono::Utc::now().timestamp();
+        let con = crate::db::open(dir.path()).unwrap();
+        let t = now - now.rem_euclid(60) - 600;
+        crate::db::set_setting(&con, "usage_sent_t", &t.to_string()).unwrap();
+        crate::usage_log::put_minute_for_test(&con, t, "org/model", 777);
+        crate::errcode::record_at(dir.path(), crate::errcode::Code::ModelFit, "local diagnostic");
+        assert_eq!(w.step(Reason::Interval).0, Outcome::Sent);
+        assert_eq!(w.step(Reason::Interval).0, Outcome::Sent);
+        let seen = m.seen.lock().unwrap();
+        let second: serde_json::Value = serde_json::from_str(&seen[1].body).unwrap();
+        assert_eq!(second["errors"][0]["code"], "MODEL_FIT");
+        assert_eq!(second["usage"]["models"][0]["completion_tokens"], 777);
+        assert_eq!(seen[2].body, r#"{"lease":true}"#);
+    }
+
+    #[test]
     fn idle_node_with_managed_stream_uses_longer_lease_interval() {
         let m = mock::serve(vec![
             (200, r#"{"ok":true,"stream":{"url":"https://server.goethe.sh"}}"#.into()),
@@ -534,7 +622,7 @@ mod tests {
         live.store(true, Ordering::Release);
         let (out3, next3) = w.step(Reason::Interval);
         assert_eq!(out3, Outcome::Sent);
-        assert!(next3 >= Duration::from_secs(59) && next3 <= Duration::from_secs(61), "live stream + idle uses 60s lease fallback: {next3:?}");
+        assert!(next3 >= Duration::from_secs(29) && next3 <= Duration::from_secs(31), "live stream + idle uses 30s lease fallback: {next3:?}");
         live.store(false, Ordering::Release);
         let (out4, next4) = w.step(Reason::Interval);
         assert_eq!(out4, Outcome::Sent);

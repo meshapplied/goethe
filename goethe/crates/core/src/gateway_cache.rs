@@ -62,10 +62,7 @@ impl Snapshot {
     }
 
     pub fn context_length(&self, model_id: &str) -> u64 {
-        self.contexts
-            .get(model_id)
-            .copied()
-            .unwrap_or(DEFAULT_CONTEXT)
+        self.contexts.get(model_id).copied().unwrap_or(DEFAULT_CONTEXT)
     }
 
     pub fn engine(&self, model_id: &str) -> Option<&'static crate::engines::Engine> {
@@ -103,13 +100,7 @@ impl Snapshot {
         if let Some(id) = self.aliases.get(name) {
             return id;
         }
-        crate::alias::best_pattern(
-            self.pattern_aliases
-                .iter()
-                .map(|(p, m)| (p.as_str(), m.as_str())),
-            name,
-        )
-        .unwrap_or(name)
+        crate::alias::best_pattern(self.pattern_aliases.iter().map(|(p, m)| (p.as_str(), m.as_str())), name).unwrap_or(name)
     }
 
     pub fn routes(&self, model_id: &str) -> &[Route] {
@@ -129,11 +120,7 @@ impl Snapshot {
         self.aliases
             .iter()
             .map(|(a, m)| (a.as_str(), m.as_str()))
-            .chain(
-                self.pattern_aliases
-                    .iter()
-                    .map(|(a, m)| (a.as_str(), m.as_str())),
-            )
+            .chain(self.pattern_aliases.iter().map(|(a, m)| (a.as_str(), m.as_str())))
             .collect()
     }
 
@@ -185,10 +172,7 @@ fn variant_of(dir: &Path, card: &toml::Value) -> String {
         })
         .or_else(|| text(cfg.as_ref().and_then(|c| c.get("torch_dtype"))))
         .unwrap_or_default();
-    tag.chars()
-        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
-        .take(64)
-        .collect()
+    tag.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')).take(64).collect()
 }
 
 struct DbState {
@@ -235,12 +219,7 @@ impl GatewayCache {
         let _ = std::thread::Builder::new()
             .name("goethe-cache".into())
             .spawn(move || reloader(&reader_home, &db, &reader_asked, &wake, &tx));
-        GatewayCache {
-            snap,
-            asked,
-            kick,
-            usage_tx,
-        }
+        GatewayCache { snap, asked, kick, usage_tx }
     }
 
     pub fn current(&self) -> Arc<Snapshot> {
@@ -257,10 +236,7 @@ impl GatewayCache {
         let ticket = self.asked.fetch_add(1, Ordering::SeqCst) + 1;
         let _ = self.kick.send(());
         let mut rx = self.snap.clone();
-        let fresh = rx
-            .wait_for(|(served, _)| *served >= ticket)
-            .await
-            .map(|r| Arc::clone(&r.1));
+        let fresh = rx.wait_for(|(served, _)| *served >= ticket).await.map(|r| Arc::clone(&r.1));
         fresh.unwrap_or_else(|_| self.current())
     }
 
@@ -290,22 +266,14 @@ impl GatewayCache {
 
 pub fn load(home: &Path) -> Arc<Snapshot> {
     // One read of the gateway view without a cache, for a command that looks once; empty when state.db cannot be read.
-    let snap = db::open(home)
-        .map_err(|e| e.to_string())
-        .and_then(|con| load_snapshot(&con, home).map_err(|e| e.to_string()));
+    let snap = db::open(home).map_err(|e| e.to_string()).and_then(|con| load_snapshot(&con, home).map_err(|e| e.to_string()));
     Arc::new(snap.unwrap_or_else(|e| {
         eprintln!("goethe: state.db read failed: {e}");
         Snapshot::default()
     }))
 }
 
-fn reloader(
-    home: &Path,
-    db: &Mutex<Option<DbState>>,
-    asked: &AtomicU64,
-    wake: &mpsc::Receiver<()>,
-    tx: &watch::Sender<(u64, Arc<Snapshot>)>,
-) {
+fn reloader(home: &Path, db: &Mutex<Option<DbState>>, asked: &AtomicU64, wake: &mpsc::Receiver<()>, tx: &watch::Sender<(u64, Arc<Snapshot>)>) {
     // Every RECHECK or when asked: note the newest ticket, check data_version, reload on a change, publish; ends when the cache is dropped.
     loop {
         let ticket = asked.load(Ordering::SeqCst);
@@ -328,10 +296,7 @@ fn check(home: &Path, db: &Mutex<Option<DbState>>) -> Option<Snapshot> {
     let mut guard = db.lock().unwrap_or_else(|e| e.into_inner());
     open_if_needed(&mut guard, home);
     let state = guard.as_mut()?;
-    let version = match state
-        .con
-        .query_row("PRAGMA data_version", [], |r| r.get::<_, i64>(0))
-    {
+    let version = match state.con.query_row("PRAGMA data_version", [], |r| r.get::<_, i64>(0)) {
         Ok(v) => v,
         Err(e) => {
             eprintln!("goethe mux: state.db version check failed: {e}");
@@ -407,10 +372,7 @@ fn load_snapshot(con: &Connection, home: &Path) -> rusqlite::Result<Snapshot> {
         let key = ResolvedKey {
             token_hash: k.key_hash.clone(),
             rpm_limit: k.rpm.map_or(0, |r| i64::try_from(r).unwrap_or(i64::MAX)),
-            expires_at: k
-                .expires
-                .and_then(|e| chrono::DateTime::from_timestamp(e, 0))
-                .map(|d| d.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)),
+            expires_at: k.expires.and_then(|e| chrono::DateTime::from_timestamp(e, 0)).map(|d| d.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)),
             model_scope: (!k.models.is_empty()).then(|| k.models.join(",")),
             is_admin: false,
             workspace_cluster: Some(k.cluster().to_string()),
@@ -487,8 +449,7 @@ fn load_snapshot(con: &Connection, home: &Path) -> rusqlite::Result<Snapshot> {
             if let Some(t) = c.get("task").and_then(|v| v.as_str()) {
                 snap.tasks.insert(model_id.clone(), t.to_string());
             }
-            snap.variants
-                .insert(model_id.clone(), variant_of(&home.join(&local), &c));
+            snap.variants.insert(model_id.clone(), variant_of(&home.join(&local), &c));
         }
         if let Some(ctx) = u64::try_from(ctx).ok().filter(|c| *c > 0) {
             snap.contexts.insert(model_id.clone(), ctx);
@@ -501,9 +462,7 @@ fn load_snapshot(con: &Connection, home: &Path) -> rusqlite::Result<Snapshot> {
             snap.routes.entry(a.model_id).or_default().push(a.route);
         }
     }
-    let mut stmt = tx.prepare(
-        "SELECT model_id, MIN(ctx_len) FROM loaded_instances WHERE ctx_len > 0 GROUP BY model_id",
-    )?;
+    let mut stmt = tx.prepare("SELECT model_id, MIN(ctx_len) FROM loaded_instances WHERE ctx_len > 0 GROUP BY model_id")?;
     let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
     for row in rows {
         let (model_id, ctx) = row?;
@@ -536,10 +495,7 @@ fn usage_writer(home: &Path, db: &Mutex<Option<DbState>>, rx: mpsc::Receiver<Usa
                     std::thread::sleep(BUSY_RETRY)
                 }
                 Err(e) => {
-                    eprintln!(
-                        "goethe mux: key usage write failed, dropping {} key(s): {e}",
-                        pending.len()
-                    );
+                    eprintln!("goethe mux: key usage write failed, dropping {} key(s): {e}", pending.len());
                     pending.clear();
                     break;
                 }
@@ -548,11 +504,7 @@ fn usage_writer(home: &Path, db: &Mutex<Option<DbState>>, rx: mpsc::Receiver<Usa
     }
 }
 
-fn write_usage(
-    home: &Path,
-    db: &Mutex<Option<DbState>>,
-    pending: &HashMap<String, (i64, i64, i64)>,
-) -> Result<(), String> {
+fn write_usage(home: &Path, db: &Mutex<Option<DbState>>, pending: &HashMap<String, (i64, i64, i64)>) -> Result<(), String> {
     // Take the write lock without waiting so request threads never queue behind another process's writer.
     let mut guard = db.lock().unwrap_or_else(|e| e.into_inner());
     open_if_needed(&mut guard, home);
@@ -576,11 +528,7 @@ mod tests {
     fn the_variant_is_the_quantization_else_the_dtype_and_only_tag_characters() {
         let d = tempfile::tempdir().unwrap();
         let card: toml::Value = toml::from_str("[model]\nformat = \"safetensors\"").unwrap();
-        std::fs::write(
-            d.path().join("config.json"),
-            r#"{"torch_dtype":"bfloat16"}"#,
-        )
-        .unwrap();
+        std::fs::write(d.path().join("config.json"), r#"{"torch_dtype":"bfloat16"}"#).unwrap();
         assert_eq!(variant_of(d.path(), &card), "bfloat16");
         std::fs::write(d.path().join("config.json"), r#"{"quantization_config":{"quant_method":"ModelOpt","quant_algo":"NVFP4\u001b[2J x"}}"#).unwrap();
         assert_eq!(variant_of(d.path(), &card), "modelopt-nvfp42jx");
@@ -606,36 +554,18 @@ mod tests {
         let misses: Vec<_> = (0..500)
             .map(|i| {
                 let c = Arc::clone(&cache);
-                tokio::spawn(async move {
-                    c.resolve_token(&format!("goethe_sk_unknown{i}"))
-                        .await
-                        .is_none()
-                })
+                tokio::spawn(async move { c.resolve_token(&format!("goethe_sk_unknown{i}")).await.is_none() })
             })
             .collect();
         insert_key(&con, "k1", "goethe_sk_new");
-        assert_eq!(
-            cache.resolve_token("goethe_sk_new").await.unwrap().key_id,
-            "k1",
-            "a key made during the burst works on its first request"
-        );
+        assert_eq!(cache.resolve_token("goethe_sk_new").await.unwrap().key_id, "k1", "a key made during the burst works on its first request");
         for m in misses {
             assert!(m.await.unwrap());
         }
-        assert!(
-            start.elapsed() < Duration::from_secs(5),
-            "misses wait for shared checks, not one each"
-        );
+        assert!(start.elapsed() < Duration::from_secs(5), "misses wait for shared checks, not one each");
     }
 
-    fn insert_instance(
-        con: &Connection,
-        id: &str,
-        model: &str,
-        port: i64,
-        status: &str,
-        key: Option<&str>,
-    ) {
+    fn insert_instance(con: &Connection, id: &str, model: &str, port: i64, status: &str, key: Option<&str>) {
         con.execute(
             "INSERT INTO loaded_instances (instance_id, model_id, pid, pgid, internal_port, gpu_indices,
              allocated_vram_gb_per_gpu, mem_fraction_static, ctx_len, max_conc, status, engine_key)
@@ -667,58 +597,20 @@ mod tests {
             )
         };
         let list = serde_json::json!([
-            rec(
-                "ck-a",
-                "goethe_ck_aaaaaaaaaaaaaaaa",
-                None,
-                Some(4_000_000_000)
-            ),
+            rec("ck-a", "goethe_ck_aaaaaaaaaaaaaaaa", None, Some(4_000_000_000)),
             rec("ck-b", "goethe_ck_bbbbbbbbbbbbbbbb", Some("c2"), None),
             rec("ck-old", "goethe_ck_oooooooooooooooo", None, Some(1)),
         ]);
         crate::client::wskeys::receive(dir.path(), "w1", &list).unwrap();
         crate::client::wskeys::set_cluster(dir.path(), Some("c1")).unwrap();
         let cache = GatewayCache::open(dir.path());
-        let k = cache
-            .resolve_token("goethe_ck_aaaaaaaaaaaaaaaa")
-            .await
-            .expect("held and usable here");
-        assert_eq!(
-            (
-                k.key_id.as_str(),
-                k.rpm_limit,
-                k.model_scope.as_deref(),
-                k.is_admin
-            ),
-            ("ck-a", 60, Some("org/m"), false)
-        );
-        assert!(
-            !crate::security::key_expired(&k.expires_at)
-                && crate::security::key_expired(&Some("2001-01-01T00:00:00Z".into()))
-        );
-        assert!(
-            cache
-                .resolve_token("goethe_ck_bbbbbbbbbbbbbbbb")
-                .await
-                .is_none(),
-            "another cluster's key"
-        );
-        assert!(
-            cache
-                .resolve_token("goethe_ck_oooooooooooooooo")
-                .await
-                .is_none(),
-            "an expired key"
-        );
+        let k = cache.resolve_token("goethe_ck_aaaaaaaaaaaaaaaa").await.expect("held and usable here");
+        assert_eq!((k.key_id.as_str(), k.rpm_limit, k.model_scope.as_deref(), k.is_admin), ("ck-a", 60, Some("org/m"), false));
+        assert!(!crate::security::key_expired(&k.expires_at) && crate::security::key_expired(&Some("2001-01-01T00:00:00Z".into())));
+        assert!(cache.resolve_token("goethe_ck_bbbbbbbbbbbbbbbb").await.is_none(), "another cluster's key");
+        assert!(cache.resolve_token("goethe_ck_oooooooooooooooo").await.is_none(), "an expired key");
         crate::client::wskeys::receive(dir.path(), "w1", &serde_json::json!([])).unwrap();
-        assert!(
-            !cache
-                .exact()
-                .await
-                .keys
-                .contains_key(&token_hash("goethe_ck_aaaaaaaaaaaaaaaa")),
-            "a revoked key stops at once"
-        );
+        assert!(!cache.exact().await.keys.contains_key(&token_hash("goethe_ck_aaaaaaaaaaaaaaaa")), "a revoked key stops at once");
     }
 
     #[tokio::test]
@@ -727,41 +619,20 @@ mod tests {
         let other = db::open(dir.path()).unwrap();
         insert_key(&other, "k1", "goethe_sk_one");
         let cache = GatewayCache::open(dir.path());
-        assert_eq!(
-            cache.resolve_token("goethe_sk_one").await.unwrap().key_id,
-            "k1"
-        );
+        assert_eq!(cache.resolve_token("goethe_sk_one").await.unwrap().key_id, "k1");
         assert!(cache.resolve_token("goethe_sk_two").await.is_none());
         insert_key(&other, "k2", "goethe_sk_two");
-        assert_eq!(
-            cache
-                .resolve_token("goethe_sk_two")
-                .await
-                .unwrap()
-                .rpm_limit,
-            5,
-            "a miss rechecks at once"
-        );
-        other
-            .execute("DELETE FROM api_keys WHERE key_id = 'k1'", [])
-            .unwrap();
+        assert_eq!(cache.resolve_token("goethe_sk_two").await.unwrap().rpm_limit, 5, "a miss rechecks at once");
+        other.execute("DELETE FROM api_keys WHERE key_id = 'k1'", []).unwrap();
         let deadline = Instant::now() + RECHECK * 8;
         while cache.resolve_token("goethe_sk_one").await.is_some() {
-            assert!(
-                Instant::now() < deadline,
-                "revoked key must be refused after the background recheck"
-            );
+            assert!(Instant::now() < deadline, "revoked key must be refused after the background recheck");
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         let two = cache.resolve_token("goethe_sk_two").await.unwrap();
         assert!(cache.exact().await.has_key(&two));
-        other
-            .execute("DELETE FROM api_keys WHERE key_id = 'k2'", [])
-            .unwrap();
-        assert!(
-            !cache.exact().await.has_key(&two),
-            "an exact snapshot sees a revocation at once"
-        );
+        other.execute("DELETE FROM api_keys WHERE key_id = 'k2'", []).unwrap();
+        assert!(!cache.exact().await.has_key(&two), "an exact snapshot sees a revocation at once");
     }
 
     #[tokio::test]
@@ -772,10 +643,7 @@ mod tests {
         insert_instance(&other, "inst-b", "org/m", 30002, "RUNNING", None);
         insert_instance(&other, "inst-c", "other", 30003, "STARTING", None);
         other
-            .execute(
-                "INSERT INTO model_aliases (alias, model_id) VALUES ('chat', 'org/m')",
-                [],
-            )
+            .execute("INSERT INTO model_aliases (alias, model_id) VALUES ('chat', 'org/m')", [])
             .unwrap();
         let cache = GatewayCache::open(dir.path());
         let snap = cache.exact().await;
@@ -783,39 +651,19 @@ mod tests {
         assert_eq!(snap.routes("org/m").len(), 2);
         assert_eq!(snap.routes("org/m")[0].engine_key.as_deref(), Some("ek1"));
         assert_eq!(snap.routes("org/m")[1].engine_key, None);
-        assert!(
-            snap.routes("other").is_empty(),
-            "STARTING instances are not routable"
-        );
+        assert!(snap.routes("other").is_empty(), "STARTING instances are not routable");
         assert_eq!(snap.serving_models(), vec!["org/m"]);
-        assert!(
-            snap.engine("org/m").is_none(),
-            "no card: the engine checks its own parameters"
-        );
+        assert!(snap.engine("org/m").is_none(), "no card: the engine checks its own parameters");
         std::fs::create_dir_all(dir.path().join("models/m")).unwrap();
-        std::fs::write(
-            dir.path().join("models/m/goethe_card.toml"),
-            "runtime = \"llama.cpp\"\ntask = \"embed\"",
-        )
-        .unwrap();
+        std::fs::write(dir.path().join("models/m/goethe_card.toml"), "runtime = \"llama.cpp\"\ntask = \"embed\"").unwrap();
         other
             .execute("INSERT INTO installed_models (model_id, local_path, architecture, static_vram_gb, kv_bytes_per_token, default_ctx,
                       default_max_conc, default_tp) VALUES ('org/m', 'models/m', 'dense', 1.0, 1, 512, 1, 1)", [])
             .unwrap();
-        assert_eq!(
-            cache.exact().await.engine("org/m").map(|e| e.id),
-            Some("llama.cpp")
-        );
-        assert_eq!(
-            cache.exact().await.task("org/m"),
-            Some("embed"),
-            "the card's task, for requests the model cannot answer"
-        );
+        assert_eq!(cache.exact().await.engine("org/m").map(|e| e.id), Some("llama.cpp"));
+        assert_eq!(cache.exact().await.task("org/m"), Some("embed"), "the card's task, for requests the model cannot answer");
         other
-            .execute(
-                "UPDATE loaded_instances SET status = 'DRAINING' WHERE model_id = 'org/m'",
-                [],
-            )
+            .execute("UPDATE loaded_instances SET status = 'DRAINING' WHERE model_id = 'org/m'", [])
             .unwrap();
         let snap = cache.exact().await;
         assert!(snap.routes("org/m").iter().all(|r| r.draining));
@@ -828,41 +676,22 @@ mod tests {
         let other = db::open(dir.path()).unwrap();
         let cache = GatewayCache::open(dir.path());
         std::fs::create_dir_all(dir.path().join("models/m")).unwrap();
-        std::fs::write(
-            dir.path().join("models/m/goethe_card.toml"),
-            "runtime = \"llama.cpp\"",
-        )
-        .unwrap();
+        std::fs::write(dir.path().join("models/m/goethe_card.toml"), "runtime = \"llama.cpp\"").unwrap();
         insert_instance(&other, "inst-d", "org/abs", 30004, "RUNNING", None);
         insert_instance(&other, "inst-e", "org/gone", 30005, "RUNNING", None);
         insert_instance(&other, "inst-f", "org/bad", 30006, "RUNNING", None);
         std::fs::create_dir_all(dir.path().join("models/bad")).unwrap();
-        std::fs::write(
-            dir.path().join("models/bad/goethe_card.toml"),
-            "runtime = [",
-        )
-        .unwrap();
+        std::fs::write(dir.path().join("models/bad/goethe_card.toml"), "runtime = [").unwrap();
         let abs = dir.path().join("models/m").to_string_lossy().into_owned();
-        for (id, path) in [
-            ("org/abs", abs.as_str()),
-            ("org/gone", "models/gone"),
-            ("org/bad", "models/bad"),
-        ] {
+        for (id, path) in [("org/abs", abs.as_str()), ("org/gone", "models/gone"), ("org/bad", "models/bad")] {
             other
                 .execute("INSERT INTO installed_models (model_id, local_path, architecture, static_vram_gb, kv_bytes_per_token, default_ctx,
                           default_max_conc, default_tp) VALUES (?1, ?2, 'dense', 1.0, 1, 512, 1, 1)", [id, path])
                 .unwrap();
         }
         let snap = cache.exact().await;
-        assert_eq!(
-            snap.engine("org/abs").map(|e| e.id),
-            Some("llama.cpp"),
-            "an absolute local_path"
-        );
-        assert!(
-            snap.engine("org/gone").is_none() && snap.engine("org/bad").is_none(),
-            "a missing or broken card only drops the check"
-        );
+        assert_eq!(snap.engine("org/abs").map(|e| e.id), Some("llama.cpp"), "an absolute local_path");
+        assert!(snap.engine("org/gone").is_none() && snap.engine("org/bad").is_none(), "a missing or broken card only drops the check");
         assert_eq!(snap.routes("org/gone").len(), 1, "the snapshot still loads");
     }
 
@@ -877,19 +706,10 @@ mod tests {
         let snap = cache.exact().await;
         assert_eq!(snap.serving_models(), ["ol/a", "ol/b"]);
         let r = &snap.routes("ol/b")[0];
-        assert_eq!(
-            (r.instance_id.as_str(), r.base.as_str(), r.model("ol/b")),
-            ("ol", "http://127.0.0.1:11434", "b")
-        );
-        assert!(
-            snap.created("ol/a") > 0 && snap.engine("ol/a").is_none(),
-            "no card: parameters pass through"
-        );
+        assert_eq!((r.instance_id.as_str(), r.base.as_str(), r.model("ol/b")), ("ol", "http://127.0.0.1:11434", "b"));
+        assert!(snap.created("ol/a") > 0 && snap.engine("ol/a").is_none(), "no card: parameters pass through");
         other.execute("INSERT INTO installed_models (model_id, local_path, architecture, static_vram_gb, kv_bytes_per_token, default_ctx, default_max_conc, default_tp) VALUES ('ol/a', 'models/a', 'dense', 1.0, 1, 512, 1, 1)", []).unwrap();
-        assert!(
-            cache.exact().await.routes("ol/a").is_empty(),
-            "an installed model of the same id takes the name, as from an alias"
-        );
+        assert!(cache.exact().await.routes("ol/a").is_empty(), "an installed model of the same id takes the name, as from an alias");
     }
 
     #[tokio::test]
@@ -899,10 +719,7 @@ mod tests {
         insert_instance(&other, "inst-a", "org/big", 30001, "RUNNING", None);
         insert_instance(&other, "inst-b", "org/small", 30002, "RUNNING", None);
         other
-            .execute(
-                "INSERT INTO model_aliases (alias, model_id) VALUES ('org/small', 'org/big')",
-                [],
-            )
+            .execute("INSERT INTO model_aliases (alias, model_id) VALUES ('org/small', 'org/big')", [])
             .unwrap();
         let snap = GatewayCache::open(dir.path()).exact().await;
         assert_eq!(snap.resolve_model("org/small"), "org/small");
@@ -941,10 +758,7 @@ mod tests {
         let snap = GatewayCache::open(dir.path()).exact().await;
         let mut pairs = snap.alias_pairs();
         pairs.sort_unstable();
-        assert_eq!(
-            pairs,
-            vec![("claude-haiku-*", "org/haiku"), ("fast", "org/haiku")]
-        );
+        assert_eq!(pairs, vec![("claude-haiku-*", "org/haiku"), ("fast", "org/haiku")]);
     }
 
     #[tokio::test]
@@ -966,10 +780,7 @@ mod tests {
             assert!(Instant::now() < deadline, "usage never flushed");
             std::thread::sleep(Duration::from_millis(10));
         }
-        assert!(
-            Arc::ptr_eq(&before, &cache.exact().await),
-            "own usage writes must not force a reload"
-        );
+        assert!(Arc::ptr_eq(&before, &cache.exact().await), "own usage writes must not force a reload");
     }
 }
 

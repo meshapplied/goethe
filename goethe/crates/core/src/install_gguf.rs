@@ -76,20 +76,19 @@ pub(crate) fn llama_cpp_refusal(pre: &hf::ModelPreflight) -> Option<String> {
     pre.gguf_arch.as_deref().filter(|a| !crate::engines::llama_cpp::serves_arch(a)).map(|a| format!("llama.cpp {} does not serve its architecture {a}", crate::engines::llama_cpp::TAG))
 }
 
-pub(crate) fn mac_gguf(home: &Path, model_id: &str, revision: &str, quant: Option<&str>) -> Result<Choice, String> {
+pub(crate) fn mac_gguf(home: &Path, model_id: &str, pre: &hf::ModelPreflight, quant: Option<&str>) -> Result<Choice, String> {
     // On a Mac, before any download: GGUF files in the repo (or the GGUF build Hugging Face lists for it), a llama.cpp architecture, and a quant that fits the unified memory macOS lets the GPU use.
     if hf::offline_mode() {
         return Err(format!("{model_id}: HF_HUB_OFFLINE=1, so goethe cannot see which GGUF files it has"));
     }
-    let pre = hf::preflight_model(model_id, Some(revision))?;
     let sizes: Vec<(String, u64)> = pre.siblings.iter().filter(|s| s.rfilename.ends_with(".gguf")).map(|s| (s.rfilename.clone(), s.size)).collect();
     if !sizes.iter().any(|(n, _)| crate::engines::llama_cpp::is_model_gguf(n)) {
-        return match gguf_build(model_id, &pre) {
+        return match gguf_build(model_id, pre) {
             Some(repo) => Ok(Choice::Build { repo, why: "it has no GGUF files, and on a Mac goethe serves GGUF models with llama.cpp".to_string() }),
             None => Err(format!("{model_id} is not supported: it has no GGUF files, and Hugging Face lists no GGUF build of it that llama.cpp serves. On a Mac goethe serves GGUF models with llama.cpp.")),
         };
     }
-    if let Some(why) = llama_cpp_refusal(&pre) {
+    if let Some(why) = llama_cpp_refusal(pre) {
         return Err(format!("{model_id} is not supported: {why}"));
     }
     let limit = crate::hw::profile(home).ok().and_then(|h| h.gpus.first().map(|g| g.vram_total_mb)).unwrap_or(u64::MAX);
@@ -101,20 +100,19 @@ pub(crate) fn mac_gguf(home: &Path, model_id: &str, revision: &str, quant: Optio
 pub(crate) fn engine_check(
     home: &Path,
     model_id: &str,
-    revision: Option<&str>,
+    pre: &hf::ModelPreflight,
     entry: Option<&RegistryModel>,
     (declined, no_pack_gpu): (bool, Option<&str>),
     quant: Option<&str>,
 ) -> Result<Choice, String> {
     // Before any download, in order: SGLang when it serves the architecture and quantization (catalog entries are vetted), else llama.cpp on the repo's GGUF files or the GGUF build Hugging Face lists for it, else refused with each engine's reason. A model with no plain runtime and no pack for this GPU is refused with the GPUs its packs are built for.
     if cfg!(target_os = "macos") {
-        return mac_gguf(home, model_id, revision.unwrap_or("main"), quant);
+        return mac_gguf(home, model_id, pre, quant);
     }
     if (entry.is_some() && quant.is_none()) || hf::offline_mode() {
         return Ok(Choice::Sglang);
     }
-    let rev = revision.unwrap_or("main");
-    let pre = hf::preflight_model(model_id, Some(rev))?;
+    let rev = pre.sha.as_deref().unwrap_or("main");
     let hint = match (declined, no_pack_gpu) {
         (true, _) => " Optimised kernels exist for it on this GPU and were skipped earlier: goethe install again with --force takes them.".to_string(),
         (_, Some(n)) => format!(" {n}."),
@@ -124,7 +122,7 @@ pub(crate) fn engine_check(
     let config = names.contains(&"config.json");
     let has_gguf = names.iter().any(|n| crate::engines::llama_cpp::is_model_gguf(n));
     let llama = |why_sglang: &str| -> Result<Choice, String> {
-        if let Some(why) = llama_cpp_refusal(&pre) {
+        if let Some(why) = llama_cpp_refusal(pre) {
             return Err(format!("{model_id} is not supported: {why_sglang}{why}.{hint}"));
         }
         let files = crate::engines::llama_cpp::pick_gguf(&names, quant).map_err(|e| format!("{model_id}: {e}"))?;
@@ -147,7 +145,7 @@ pub(crate) fn engine_check(
     if has_gguf {
         return llama(&format!("{why}; "));
     }
-    match gguf_build(model_id, &pre) {
+    match gguf_build(model_id, pre) {
         Some(repo) => Ok(Choice::Build { repo, why }),
         None => Err(format!("{model_id} is not supported: {why}, and Hugging Face lists no GGUF build of it that llama.cpp serves.{hint}")),
     }

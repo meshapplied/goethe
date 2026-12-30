@@ -272,6 +272,7 @@ pub enum Poll {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct HeartbeatReply {
+    pub lease_supported: bool,
     pub interval: Option<u64>,
     pub public_ip: Option<Option<String>>,
     pub stream_url: Option<String>,
@@ -408,7 +409,7 @@ fn parse_heartbeat(v: &Value) -> Result<HeartbeatReply, ApiError> {
         Some(_) => return Err(malformed("heartbeat cluster_id is not an id")),
     };
     let install_key = crate::client::install_key::parse(v.get("install_key"));
-    Ok(HeartbeatReply { interval, public_ip, stream_url, workspace_key, api_keys, cluster_id, install_key })
+    Ok(HeartbeatReply { lease_supported: v.get("lease_supported") == Some(&Value::Bool(true)), interval, public_ip, stream_url, workspace_key, api_keys, cluster_id, install_key })
 }
 
 #[cfg(test)]

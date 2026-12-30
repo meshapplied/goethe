@@ -801,7 +801,7 @@ impl SchemaPage {
         self.note = None;
         self.choices.clear();
         let user_home = std::env::var_os("HOME").map(std::path::PathBuf::from);
-        let supported = crate::harness::detect_all(&crate::paths::goethe_home()).into_iter().filter(|d| d.supported).collect();
+        let supported = crate::harness::detect_all(&crate::paths::goethe_home());
         self.offer(user_home, supported);
     }
 
@@ -823,7 +823,7 @@ impl SchemaPage {
     fn connect_choice(&mut self, id: &str, user_home: &std::path::Path) {
         let home = crate::paths::goethe_home();
         let result = crate::harness::Harness::parse(id).and_then(|h| {
-            crate::harness::connect(&home, user_home, h, Some(std::slice::from_ref(&self.model)), None, Some(self.base.clone()), None)
+            crate::harness::connect(&home, user_home, h, Some(std::slice::from_ref(&self.model)))
         });
         self.note = Some(match result {
             Ok(o) => {

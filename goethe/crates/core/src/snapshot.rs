@@ -163,11 +163,17 @@ pub struct Loaded {
 
 pub struct Collector {
     pub daemon_started_at: String,
+    reporting_env: Option<String>,
 }
 
 impl Collector {
     pub fn new(daemon_started_at: String) -> Collector {
-        Collector { daemon_started_at }
+        Collector { daemon_started_at, reporting_env: std::env::var(crate::errcode::REPORTS_OFF).ok() }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fixture(daemon_started_at: String) -> Collector {
+        Collector { daemon_started_at, reporting_env: None }
     }
 
     pub fn build(&mut self, home: &Path, reason: &str, reported_public_ip: Option<&str>) -> StateSnapshot {
@@ -227,7 +233,7 @@ impl Collector {
             models,
             apis,
             usage: con.as_ref().and_then(crate::usage_log::report),
-            errors: if crate::errcode::reports_off_in(home) { Vec::new() } else { con.as_ref().map(|c| crate::errcode::pending(home, &crate::errcode::sent_to(c))).unwrap_or_default() },
+            errors: if crate::errcode::reports_off_with_env(home, self.reporting_env.as_deref()) { Vec::new() } else { con.as_ref().map(|c| crate::errcode::pending(home, &crate::errcode::sent_to(c))).unwrap_or_default() },
             remote: creds.as_ref().map(|_| crate::client::remote::status(home)),
             directory: creds.as_ref().and_then(|c| crate::client::seal_key::directory_field(home, &c.node_id, &c.workspace.id)),
             features: con.as_ref().map(crate::features::pending).unwrap_or_default(),
@@ -755,7 +761,7 @@ mod tests {
     fn private_fields_travel_only_sealed_to_the_workspace_key() {
         let (_dir, home) = seeded_home();
         let wdk = linked(&home);
-        let s = Collector::new(String::new()).build(&home, "interval", None);
+        let s = Collector::fixture(String::new()).build(&home, "interval", None);
         let v: serde_json::Value = serde_json::from_slice(&encode(&s).unwrap()).unwrap();
         free_text_free(&v);
         let env: goethe_proto::Envelope = serde_json::from_value(v["private"].clone()).unwrap();
@@ -778,7 +784,7 @@ mod tests {
             linked_at: "t".into(),
         })
         .unwrap();
-        let other = Collector::new(String::new()).build(&home, "interval", None);
+        let other = Collector::fixture(String::new()).build(&home, "interval", None);
         assert!(other.private.is_none(), "never sealed to another workspace's key");
     }
 
@@ -834,7 +840,7 @@ mod tests {
     #[test]
     fn snapshot_has_the_contract_shape_and_no_secrets() {
         let (_dir, home) = seeded_home();
-        let mut c = Collector::new("2026-11-11T10:00:00Z".into());
+        let mut c = Collector::fixture("2026-11-11T10:00:00Z".into());
         let s = c.build(&home, "start", None);
         let full = String::from_utf8(encode(&s).unwrap()).unwrap();
         let v: serde_json::Value = serde_json::from_str(&full).unwrap();
@@ -926,7 +932,7 @@ mod tests {
         assert!(public_open("203.0.113.5", true, false, &addrs), "a public address");
         assert!(public_open("127.0.0.1", false, true, &addrs), "a public share");
         let (_dir, home) = seeded_home();
-        let snap = Collector::new(String::new()).build(&home, "interval", Some("198.51.100.9"));
+        let snap = Collector::fixture(String::new()).build(&home, "interval", Some("198.51.100.9"));
         assert_eq!(snap.node_private.gateway.public_url, None);
         assert!(snap.node_private.addresses.iter().all(|a| a.scope != "public") && !snap.network.scopes.iter().any(|s| s == "public"));
     }
@@ -934,7 +940,7 @@ mod tests {
     #[test]
     fn an_open_public_gateway_is_reported_with_its_end() {
         let (_dir, home) = seeded_home();
-        let mut c = Collector::new(String::new());
+        let mut c = Collector::fixture(String::new());
         assert_eq!(c.build(&home, "interval", None).network.gateway.public, None);
         let until = crate::sys::unix_secs() + 3600;
         std::fs::create_dir_all(home.join("nginx")).unwrap();
@@ -956,7 +962,7 @@ mod tests {
         let elsewhere = tempfile::tempdir().unwrap();
         std::fs::rename(home.join("models/org__m"), elsewhere.path().join("m")).unwrap();
         std::os::unix::fs::symlink(elsewhere.path().join("m"), home.join("models/org__m")).unwrap();
-        let s = Collector::new(String::new()).build(&home, "interval", None);
+        let s = Collector::fixture(String::new()).build(&home, "interval", None);
         let con = crate::db::open(&home).unwrap();
         let listed = crate::models::disk_gb_by_model(&con)["org/m"];
         assert_eq!(format!("{:.1}", s.models.installed[0].disk_gb), format!("{listed:.1}"));
@@ -966,7 +972,7 @@ mod tests {
     #[test]
     fn an_oversize_snapshot_sheds_installed_models_first() {
         let (_dir, home) = seeded_home();
-        let mut s = Collector::new(String::new()).build(&home, "interval", None);
+        let mut s = Collector::fixture(String::new()).build(&home, "interval", None);
         let one = s.models.installed[0].clone();
         s.models.installed = vec![Installed { id: "x".repeat(200), ..one }; 2000];
         let data = encode(&s).unwrap();
@@ -979,7 +985,7 @@ mod tests {
     #[test]
     fn an_oversize_usage_report_is_sent_in_older_halves_so_the_cursor_moves() {
         let (_dir, home) = seeded_home();
-        let mut s = Collector::new(String::new()).build(&home, "interval", None);
+        let mut s = Collector::fixture(String::new()).build(&home, "interval", None);
         let stats = crate::usage_log::Requests { latency_hist: vec![1; 12], ttft_hist: vec![1; 12], ..Default::default() };
         let models = (0..400)
             .map(|i| crate::usage_log::ModelRow { t: 60 * (i / 4), model: format!("{}{i}", "m".repeat(400)), stats: stats.clone() })
@@ -1060,7 +1066,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let _ = crate::db::open(dir.path()).unwrap();
         crate::errcode::record_at(dir.path(), crate::errcode::Code::CmdFailed, "synthetic failure");
-        let mut c = Collector::new("2026-12-30T00:00:00Z".into());
+        let mut c = Collector::fixture("2026-12-30T00:00:00Z".into());
         let with_reports = c.build(dir.path(), "interval", None);
         assert_eq!(with_reports.errors.len(), 1);
         std::fs::write(dir.path().join("goethe.env"), "GOETHE_NO_ERROR_REPORTS=1\n").unwrap();

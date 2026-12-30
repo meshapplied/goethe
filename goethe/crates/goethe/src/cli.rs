@@ -11,18 +11,9 @@ pub(crate) const MAX_GPUS: u64 = 64;
     about = "Goethe: serve models through OpenAI and Anthropic compatible gateways"
 )]
 pub(crate) struct Cli {
-    #[arg(
-        short = 'V',
-        long = "version",
-        help = "Print the version, and how to upgrade when a newer one is out (--build-info adds commit and build date)."
-    )]
+    #[arg(short = 'V', long = "version", help = "Print the version, and how to upgrade when a newer one is out (--build-info adds commit and build date).")]
     pub(crate) version: bool,
-    #[arg(
-        short = 'v',
-        long,
-        global = true,
-        help = "Show the output of every underlying process (also GOETHE_VERBOSE=1); it is always kept in <home>/logs."
-    )]
+    #[arg(short = 'v', long, global = true, help = "Show the output of every underlying process (also GOETHE_VERBOSE=1); it is always kept in <home>/logs.")]
     pub(crate) verbose: bool,
     #[command(subcommand)]
     pub(crate) command: Commands,
@@ -39,10 +30,7 @@ pub(crate) enum Commands {
     },
     #[command(add = CmdMeta::destructive().undoes(&[Daemon]).says(&["shut down", "shutdown", "stop", "halt", "kill"]), display_order = 2, about = "Stop Goethe and its models, and stop starting at boot (models come back on the next up).")]
     Down {
-        #[arg(
-            long = "keep-engines",
-            help = "Leave loaded engines serving; the next goethed adopts them."
-        )]
+        #[arg(long = "keep-engines", help = "Leave loaded engines serving; the next goethed adopts them.")]
         keep_engines: bool,
     },
     #[command(add = CmdMeta::read(), display_order = 3, about = "Whether Goethe runs, the API address, its keys and the models it serves.")]
@@ -70,39 +58,21 @@ pub(crate) enum Commands {
         ctx: Option<u64>,
         #[arg(long = "max-conc", value_parser = clap::value_parser!(u64).range(1..=MAX_CONC), help = "Default max concurrent requests (4).")]
         max_conc: Option<u64>,
-        #[arg(
-            long,
-            help = "With --load, return once the engine starts instead of waiting until it answers."
-        )]
+        #[arg(long, help = "With --load, return once the engine starts instead of waiting until it answers.")]
         no_wait: bool,
-        #[arg(
-            long,
-            help = "Download again (Hub), or replace an install of another kind, and rebuild the model's settings from defaults."
-        )]
+        #[arg(long, help = "Download again (Hub), or replace an install of another kind, and rebuild the model's settings from defaults.")]
         force: bool,
-        #[arg(
-            long = "trust-remote-code",
-            help = "Let SGLang run Python code shipped with the model (config.json auto_map)."
-        )]
+        #[arg(long = "trust-remote-code", help = "Let SGLang run Python code shipped with the model (config.json auto_map).")]
         trust_remote_code: bool,
-        #[arg(
-            long,
-            help = "Do not ask: download without confirming, and with --load use GPUs that are busy or hold processes goethe did not start."
-        )]
+        #[arg(long, help = "Do not ask: download without confirming, and with --load use GPUs that are busy or hold processes goethe did not start.")]
         yes: bool,
-        #[arg(
-            long = "hf-token",
-            help = "Ask for a Hugging Face token (gated or private models); it is used for this download only."
-        )]
+        #[arg(long = "hf-token", help = "Ask for a Hugging Face token (gated or private models); it is used for this download only.")]
         hf_token: bool,
         #[arg(add = ArgMeta::of(spec::Value::Text), long, help = "Model id to register a local folder under.")]
         name: Option<String>,
         #[arg(long, help = "Copy a local folder instead of linking to it.")]
         copy: bool,
-        #[arg(
-            long,
-            help = "Serve the model with its plain runtime (llama.cpp or SGLang) when its kernel pack cannot run here, even with GOETHE_ALLOW_FALLBACK=0 (the plain runtime takes over by default)."
-        )]
+        #[arg(long, help = "Serve the model with its plain runtime (llama.cpp or SGLang) when its kernel pack cannot run here, even with GOETHE_ALLOW_FALLBACK=0 (the plain runtime takes over by default).")]
         fallback: bool,
         #[arg(long, value_name = "goethe-engine|sglang", value_parser = clap::builder::PossibleValuesParser::new(install::PINNED_ENGINES), help = "Serve with this engine instead of the automatic choice (a kernel pack when one runs here, else SGLang); refused when it cannot serve the weights. Installing again without it chooses again.")]
         engine: Option<String>,
@@ -147,41 +117,19 @@ pub(crate) enum Commands {
         ep: Option<u64>,
         #[arg(long, value_name = "invariant|tolerance", value_parser = clap::builder::PossibleValuesParser::new(goethe_proto::Numerics::ALL.map(goethe_proto::Numerics::name)), help = "Kernel pack numerics, kept across restarts: invariant (the same output whatever else is batched; the pack's default) or tolerance (faster kernels within a bounded error where the pack has them). Only for models served with a kernel pack.")]
         numerics: Option<String>,
-        #[arg(
-            long = "mem-fraction",
-            value_name = "F",
-            help = "Share of the memory this load may use on each of its cards, above 0 and at most 1 (such as 0.9), kept when goethe restarts it. Without it the load fills the free memory."
-        )]
+        #[arg(long = "mem-fraction", value_name = "F", help = "Share of the memory this load may use on each of its cards, above 0 and at most 1 (such as 0.9), kept when goethe restarts it. Without it the load fills the free memory.")]
         mem_fraction: Option<f64>,
-        #[arg(
-            long,
-            help = "Keep --gpu, --ctx, --max-conc and the flags after -- as the model's defaults."
-        )]
+        #[arg(long, help = "Keep --gpu, --ctx, --max-conc and the flags after -- as the model's defaults.")]
         save: bool,
-        #[arg(
-            long = "dry-run",
-            help = "Show where the model would be placed now, and load nothing."
-        )]
+        #[arg(long = "dry-run", help = "Show where the model would be placed now, and load nothing.")]
         dry_run: bool,
-        #[arg(
-            long,
-            help = "Do not ask: use GPUs that are busy or hold processes goethe did not start."
-        )]
+        #[arg(long, help = "Do not ask: use GPUs that are busy or hold processes goethe did not start.")]
         yes: bool,
-        #[arg(
-            long,
-            help = "Start another instance even when the model is already loaded."
-        )]
+        #[arg(long, help = "Start another instance even when the model is already loaded.")]
         replica: bool,
-        #[arg(
-            long,
-            help = "Serve the model with its plain runtime (llama.cpp or SGLang) when its kernel pack fails to open, even with GOETHE_ALLOW_FALLBACK=0 (the plain runtime takes over by default)."
-        )]
+        #[arg(long, help = "Serve the model with its plain runtime (llama.cpp or SGLang) when its kernel pack fails to open, even with GOETHE_ALLOW_FALLBACK=0 (the plain runtime takes over by default).")]
         fallback: bool,
-        #[arg(
-            long,
-            help = "Return once the engine starts instead of waiting until it answers."
-        )]
+        #[arg(long, help = "Return once the engine starts instead of waiting until it answers.")]
         no_wait: bool,
         #[arg(long, help = "Print the instance as JSON instead of status lines.")]
         json: bool,
@@ -213,15 +161,9 @@ pub(crate) enum Commands {
     Run {
         #[arg(add = ArgMeta::of(spec::Value::ModelInput), value_name = "MODEL", num_args = 0..=2, help = "[MODEL] [INPUT]: without either, on a terminal, a list of the installed models opens to pick from; with INPUT alone, MODEL may be left out when one model is loaded.")]
         args: Vec<String>,
-        #[arg(
-            long,
-            help = "Leave a model loaded that this command loaded (it is unloaded when run ends otherwise)."
-        )]
+        #[arg(long, help = "Leave a model loaded that this command loaded (it is unloaded when run ends otherwise).")]
         keep: bool,
-        #[arg(
-            long,
-            help = "No chat screen: the plain prompt, as when input or output is not a terminal."
-        )]
+        #[arg(long, help = "No chat screen: the plain prompt, as when input or output is not a terminal.")]
         plain: bool,
         #[arg(long, help = "Show the model's reasoning (dimmed) with the answer.")]
         thinking: bool,
@@ -236,15 +178,9 @@ Without MODEL: the one loaded model, a pick list on a terminal when several are 
     Launch {
         #[arg(add = ArgMeta::of(spec::Value::InstalledModel), value_name = "[AGENT] [MODEL]", num_args = 0..=2, help = "claude, codex or opencode, then the loaded model (alias or id); leave AGENT out to run a command after --.")]
         words: Vec<String>,
-        #[arg(
-            long = "keep-agent-traffic",
-            help = "Leave the agent's own telemetry, error reports and update checks on."
-        )]
+        #[arg(long = "keep-agent-traffic", help = "Leave the agent's own telemetry, error reports and update checks on.")]
         keep_agent_traffic: bool,
-        #[arg(
-            last = true,
-            help = "Arguments for the agent, or the command to run when no agent is named."
-        )]
+        #[arg(last = true, help = "Arguments for the agent, or the command to run when no agent is named.")]
         rest: Vec<String>,
     },
     #[command(add = CmdMeta::change().needs(&[Daemon, Loaded]), display_order = 10,
@@ -264,7 +200,7 @@ Without HARNESS, lists detected harnesses and their connection status. Claude Co
             long,
             value_delimiter = ',',
             value_name = "MODEL",
-            help = "Approve only these serving model ids (comma-separated); defaults to all currently serving models."
+            help = "Approve these serving model ids (comma-separated). Omit to keep the current scope or initially select all loaded models."
         )]
         models: Vec<String>,
         #[arg(long, help = "Emit machine-readable JSON without secrets.")]
@@ -307,12 +243,7 @@ Revokes the harness's scoped API key, removes only Goethe-owned entries from the
         target: Vec<String>,
         #[arg(short = 'f', long, help = "Follow log output.")]
         follow: bool,
-        #[arg(
-            short = 'n',
-            long,
-            default_value = "100",
-            help = "Number of lines to print."
-        )]
+        #[arg(short = 'n', long, default_value = "100", help = "Number of lines to print.")]
         lines: usize,
     },
     #[command(add = CmdMeta::read().needs(&[Key, Loaded]), display_order = 12,
@@ -340,47 +271,27 @@ Revokes the harness's scoped API key, removes only Goethe-owned entries from the
     Doctor {
         #[arg(add = ArgMeta::of(spec::Value::Text), value_name = "MODEL", help = "Print one block for this model: its kernel pack for this GPU, tier, and fit.")]
         model: Option<String>,
-        #[arg(
-            long,
-            help = "Run one CUDA kernel in the engine's Python environment (skipped with no GPU or no engine layer)."
-        )]
+        #[arg(long, help = "Run one CUDA kernel in the engine's Python environment (skipped with no GPU or no engine layer).")]
         deep: bool,
         #[arg(long, help = "Also check that the API is reachable from the internet.")]
         public: bool,
-        #[arg(
-            long,
-            help = "Print the hardware profile instead: GPUs and links, CPU, RAM, disk, OS, container and cloud."
-        )]
+        #[arg(long, help = "Print the hardware profile instead: GPUs and links, CPU, RAM, disk, OS, container and cloud.")]
         hardware: bool,
-        #[arg(
-            long,
-            hide = true,
-            help = "Print the heartbeat goethed would send the console now, without sending it."
-        )]
+        #[arg(long, hide = true, help = "Print the heartbeat goethed would send the console now, without sending it.")]
         snapshot: bool,
-        #[arg(
-            long,
-            help = "Fix what doctor finds on this machine (NVIDIA driver, CUDA forward compatibility, a C++ compiler), asking before each change."
-        )]
+        #[arg(long, help = "Fix what doctor finds on this machine (NVIDIA driver, CUDA forward compatibility, a C++ compiler), asking before each change.")]
         fix: bool,
-        #[arg(
-            long,
-            requires = "fix",
-            help = "With --fix, make every change without asking."
-        )]
+        #[arg(long, requires = "fix", help = "With --fix, make every change without asking.")]
         yes: bool,
         #[arg(long, help = "Emit JSON.")]
         json: bool,
         #[arg(add = ArgMeta::of(spec::Value::Text), long, value_name = "CODE", help = "Print what an error code means and the next step, e.g. MODEL_FIT.")]
         explain: Option<String>,
-        #[arg(
-            long,
-            help = "Print a redacted block to paste when asking for help: error codes, versions, GPU, the last 20 errors."
-        )]
+        #[arg(long, help = "Print a redacted block to paste when asking for help: error codes, versions, GPU, the last 20 errors.")]
         report: bool,
         #[arg(
             long,
-            conflicts_with = "fix",
+            conflicts_with_all = ["fix", "model", "report", "snapshot", "explain", "deep", "public", "hardware"],
             help = "Run read-only security checks (exposure, TLS, allowlist, key scope/expiry, reporting, credential permissions, daemon user, LD_LIBRARY_PATH, pack index)."
         )]
         security: bool,
@@ -415,46 +326,22 @@ Revokes the harness's scoped API key, removes only Goethe-owned entries from the
         #[command(subcommand)]
         cmd: Option<RemoteCommands>,
     },
-    #[command(
-        hide = true,
-        about = "Finish an install: run by install.sh once it verified this goethe; safe to run again to repair or upgrade."
-    )]
+    #[command(hide = true, about = "Finish an install: run by install.sh once it verified this goethe; safe to run again to repair or upgrade.")]
     Setup {
-        #[arg(
-            long = "pkg-url",
-            value_name = "URL",
-            help = "The package host to keep using (default pkg.goethe.sh)."
-        )]
+        #[arg(long = "pkg-url", value_name = "URL", help = "The package host to keep using (default pkg.goethe.sh).")]
         pkg_url: Option<String>,
-        #[arg(
-            long,
-            value_name = "URL",
-            help = "Where this run downloads from, for example one release's folder."
-        )]
+        #[arg(long, value_name = "URL", help = "Where this run downloads from, for example one release's folder.")]
         from: Option<String>,
-        #[arg(
-            long = "keep-file-url",
-            help = "Keep a file:// package host for later updates."
-        )]
+        #[arg(long = "keep-file-url", help = "Keep a file:// package host for later updates.")]
         keep_file_url: bool,
-        #[arg(
-            long = "platform-url",
-            value_name = "URL",
-            help = "Console URL to log in to."
-        )]
+        #[arg(long = "platform-url", value_name = "URL", help = "Console URL to log in to.")]
         platform_url: Option<String>,
         #[arg(long = "no-link", help = "Do not link goethe and goethed onto PATH.")]
         no_link: bool,
-        #[arg(
-            long = "allow-downgrade",
-            help = "Install the release even if older than the installed goethe (install.sh passes it for a pinned --version)."
-        )]
+        #[arg(long = "allow-downgrade", help = "Install the release even if older than the installed goethe (install.sh passes it for a pinned --version).")]
         allow_downgrade: bool,
     },
-    #[command(
-        hide = true,
-        about = "Start of the container image: prepares /workspace, applies GOETHE_API_KEY, GOETHE_AUTHKEY and GOETHE_SETUP, and runs goethed."
-    )]
+    #[command(hide = true, about = "Start of the container image: prepares /workspace, applies GOETHE_API_KEY, GOETHE_AUTHKEY and GOETHE_SETUP, and runs goethed.")]
     Container {
         #[arg(long, help = "Exit 0 when goethed runs (the image's health check).")]
         check: bool,
@@ -557,10 +444,7 @@ pub(crate) struct UpdateFlags {
     pub(crate) check: bool,
     #[arg(long, help = "Skip confirmation.")]
     pub(crate) yes: bool,
-    #[arg(
-        long = "allow-downgrade",
-        help = "Install a published release older than what is installed: goethe and goethed, nginx, the ask model and SGLang (otherwise each older one is kept and named)."
-    )]
+    #[arg(long = "allow-downgrade", help = "Install a published release older than what is installed: goethe and goethed, nginx, the ask model and SGLang (otherwise each older one is kept and named).")]
     pub(crate) allow_downgrade: bool,
 }
 
@@ -753,12 +637,7 @@ pub(crate) enum LearnCommands {
 pub(crate) struct TraceArgs {
     #[arg(add = ArgMeta::of(spec::Value::Folder), long, global = true, value_name = "PATH", help = "Folder for the traces (default ~/.goethe/traces).")]
     pub(crate) dir: Option<String>,
-    #[arg(
-        long = "max-gb",
-        global = true,
-        value_name = "GB",
-        help = "Size limit: recording turns off when the folder reaches it (default 20)."
-    )]
+    #[arg(long = "max-gb", global = true, value_name = "GB", help = "Size limit: recording turns off when the folder reaches it (default 20).")]
     pub(crate) max_gb: Option<f64>,
     #[arg(long, global = true, help = "Emit JSON.")]
     pub(crate) json: bool,
@@ -772,11 +651,7 @@ pub(crate) enum TraceCommands {
     On {
         #[arg(add = ArgMeta::of(spec::Value::Key), long, num_args = 1.., value_name = "KEY", help = "Add these API keys (name or id).")]
         key: Vec<String>,
-        #[arg(
-            long = "all-keys",
-            conflicts_with = "key",
-            help = "Record every API key, clearing the chosen keys and exceptions."
-        )]
+        #[arg(long = "all-keys", conflicts_with = "key", help = "Record every API key, clearing the chosen keys and exceptions.")]
         all_keys: bool,
     },
     #[command(add = CmdMeta::change().says(&["disable", "stop"]), about = "Stop recording; with --key, leave those keys out and keep recording the others.")]
@@ -810,12 +685,7 @@ pub(crate) enum ExposeCommands {
     Vpn {
         #[arg(add = ArgMeta::of(spec::Value::Interface), long, value_name = "NAME", conflicts_with = "ip", help = "The network interface to serve, e.g. wg0; the gateway follows its address.")]
         interface: Option<String>,
-        #[arg(
-            long,
-            value_name = "IP",
-            hide = true,
-            help = "Advanced: a fixed address of this machine to listen on, instead of following an interface."
-        )]
+        #[arg(long, value_name = "IP", hide = true, help = "Advanced: a fixed address of this machine to listen on, instead of following an interface.")]
         ip: Option<std::net::IpAddr>,
         #[arg(add = ArgMeta::of(spec::Value::Cidr), long, value_name = "CIDR", num_args = 1.., value_delimiter = ',', help = "Client ranges to allow (default: the ranges the network reaches).")]
         allow: Vec<String>,

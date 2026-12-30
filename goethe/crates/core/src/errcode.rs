@@ -274,10 +274,15 @@ fn log_home() -> std::path::PathBuf {
 
 pub fn record_at(home: &Path, code: Code, detail: &str) {
     // The same row in a named home, for goethed acting on a command.
+    record_with_wake(home, code, detail, crate::client::link::state_changed);
+}
+
+fn record_with_wake(home: &Path, code: Code, detail: &str, wake: impl FnOnce()) {
+    // Delivery is woken only after a new row has been persisted.
     RECORDED.store(true, Ordering::Relaxed);
     let t = chrono::Utc::now().timestamp();
     if matches!(append(home, t, code.label(), env!("CARGO_PKG_VERSION"), &crate::scrub::scrub(detail)), Ok(true)) {
-        crate::client::link::state_changed();
+        wake();
     }
 }
 
@@ -397,7 +402,8 @@ pub fn upload_detail(code: &str, detail: &str) -> String {
 pub fn pending(home: &Path, after: &(i64, String)) -> Vec<Event> {
     // The oldest unsent rows, at most SEND_MAX per heartbeat, ordered by (time, code), with upload detail restricted to allowlisted structured metadata.
     let text = fs::read_to_string(home.join(FILE)).unwrap_or_default();
-    let mut rows: Vec<Event> = rows(&text).filter(|e| (e.t, &e.code) > (after.0, &after.1)).collect();
+    let acknowledged = |code: &str| after.1.split(',').any(|sent| sent == code);
+    let mut rows: Vec<Event> = rows(&text).filter(|e| e.t > after.0 || (e.t == after.0 && !acknowledged(&e.code))).collect();
     rows.sort_by(|a, b| (a.t, &a.code).cmp(&(b.t, &b.code)));
     rows.truncate(SEND_MAX);
     for r in &mut rows {
@@ -410,10 +416,22 @@ pub fn sent_to(con: &rusqlite::Connection) -> (i64, String) {
     crate::db::setting(con, SENT_KEY).and_then(|v| v.split_once(' ').and_then(|(t, code)| Some((t.parse().ok()?, code.to_string())))).unwrap_or((0, String::new()))
 }
 
-pub fn mark_sent(home: &Path, last: &Event) {
-    // The console has every row up to and including `last`.
-    if let Ok(con) = crate::db::open(home) {
-        let _ = crate::db::set_setting(&con, SENT_KEY, &format!("{} {}", last.t, last.code));
+pub fn mark_sent(home: &Path, batch: &[Event]) {
+    // All acknowledged codes in the boundary second are retained, including late arrivals.
+    let Some(last) = batch.last() else { return };
+    let Ok(mut con) = crate::db::open(home) else { return };
+    let Ok(tx) = con.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate) else { return };
+    let (time, sent) = sent_to(&tx);
+    if time > last.t {
+        return;
+    }
+    let mut codes: std::collections::BTreeSet<&str> = batch.iter().filter(|e| e.t == last.t).map(|e| e.code.as_str()).collect();
+    if time == last.t {
+        codes.extend(sent.split(',').filter(|code| !code.is_empty()));
+    }
+    let value = format!("{} {}", last.t, codes.into_iter().collect::<Vec<_>>().join(","));
+    if crate::db::set_setting(&tx, SENT_KEY, &value).is_ok() {
+        let _ = tx.commit();
     }
 }
 
@@ -432,9 +450,12 @@ pub fn reports_off() -> bool {
 }
 
 pub fn reports_off_in(home: &Path) -> bool {
-    let env_val = std::env::var(REPORTS_OFF).ok();
+    reports_off_with_env(home, std::env::var(REPORTS_OFF).ok().as_deref())
+}
+
+pub(crate) fn reports_off_with_env(home: &Path, env_val: Option<&str>) -> bool {
     let file = fs::read_to_string(home.join("goethe.env")).unwrap_or_default();
-    reports_off_for(env_val.as_deref(), &file)
+    reports_off_for(env_val, &file)
 }
 
 fn retry_delay(failures: u32) -> Duration {
@@ -458,12 +479,12 @@ fn deliver_unlinked_with(
     }
     let Ok(con) = crate::db::open(home) else { return false };
     let rows = pending(home, &sent_to(&con));
-    let Some(last) = rows.last().cloned() else {
+    if rows.is_empty() {
         state.seen_mtime = Some(modified);
         return false;
-    };
+    }
     if send_fn(&report_body(&rows)) {
-        mark_sent(home, &last);
+        mark_sent(home, &rows);
         state.seen_mtime = None;
         state.next_retry = None;
         state.failures = 0;
@@ -641,9 +662,25 @@ mod tests {
             append(h.path(), 7, &format!("DOCTOR_{i:02}"), "1.0", "d").unwrap();
         }
         let first = pending(h.path(), &(0, String::new()));
-        let last = first.last().unwrap();
-        let rest = pending(h.path(), &(last.t, last.code.clone()));
+        mark_sent(h.path(), &first);
+        let rest = pending(h.path(), &sent_to(&crate::db::open(h.path()).unwrap()));
         assert_eq!((first.len(), rest.len()), (SEND_MAX, 5));
+    }
+
+    #[test]
+    fn late_error_in_the_boundary_second_is_acknowledged_once() {
+        let h = tempfile::tempdir().unwrap();
+        let con = crate::db::open(h.path()).unwrap();
+        append(h.path(), 42, "MODEL_FIT", "1", "first").unwrap();
+        let first = pending(h.path(), &sent_to(&con));
+        append(h.path(), 42, "CMD_FAILED", "1", "second").unwrap();
+        mark_sent(h.path(), &first);
+        let late = pending(h.path(), &sent_to(&con));
+        assert_eq!(late.len(), 1);
+        assert_eq!(late[0].code, "CMD_FAILED");
+        mark_sent(h.path(), &late);
+        mark_sent(h.path(), &first);
+        assert!(pending(h.path(), &sent_to(&con)).is_empty());
     }
 
     #[test]
@@ -840,11 +877,11 @@ mod tests {
     #[test]
     fn record_at_wakes_delivery_only_on_new_row() {
         let h = tempfile::tempdir().unwrap();
-        let _ = crate::client::link::take_pending();
-        record_at(h.path(), Code::ModelFit, "first wake");
-        assert_ne!(crate::client::link::take_pending() & crate::client::link::CHANGE_STATE, 0, "new error must wake delivery immediately");
-        record_at(h.path(), Code::ModelFit, "first wake");
-        assert_eq!(crate::client::link::take_pending() & crate::client::link::CHANGE_STATE, 0, "deduped error must not re-wake");
+        let mut wakes = 0;
+        for _ in 0..2 {
+            record_with_wake(h.path(), Code::ModelFit, "first wake", || wakes += 1);
+        }
+        assert_eq!(wakes, 1);
     }
 
     #[test]

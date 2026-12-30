@@ -2,12 +2,7 @@
 
 use crate::*;
 
-pub(crate) fn pick_model(
-    query: &str,
-    hits: Vec<String>,
-    what: &str,
-    allow_fuzzy: bool,
-) -> Result<Option<String>, String> {
+pub(crate) fn pick_model(query: &str, hits: Vec<String>, what: &str, allow_fuzzy: bool) -> Result<Option<String>, String> {
     // One match is used (a fuzzy one refused unless allow_fuzzy); several are offered in a menu on a terminal and listed otherwise; none is None.
     match hits.len() {
         0 => Ok(None),
@@ -20,19 +15,14 @@ pub(crate) fn pick_model(
             }
             Ok(hits.into_iter().next())
         }
-        _ if std::io::IsTerminal::is_terminal(&std::io::stdin())
-            && std::io::IsTerminal::is_terminal(&std::io::stderr()) =>
-        {
+        _ if std::io::IsTerminal::is_terminal(&std::io::stdin()) && std::io::IsTerminal::is_terminal(&std::io::stderr()) => {
             eprintln!("{query} matches {} {what}s; which one?", hits.len());
             match goethe_core::term::select(&hits, 0)? {
                 Some(i) => Ok(Some(hits[i].clone())),
                 None => Err("cancelled".to_string()),
             }
         }
-        _ => Err(format!(
-            "{query} matches several {what}s: {}; name one of them",
-            hits.join(", ")
-        )),
+        _ => Err(format!("{query} matches several {what}s: {}; name one of them", hits.join(", "))),
     }
 }
 
@@ -56,23 +46,11 @@ pub(crate) fn installed_id(id: &str, strict: bool, json: bool) -> String {
         return target.clone();
     }
     let near = aliases.iter().find(|(a, _)| a.eq_ignore_ascii_case(id)).map(|(a, _)| format!("no installed model or alias is {id}; aliases match case exactly: did you mean {a}?")).or(near);
-    let allow_fuzzy = !json
-        && std::io::IsTerminal::is_terminal(&std::io::stdin())
-        && std::io::IsTerminal::is_terminal(&std::io::stderr());
-    match pick_model(
-        id,
-        models::word_matches(id, &models::installed_ids(&home)),
-        "installed model",
-        allow_fuzzy,
-    ) {
+    let allow_fuzzy = !json && std::io::IsTerminal::is_terminal(&std::io::stdin()) && std::io::IsTerminal::is_terminal(&std::io::stderr());
+    match pick_model(id, models::word_matches(id, &models::installed_ids(&home)), "installed model", allow_fuzzy) {
         Ok(Some(found)) => found,
         Ok(None) if strict => {
-            eprintln!(
-                "{}",
-                near.unwrap_or_else(|| format!(
-                    "no installed model matches {id} (goethe models lists them)"
-                ))
-            );
+            eprintln!("{}", near.unwrap_or_else(|| format!("no installed model matches {id} (goethe models lists them)")));
             std::process::exit(1);
         }
         Ok(None) => id.to_string(),
@@ -83,11 +61,7 @@ pub(crate) fn installed_id(id: &str, strict: bool, json: bool) -> String {
     }
 }
 
-pub(crate) fn exact_installed(
-    id: &str,
-    installed: &[String],
-    aliases: &[(String, String)],
-) -> Result<String, String> {
+pub(crate) fn exact_installed(id: &str, installed: &[String], aliases: &[(String, String)]) -> Result<String, String> {
     // A destructive command without a question (--yes) takes only an exact installed id or alias; a near match is named, never acted on.
     if installed.iter().any(|m| m == id) {
         return Ok(id.to_string());
@@ -98,10 +72,7 @@ pub(crate) fn exact_installed(
     let near = models::word_matches(id, installed);
     Err(match near.is_empty() {
         true => format!("{id} is not an installed model id or alias (goethe models lists them)"),
-        false => format!(
-            "with --yes, name the model exactly; {id} matches {}",
-            near.join(", ")
-        ),
+        false => format!("with --yes, name the model exactly; {id} matches {}", near.join(", ")),
     })
 }
 
@@ -117,18 +88,14 @@ pub(crate) fn quant_suffix(query: &str) -> (String, Option<String>) {
 
 pub(crate) fn install_target(query: &str) -> String {
     // A local folder or an org/name id as given; otherwise words from a catalog or installed model's name.
-    if std::path::Path::new(query).is_dir()
-        || query.starts_with(['.', '/', '~'])
-        || validate_model_id(query).is_ok()
-    {
+    if std::path::Path::new(query).is_dir() || query.starts_with(['.', '/', '~']) || validate_model_id(query).is_ok() {
         return query.to_string();
     }
     let mut ids = models::installed_ids(&goethe_home());
     if let Ok(reg) = goethe_core::registry::fetch(&goethe_core::registry::registry_url()) {
         ids.extend(reg.models.into_iter().map(|m| m.id));
     }
-    let allow_fuzzy = std::io::IsTerminal::is_terminal(&std::io::stdin())
-        && std::io::IsTerminal::is_terminal(&std::io::stderr());
+    let allow_fuzzy = std::io::IsTerminal::is_terminal(&std::io::stdin()) && std::io::IsTerminal::is_terminal(&std::io::stderr());
     match pick_model(query, models::word_matches(query, &ids), "catalog model", allow_fuzzy) {
         Ok(Some(id)) => id,
         Ok(None) => usage(format!("no catalog model matches {query}; give a Hugging Face id such as org/name (goethe models lists the catalog)")),
@@ -147,13 +114,8 @@ pub(crate) fn do_alias(a: AliasArgs) -> Result<(), String> {
     // goethe models alias set ALIAS MODEL | remove ALIAS…: nothing lists them.
     match a.cmd {
         Some(AliasCommands::Set { alias, model }) => {
-            let attached = goethe_core::db::open(&goethe_home())
-                .is_ok_and(|c| goethe_core::attach::is_attached(&c, &model));
-            let model = if attached {
-                model
-            } else {
-                installed_id(&model, true, false)
-            };
+            let attached = goethe_core::db::open(&goethe_home()).is_ok_and(|c| goethe_core::attach::is_attached(&c, &model));
+            let model = if attached { model } else { installed_id(&model, true, false) };
             alias::set(&alias, &model).map(|()| println!("Alias {alias} now points to {model}"))
         }
         Some(AliasCommands::Remove { aliases }) => each(aliases, |x| {
@@ -183,8 +145,7 @@ pub(crate) struct DoLoadArgs {
 pub(crate) fn do_load(args: DoLoadArgs) -> Result<(), String> {
     // Validate locally, warn about host RAM for offloading cards, then load with the foreign-process prompt.
     checked_id(&args.model_id);
-    if let Err(e) = config::validate_limits(&goethe_home(), &args.model_id, args.ctx, args.max_conc)
-    {
+    if let Err(e) = config::validate_limits(&goethe_home(), &args.model_id, args.ctx, args.max_conc) {
         usage(e);
     }
     if let (Some(ep), Some(tp)) = (args.ep, args.tp) {
@@ -196,10 +157,7 @@ pub(crate) fn do_load(args: DoLoadArgs) -> Result<(), String> {
         usage(msg);
     }
     if let Some(Err(e)) = args.mem_fraction.map(goethe_proto::MemFraction::try_from) {
-        return Err(goethe_core::errcode::coded(
-            goethe_core::errcode::Code::ModelLoad,
-            e,
-        ));
+        return Err(goethe_core::errcode::coded(goethe_core::errcode::Code::ModelLoad, e));
     }
     if let Some(warning) = models::host_ram_warning(&goethe_home(), &args.model_id) {
         eprintln!("{warning}");
@@ -236,31 +194,17 @@ pub(crate) fn do_load(args: DoLoadArgs) -> Result<(), String> {
 pub(crate) fn client_snippet_text(model: &str) -> String {
     // Every way to call the loaded model from this machine, after goethe load; no network lookup, the key is a placeholder.
     let home = goethe_home();
-    let base = format!(
-        "{}://{}/v1",
-        nginx::gateway_scheme(&home),
-        nginx::gateway_connect_addr(&home)
-    );
-    format!(
-        "\n{}\n",
-        goethe_core::api_schema::snippet(&base, model, "<your_api_key>", Some(&cert_path()))
-    )
+    let base = format!("{}://{}/v1", nginx::gateway_scheme(&home), nginx::gateway_connect_addr(&home));
+    format!("\n{}\n", goethe_core::api_schema::snippet(&base, model, "<your_api_key>", Some(&cert_path())))
 }
 
 pub(crate) fn alias_text(rows: &[(String, String)]) -> String {
     if rows.is_empty() {
-        return goethe_core::term::commands(
-            "No aliases yet. Set one with:",
-            &["goethe models alias set <alias> <model>"],
-        );
+        return goethe_core::term::commands("No aliases yet. Set one with:", &["goethe models alias set <alias> <model>"]);
     }
     let mut table = goethe_core::term::Table::new(&["ALIAS", "MODEL", "TYPE"]);
     for (a, m) in rows {
-        let kind = if goethe_core::alias::is_pattern(a) {
-            "pattern"
-        } else {
-            "exact"
-        };
+        let kind = if goethe_core::alias::is_pattern(a) { "pattern" } else { "exact" };
         table.row(vec![a.clone(), m.clone(), kind.to_string()]);
     }
     table.render()
@@ -280,9 +224,7 @@ pub(crate) fn do_unload(model_id: Option<&str>, force: bool) -> Result<(), Strin
     }
     let what = model_id.unwrap_or("all models");
     match (live, known) {
-        (_, 0) if model_id.is_some() => Err(format!(
-            "{what} is not loaded; goethe ps lists loaded models"
-        )),
+        (_, 0) if model_id.is_some() => Err(format!("{what} is not loaded; goethe ps lists loaded models")),
         (_, 0) => {
             println!("nothing was loaded");
             Ok(())
@@ -292,10 +234,7 @@ pub(crate) fn do_unload(model_id: Option<&str>, force: bool) -> Result<(), Strin
             Ok(())
         }
         (n, _) => {
-            println!(
-                "unloaded {what} ({n} instance{})",
-                if n == 1 { "" } else { "s" }
-            );
+            println!("unloaded {what} ({n} instance{})", if n == 1 { "" } else { "s" });
             Ok(())
         }
     }
@@ -318,9 +257,8 @@ pub(crate) fn unload_counts(model_id: Option<&str>) -> (i64, i64) {
     let live = count(&format!(
         "SELECT COUNT(*) FROM loaded_instances WHERE status IN ('STARTING', 'RUNNING', 'RESTARTING') AND {only}"
     ));
-    let rows = count(&format!(
-        "SELECT COUNT(*) FROM loaded_instances WHERE {only}"
-    )) + count(&format!("SELECT COUNT(*) FROM desired_loads WHERE {only}"));
+    let rows = count(&format!("SELECT COUNT(*) FROM loaded_instances WHERE {only}"))
+        + count(&format!("SELECT COUNT(*) FROM desired_loads WHERE {only}"));
     (live, rows)
 }
 
@@ -345,10 +283,7 @@ pub(crate) fn ps_status(row: &Value, now: i64) -> String {
     }
     let attempt = row.get("restarts").and_then(|v| v.as_i64()).unwrap_or(0) + 1;
     match row.get("next_attempt_at").and_then(|v| v.as_i64()) {
-        Some(at) => format!(
-            "RESTARTING (attempt {attempt}, next in {}s)",
-            (at - now).max(0)
-        ),
+        Some(at) => format!("RESTARTING (attempt {attempt}, next in {}s)", (at - now).max(0)),
         None => format!("RESTARTING (attempt {attempt})"),
     }
 }
@@ -361,32 +296,16 @@ pub(crate) fn print_ps_table(rows: &[Value]) {
     }
     let now = goethe_core::sys::unix_secs();
     let mut table = goethe_core::term::Table::new(&[
-        "INSTANCE",
-        "MODEL",
-        "RUNTIME",
-        "SLOT",
-        "STATUS",
-        "GPUS",
-        "PORT",
-        "VRAM_GB",
-        "RESTARTS",
-        "IN_FLIGHT",
-        "TOK_PER_S",
+        "INSTANCE", "MODEL", "RUNTIME", "SLOT", "STATUS", "GPUS", "PORT", "VRAM_GB", "RESTARTS", "IN_FLIGHT", "TOK_PER_S",
     ]);
     for row in rows {
-        let inst = row
-            .get("instance_id")
-            .and_then(|v| v.as_str())
-            .unwrap_or("");
+        let inst = row.get("instance_id").and_then(|v| v.as_str()).unwrap_or("");
         let model = row.get("model_id").and_then(|v| v.as_str()).unwrap_or("");
         let runtime = row.get("runtime").and_then(|v| v.as_str()).unwrap_or("-");
         let slot = row.get("slot_key").and_then(|v| v.as_str()).unwrap_or("");
         let status = ps_status(row, now);
         let gpus = ps_gpus_csv(row);
-        let port = row
-            .get("internal_port")
-            .and_then(|v| v.as_i64())
-            .unwrap_or(0);
+        let port = row.get("internal_port").and_then(|v| v.as_i64()).unwrap_or(0);
         let vram = row
             .get("allocated_vram_gb_per_gpu")
             .and_then(|v| v.as_f64())
@@ -415,17 +334,10 @@ pub(crate) fn print_ps_table(rows: &[Value]) {
 }
 
 pub(crate) fn no_models_text() -> String {
-    goethe_core::term::commands(
-        "No models loaded. Pick one and load it:",
-        &["goethe models", "goethe load <model-id>"],
-    )
+    goethe_core::term::commands("No models loaded. Pick one and load it:", &["goethe models", "goethe load <model-id>"])
 }
 
-pub(crate) fn do_launch(
-    words: Vec<String>,
-    keep_traffic: bool,
-    rest: Vec<String>,
-) -> Result<(), String> {
+pub(crate) fn do_launch(words: Vec<String>, keep_traffic: bool, rest: Vec<String>) -> Result<(), String> {
     // goethe launch [AGENT] [MODEL] [-- ARGS]: the shell around core::launch; every refusal is typed and exits 2.
     use goethe_core::errcode::{coded, Code};
     use goethe_core::launch;
@@ -441,38 +353,20 @@ pub(crate) fn do_launch(
     rpc::call("ps", json!(null)).map_err(rpc_daemon_err)?;
     let loaded = launch::loaded(&home);
     let asked = asked.map(|m| installed_id(m, true, true));
-    let who = if agent.bin.is_empty() {
-        "MODEL -- COMMAND".to_string()
-    } else {
-        format!("{} MODEL", agent.name)
-    };
-    let terminal = std::io::IsTerminal::is_terminal(&std::io::stdin())
-        && std::io::IsTerminal::is_terminal(&std::io::stderr());
+    let who = if agent.bin.is_empty() { "MODEL -- COMMAND".to_string() } else { format!("{} MODEL", agent.name) };
+    let terminal = std::io::IsTerminal::is_terminal(&std::io::stdin()) && std::io::IsTerminal::is_terminal(&std::io::stderr());
     let asked = match (&asked, loaded.len() > 1 && terminal) {
         (None, true) => {
             let names: Vec<String> = loaded.iter().map(|s| s.model.clone()).collect();
-            Some(
-                goethe_core::term::select(&names, 0)?
-                    .map(|i| names[i].clone())
-                    .ok_or("cancelled")?,
-            )
+            Some(goethe_core::term::select(&names, 0)?.map(|i| names[i].clone()).ok_or("cancelled")?)
         }
         _ => asked,
     };
-    let served = launch::pick(&loaded, asked.as_deref(), &who)
-        .unwrap_or_else(|e| refuse(Code::LaunchModel, e));
-    let root = format!(
-        "{}://{}",
-        nginx::gateway_scheme(&home),
-        nginx::gateway_connect_addr(&home)
-    );
+    let served = launch::pick(&loaded, asked.as_deref(), &who).unwrap_or_else(|e| refuse(Code::LaunchModel, e));
+    let root = format!("{}://{}", nginx::gateway_scheme(&home), nginx::gateway_connect_addr(&home));
     let cert = (root.starts_with("https")).then(cert_path);
-    let gw = launch::Gateway {
-        root: &root,
-        cert: cert.as_deref(),
-    };
-    let code =
-        launch::run(&home, agent, &rest, &gw, &served, keep_traffic).unwrap_or_else(|e| usage(e));
+    let gw = launch::Gateway { root: &root, cert: cert.as_deref() };
+    let code = launch::run(&home, agent, &rest, &gw, &served, keep_traffic).unwrap_or_else(|e| usage(e));
     std::process::exit(code)
 }
 
@@ -483,9 +377,7 @@ pub(crate) fn do_ps(json: bool) -> Result<(), String> {
         std::process::exit(reply.code as i32);
     }
     let Ok(Value::Array(mut rows)) = serde_json::from_str(reply.stdout.trim()) else {
-        return Err(
-            "goethed answered ps with something that is not a list of instances".to_string(),
-        );
+        return Err("goethed answered ps with something that is not a list of instances".to_string());
     };
     rows.extend(goethe_core::attach::ps_rows(&goethe_home()));
     if json {
@@ -503,9 +395,6 @@ pub(crate) fn do_connect(
 ) -> Result<(), String> {
     use goethe_core::harness::{self, Harness};
     let home = goethe_home();
-    let user_home = std::env::var_os("HOME")
-        .map(std::path::PathBuf::from)
-        .ok_or("HOME is not set")?;
     let Some(name) = harness_name else {
         let detected = harness::detect_all(&home);
         if json {
@@ -515,22 +404,34 @@ pub(crate) fn do_connect(
             );
             return Ok(());
         }
-        println!("Supported harnesses (persistent config):");
+        if detected.is_empty() {
+            println!("No supported persistent harness is installed.");
+        } else {
+            println!("Installed harnesses:");
+        }
         for d in &detected {
             println!("  {:<10} {:<12} {}", d.harness, d.name, d.detail);
         }
-        println!("Session-only harnesses: claude, codex (run: goethe launch <agent>)");
-        println!("Connect one with: goethe connect <opencode|pi|grok|hermes>");
+        if !detected.is_empty() {
+            println!("Connect with goethe connect <harness>");
+        }
+        for agent in ["claude", "codex"] {
+            if goethe_core::launch::on_path(agent) {
+                println!("Start a single session with goethe launch {agent}");
+            }
+        }
         return Ok(());
     };
     let h = Harness::parse(&name)?;
-    rpc::call("ps", json!(null)).map_err(rpc_daemon_err)?;
+    let user_home = std::env::var_os("HOME")
+        .map(std::path::PathBuf::from)
+        .ok_or("HOME is not set")?;
     let req = if models.is_empty() {
         None
     } else {
         Some(models.as_slice())
     };
-    let out = harness::connect(&home, &user_home, h, req, None, None, None)?;
+    let out = harness::connect(&home, &user_home, h, req)?;
     if json {
         println!(
             "{}",
@@ -579,6 +480,10 @@ pub(crate) fn do_disconnect(harness_name: String, json: bool) -> Result<(), Stri
         );
         return Ok(());
     }
+    if out.key_id.is_empty() {
+        println!("{} is already disconnected", h.display_name());
+        return Ok(());
+    }
     println!(
         "Disconnected {} (key {} {})",
         h.display_name(),
@@ -592,6 +497,9 @@ pub(crate) fn do_disconnect(harness_name: String, json: bool) -> Result<(), Stri
     println!("  Config:  {}", out.config_path);
     if !out.removed_entries.is_empty() {
         println!("  Removed: {}", out.removed_entries.join(", "));
+    }
+    if !out.preserved_entries.is_empty() {
+        println!("  Preserved edited entries: {}", out.preserved_entries.join(", "));
     }
     Ok(())
 }

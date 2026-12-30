@@ -209,10 +209,6 @@ fn install_model(home: &Path, opts: &InstallOpts) -> Result<String, String> {
     // The files placed and the model registered; its id. Holds the model's install lock throughout.
     let _lock = install_lock(home, opts)?;
     let target = if Path::new(&opts.model_id).is_dir() {
-        if opts.dry_run {
-            crate::step::say(&format!("local folder {}: dry run (no files modified)", opts.model_id));
-            return Ok(opts.name.clone().unwrap_or_else(|| opts.model_id.clone()));
-        }
         install_local(home, opts)?
     } else {
         match install_hub(home, opts) {
@@ -225,6 +221,9 @@ fn install_model(home: &Path, opts: &InstallOpts) -> Result<String, String> {
             Err(e) => return Err(e),
         }
     };
+    if opts.dry_run {
+        return preview_local(home, opts, target);
+    }
     let model_id = target.model_id.clone();
     register(home, opts, target)?;
     if model_id != opts.model_id && !Path::new(&opts.model_id).is_dir() {
@@ -250,8 +249,14 @@ fn install_hub(home: &Path, opts: &InstallOpts) -> Result<Option<Target>, String
         return Err(format!("{}: no such directory", opts.model_id));
     }
     validate_model_id(&opts.model_id)?;
-    let entry = find_model(&fetch(&registry_url())?, &opts.model_id).cloned();
     let card_dir = model_dir(home, &opts.model_id);
+    if opts.dry_run && hf::offline_mode() {
+        let entry = crate::registry::cached_in(home).and_then(|r| find_model(&r, &opts.model_id).cloned());
+        let target = Target { model_id: opts.model_id.clone(), card_dir, entry, managed: true, source_dir: None, pack: None };
+        preview_local(home, opts, target)?;
+        return Ok(None);
+    }
+    let entry = find_model(&fetch(&registry_url())?, &opts.model_id).cloned();
     dir_owner_is(&card_dir, &opts.model_id)?;
     if entry.as_ref().is_some_and(|e| e.manual_download.unwrap_or(false)) {
         return Err(format!(
@@ -387,12 +392,16 @@ fn install_hub(home: &Path, opts: &InstallOpts) -> Result<Option<Target>, String
         return Err(crate::errcode::coded(crate::errcode::Code::ModelPack, format!("{} {why} (--engine {e}); {NOTHING_DOWNLOADED}", opts.model_id)));
     }
     pack_only_gate(&opts.model_id, pack_only, declined, no_pack_gpu.as_deref(), &built)?;
-    let choice = engine_check(home, &opts.model_id, dl.revision.as_deref(), entry.as_ref(), (declined, no_pack_gpu.as_deref()), opts.quant.as_deref())?;
+    let mut pre = hf::preflight_model(&opts.model_id, dl.revision.as_deref())?;
+    if pre.sha.as_deref().is_none_or(str::is_empty) {
+        pre.sha = dl.revision.clone();
+    }
+    let choice = engine_check(home, &opts.model_id, &pre, entry.as_ref(), (declined, no_pack_gpu.as_deref()), opts.quant.as_deref())?;
     if !matches!(choice, Choice::Sglang) {
         engine_pin(opts.engine.as_deref().filter(|_| pins_plain(opts)), crate::engines::llama_cpp::ENGINE.id)
             .map_err(|e| crate::errcode::coded(crate::errcode::Code::ModelFiles, format!("{}: {e}; {NOTHING_DOWNLOADED}", opts.model_id)))?;
     }
-    let gguf = match choice {
+    let mut gguf = match choice {
         Choice::Sglang => None,
         Choice::Gguf(files) => Some(files),
         Choice::Build { repo, why } => {
@@ -405,14 +414,13 @@ fn install_hub(home: &Path, opts: &InstallOpts) -> Result<Option<Target>, String
             crate::step::note(&format!("note: SGLang builds GPU kernels when this model first loads: {why}"));
         }
     }
-    let mut pinned_rev = dl.revision.clone();
+    let mut download = dl;
     if !hf::offline_mode() {
-        let pre = hf::preflight_model(&opts.model_id, dl.revision.as_deref())?;
-        let rev = preflight::pinned_revision(&pre, dl.revision.as_deref());
+        let rev = preflight::pinned_revision(&pre, download.revision.as_deref());
         let has_cfg = pre.siblings.iter().any(|s| s.rfilename == "config.json");
         let cfg = if gguf.is_none() && has_cfg { Some(hf::fetch_config_json(&opts.model_id, &rev)?) } else { None };
         let index_files = if gguf.is_none() && pre.siblings.iter().any(|s| s.rfilename == "model.safetensors.index.json") {
-            hf::fetch_repo_json(&opts.model_id, &rev, "model.safetensors.index.json").ok().map(|v| preflight::index_shard_files(&v))
+            Some(preflight::index_shard_files(&hf::fetch_repo_json(&opts.model_id, &rev, "model.safetensors.index.json")?)?)
         } else {
             None
         };
@@ -423,13 +431,14 @@ fn install_hub(home: &Path, opts: &InstallOpts) -> Result<Option<Target>, String
         });
         let fallback_note = if opts.fallback { Some("fallback enabled".to_string()) } else { None };
         let support = crate::scan::sglang_support(home);
-        let llama_ready = if gguf.is_some() { crate::engines::llama_cpp::server_ready(home) } else { Ok(()) };
+        let llama_ready = if gguf.is_some() || pre.siblings.iter().any(|f| crate::engines::llama_cpp::is_model_gguf(&f.rfilename)) { crate::engines::llama_cpp::server_ready(home) } else { Ok(()) };
         let decision = preflight::evaluate(&preflight::PreflightInput {
             model_id: &opts.model_id,
-            requested_revision: dl.revision.as_deref(),
+            requested_revision: download.revision.as_deref(),
             pre: &pre,
             config: cfg.as_ref(),
             index_files: index_files.as_deref(),
+            selected_gguf: gguf.as_deref(),
             entry: entry.as_ref(),
             opts,
             sglang_support: &support,
@@ -444,18 +453,24 @@ fn install_hub(home: &Path, opts: &InstallOpts) -> Result<Option<Target>, String
             let weight_bytes = decision.additional_disk_bytes.saturating_sub(decision.engine_layer_bytes);
             vram_preflight(home, weight_bytes)?;
         }
-        let summary = decision.summary();
+        if let preflight::SelectedRuntime::LlamaCpp { files } = &decision.runtime {
+            gguf = Some(files.clone());
+        }
+        let mut summary = decision.summary();
+        if !pins_plain(opts) && !packs_down {
+            summary.push_str("; a matching kernel pack may be selected after weight headers are verified");
+        }
         if opts.dry_run {
             crate::step::say(&summary);
             return Ok(None);
         }
         confirm(opts, &summary)?;
-        pinned_rev = Some(decision.pinned_revision);
-    } else if opts.dry_run {
-        crate::step::say(&format!("{}: offline dry run", opts.model_id));
-        return Ok(None);
+        download.revision = Some(decision.pinned_revision);
+        download.only = Some(decision.selected_files);
+    } else {
+        download.only = gguf.clone();
     }
-    hf::ensure_model(home, &opts.model_id, &card_dir, &DownloadOpts { revision: pinned_rev, only: gguf.clone(), ..dl })?;
+    hf::ensure_model(home, &opts.model_id, &card_dir, &download)?;
     let offer = if packs_down || pins_plain(opts) { None } else { structure_offer(home, opts, &card_dir)? };
     let pack = readable(offer, |c| config_for_pack(home, opts, &card_dir, c, gguf.as_deref().unwrap_or_default()), fallback_allowed(opts.fallback))?;
     Ok(Some(Target {
@@ -641,6 +656,20 @@ fn gguf_metadata(home: &Path, dir: &Path, format: &str, files: &[String]) -> Res
     fs::remove_dir_all(&out).map_err(|e| e.to_string())
 }
 
+fn preview_local(home: &Path, opts: &InstallOpts, target: Target) -> Result<String, String> {
+    // Only local facts are used. No card is committed and no engine is started.
+    let planned = plan(home, opts, &target)?;
+    let runtime = crate::engines::of_card(&toml::Value::Table(planned.table.clone()))?.id;
+    let packed = target.card_dir.join(PACK_FILE).is_file();
+    if !packed {
+        engine_pin(opts.engine.as_deref().filter(|_| pins_plain(opts)), runtime)?;
+    }
+    let note = if packed { "kernel pack verification required at install" } else { "remote pack matching and revision unavailable in local preview" };
+    crate::step::say(&format!("{}: {runtime}, static VRAM {:.2} GB, ctx {}, {} concurrent; {note}",
+        target.model_id, planned.static_gb(), planned.ctx, planned.max_conc));
+    Ok(target.model_id)
+}
+
 fn install_local(home: &Path, opts: &InstallOpts) -> Result<Target, String> {
     // Register a local tree in place (symlink farm) or as a copy; the card always lives under models/<id>.
     let src = fs::canonicalize(&opts.model_id).map_err(|e| format!("{}: {e}", opts.model_id))?;
@@ -668,6 +697,9 @@ fn install_local(home: &Path, opts: &InstallOpts) -> Result<Target, String> {
         return Err(format!("{} is already inside {}", src.display(), models.display()));
     }
     dir_owner_is(&card_dir, &model_id)?;
+    if opts.dry_run {
+        return Ok(Target { model_id, card_dir: src, entry: None, managed: opts.copy_local, source_dir: None, pack: None });
+    }
     let keep_copy = prepare_local_target(home, &card_dir, opts)?;
     if opts.copy_local {
         if !keep_copy {
@@ -1257,6 +1289,12 @@ fn plan_gguf(home: &Path, opts: &InstallOpts, t: &Target) -> Result<Planned, Str
     Ok(p)
 }
 
+fn planned_relative_path(home: &Path, target: &Target, opts: &InstallOpts) -> Result<String, String> {
+    // During a preview the source tree is read in place and the eventual destination is reported.
+    let dir = if opts.dry_run { model_dir(home, &target.model_id) } else { target.card_dir.clone() };
+    dir.strip_prefix(home).map(|p| p.display().to_string()).map_err(|_| format!("{} is not under {}", dir.display(), home.display()))
+}
+
 fn plan_engine(
     home: &Path,
     opts: &InstallOpts,
@@ -1289,10 +1327,7 @@ fn plan_engine(
         source_dir: t.source_dir.as_ref().map(|p| p.display().to_string()),
         supported_sm: entry.map(|e| e.supported_sm.clone()).filter(|sm| !sm.is_empty()),
     };
-    let rel = dir
-        .strip_prefix(home)
-        .map(|r| r.display().to_string())
-        .map_err(|_| format!("{} is not under {}", dir.display(), home.display()))?;
+    let rel = planned_relative_path(home, t, opts)?;
     Ok(Planned {
         model_id: t.model_id.clone(),
         dir: dir.clone(),
@@ -1421,10 +1456,7 @@ fn plan(home: &Path, opts: &InstallOpts, t: &Target) -> Result<Planned, String> 
         source_dir: t.source_dir.as_ref().map(|p| p.display().to_string()),
         supported_sm: entry.map(|e| e.supported_sm.clone()).filter(|sm| !sm.is_empty()),
     };
-    let rel = dir
-        .strip_prefix(home)
-        .map(|r| r.display().to_string())
-        .map_err(|_| format!("{} is not under {}", dir.display(), home.display()))?;
+    let rel = planned_relative_path(home, t, opts)?;
     let mut table = card_table(&card, existing.as_ref())?;
     if sgl::reasons(dir) {
         table.insert("reasoning".into(), toml::Value::Boolean(true));
@@ -2420,6 +2452,15 @@ mod tests {
         let entry: RegistryModel = serde_json::from_value(serde_json::json!({"id": "org/m", "architecture": "dense", "static_vram_gb": 1.0})).unwrap();
         let vetted = plan_in_place(home.path(), "org/m", &dir, Some(entry)).map(|p| p.table).err().unwrap_or_default();
         assert!(!vetted.contains("does not serve"), "{vetted}");
+    }
+
+    #[test]
+    fn empty_local_preview_is_refused_without_registration() {
+        let home = tempfile::tempdir().unwrap();
+        let source = tempfile::tempdir().unwrap();
+        let opts = InstallOpts { model_id: source.path().display().to_string(), dry_run: true, ..Default::default() };
+        assert!(install_model(home.path(), &opts).unwrap_err().contains("no config.json"));
+        assert!(!home.path().join("state.db").exists());
     }
 
     #[test]

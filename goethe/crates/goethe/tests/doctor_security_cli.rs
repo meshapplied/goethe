@@ -69,3 +69,17 @@ fn doctor_security_cli_is_readonly_and_checks_real_paths() {
     let con = goethe_core::db::open(&home).unwrap();
     assert!(goethe_core::features::pending(&con).is_empty(), "doctor --security must not write feature_counts");
 }
+
+#[test]
+fn security_diagnostics_refuse_conflicting_modes() {
+    let dir = tempfile::tempdir().unwrap();
+    for mode in ["--fix", "--report", "--snapshot", "--public", "--hardware", "--deep", "example/model"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_goethe"))
+            .args(["doctor", "--security", mode])
+            .env("GOETHE_HOME", dir.path())
+            .env("GOETHE_NO_ERROR_REPORTS", "1")
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{mode}");
+    }
+}

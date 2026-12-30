@@ -1433,7 +1433,7 @@ mod tests {
             .unwrap();
         set(home, Some(true), &["app".into()], false, Some(dir.to_str().unwrap()), Some(1.5e-6)).unwrap();
         let dir = std::fs::canonicalize(&dir).unwrap();
-        let mut w = Writer::new(home, Arc::new(AtomicU64::new(0)));
+        let mut w = Writer::new(home, Arc::new(AtomicU64::new(0))).with_free_bytes_probe(|_| Some(100_000_000_000));
         for _ in 0..20 {
             let mut c = capture(&dir, "/completions", json!({"model": "m", "prompt": "x"}), json!({"choices": []}));
             c.max_gb = 1.5e-6;
