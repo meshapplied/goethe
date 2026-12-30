@@ -40,7 +40,7 @@ def _listen(conf: Path) -> list[str]:
     """The listen addresses of the rendered gateway include."""
     if not conf.is_file():
         return []
-    return re.findall(r"^\s*listen\s+(\S+)", conf.read_text(encoding="utf-8"), flags=re.M)
+    return re.findall(r"^\s*listen\s+([^\s;]+)", conf.read_text(encoding="utf-8"), flags=re.M)
 
 
 def _master(home: Path) -> int:
@@ -65,14 +65,15 @@ class Bind:
         self.port = test_public_port(home)
         self.conf = home / "nginx" / "goethe_gateway.conf"
 
-    def move(self, addr: str, restart: bool) -> float:
+    def move(self, addr: str, restart: bool, cmd_args: list[str] | None = None, expect_listen: list[str] | None = None) -> float:
         """Bind addr; a wildcard change must restart the master, others must hot-reload it; returns answer delay."""
         before = _master(self.home)
         t0 = time.time()
-        rr = run([self.goethe, "api", "expose", addr], env=self.env, timeout=60)
+        rr = run([self.goethe, "api", "expose", *(cmd_args or [addr])], env=self.env, timeout=60)
         if rr.returncode != 0:
             raise RuntimeError(f"gateway bind {addr} failed (exit {rr.returncode}): {rr.stderr[-300:]}")
-        if not wait_until(lambda: self.listen() == [f"{addr}:{self.port}"], timeout=15):
+        want_listen = expect_listen or ([f"127.0.0.1:{self.port}"] if addr == "127.0.0.1" else [f"{addr}:{self.port}", f"127.0.0.1:{self.port}"])
+        if not wait_until(lambda: self.listen() == want_listen, timeout=15):
             raise RuntimeError(f"bind {addr} did not re-render the listen address: {self.listen()}")
         probe = "127.0.0.1" if addr == "0.0.0.0" else addr
         if not wait_until(lambda: _answers(probe, self.port), timeout=10, interval=0.2):
@@ -108,7 +109,13 @@ def main() -> None:
                 raise RuntimeError(f"gateway did not answer on loopback: {gw.listen()}")
             if gw.listen() != [f"127.0.0.1:{gw.port}"] or (ip and _answers(ip, gw.port)):
                 raise RuntimeError(f"the default gateway must listen on loopback only: {gw.listen()}")
-            delays.append(gw.move("0.0.0.0", restart=True))
+            bare_zero = run([goethe, "api", "expose", "0.0.0.0"], env=gw.env)
+            if bare_zero.returncode == 0:
+                raise RuntimeError(f"bare 0.0.0.0 bind must be refused: {bare_zero.stdout!r}")
+            allow_args = ["public", "--allow", "127.0.0.1/32", "--yes"]
+            if ip:
+                allow_args = ["public", "--allow", f"127.0.0.1/32,{ip}/32", "--yes"]
+            delays.append(gw.move("0.0.0.0", restart=True, cmd_args=allow_args, expect_listen=[f"0.0.0.0:{gw.port}", f"127.0.0.1:{gw.port}"]))
             if ip and not wait_until(lambda: _answers(ip, gw.port), timeout=10):
                 raise RuntimeError(f"after bind 0.0.0.0 nothing answers on {ip}:{gw.port}")
             gw.status_shows("0.0.0.0")
@@ -116,9 +123,11 @@ def main() -> None:
             if ip and not wait_until(lambda: not _answers(ip, gw.port), timeout=10):
                 raise RuntimeError(f"after bind 127.0.0.1 the gateway still answers on {ip}:{gw.port}")
             delays.append(gw.move("127.0.0.2", restart=False))
-            if not wait_until(lambda: not _answers("127.0.0.1", gw.port), timeout=10):
-                raise RuntimeError("after bind 127.0.0.2 the gateway still answers on 127.0.0.1")
+            if not wait_until(lambda: _answers("127.0.0.2", gw.port), timeout=10):
+                raise RuntimeError("after bind 127.0.0.2 the gateway does not answer on 127.0.0.2")
             delays.append(gw.move("127.0.0.1", restart=False))
+            if not wait_until(lambda: not _answers("127.0.0.2", gw.port), timeout=10):
+                raise RuntimeError("after bind 127.0.0.1 the gateway still answers on 127.0.0.2")
             refused = run([goethe, "api", "expose", "192.0.2.1"], env=gw.env)
             if refused.returncode == 0 or "not an address of this host" not in refused.stderr + refused.stdout:
                 raise RuntimeError(f"a non-local bind must be refused: exit {refused.returncode} {refused.stderr!r}")
