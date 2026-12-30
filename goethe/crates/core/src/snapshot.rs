@@ -210,7 +210,7 @@ impl Collector {
                     started_at: self.daemon_started_at.clone(),
                     gateway_running,
                 },
-                install_channel: install_channel(&crate::update::pkg_base_url(), env!("CARGO_PKG_VERSION"), cfg!(debug_assertions)).to_string(),
+                install_channel: install_channel(&crate::update::pkg_base_url_in(home), env!("CARGO_PKG_VERSION"), cfg!(debug_assertions)).to_string(),
                 cpu_class: host.map(|h| clean_text(&h.cpu.model, 128)).filter(|m| !m.is_empty()),
                 driver: host.and_then(|h| h.nvidia_driver.as_deref()).map(|v| clean_text(v, 32)).filter(|v| !v.is_empty()),
                 cuda: host.and_then(|h| h.cuda_driver.as_deref()).map(|v| clean_text(v, 32)).filter(|v| !v.is_empty()),
@@ -877,7 +877,8 @@ mod tests {
         for key in ["install_channel", "cpu_class", "driver", "cuda"] {
             assert!(v["node"].get(key).is_some(), "node.{key}");
         }
-        assert_eq!(v["node"]["install_channel"], "local", "a test build");
+        let expected_channel = install_channel(&crate::update::pkg_base_url_in(&home), env!("CARGO_PKG_VERSION"), cfg!(debug_assertions));
+        assert_eq!(v["node"]["install_channel"], expected_channel, "channel matches active build profile and isolated home");
         let gw = &v["network"]["gateway"];
         assert!(gw["port"].is_u64() && gw["waiting"].is_boolean() && gw.get("public").is_some(), "{gw}");
         let network_keys: Vec<&String> = v["network"].as_object().unwrap().keys().collect();
