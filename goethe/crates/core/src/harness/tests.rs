@@ -511,3 +511,30 @@ fn interrupted_pending_state_recovers_cleanly_without_orphan_keys() {
         "stale pending key must be revoked before creating replacement"
     );
 }
+
+#[test]
+fn opencode_respects_xdg_config_home_override() {
+    let ghome = TempDir::new().unwrap();
+    let uhome = TempDir::new().unwrap();
+    let xdg = TempDir::new().unwrap();
+    let cfg_dir = xdg.path().join("opencode");
+    fs::create_dir_all(&cfg_dir).unwrap();
+    let cfg_path = cfg_dir.join("opencode.jsonc");
+    fs::write(&cfg_path, "{}\n").unwrap();
+
+    let xdg_os = xdg.path().as_os_str().to_os_string();
+    let out = super::connection::connect_with_env(
+        ghome.path(),
+        uhome.path(),
+        Harness::OpenCode,
+        None,
+        "1.19.6".into(),
+        "http://127.0.0.1:4242".into(),
+        sample_models(),
+        false,
+        &move |name| (name == "XDG_CONFIG_HOME").then(|| xdg_os.clone()),
+    )
+    .unwrap();
+    assert_eq!(Path::new(&out.config_path), cfg_path);
+    assert!(fs::read_to_string(&cfg_path).unwrap().contains("\"goethe\""));
+}
