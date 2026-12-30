@@ -513,6 +513,7 @@ Checks the machine and the setup: GPU and driver, compiler, FFmpeg, Python envir
 | `--yes` | With `--fix`, make every change without asking |
 | `--explain CODE` | Print what an error code means and the next step, e.g. `MODEL_FIT`; the full table is `docs/errors.md` |
 | `--report` | Print a redacted block to paste when asking for help: error codes, versions, GPU, the last 20 errors |
+| `--security` | Run read-only security checks (listener exposure, TLS, IP allowlist, API key scope and expiry, reporting settings, credential file permissions, daemon privilege, `LD_LIBRARY_PATH`, local pack index metadata). Combine with `--json` for machine-readable output. |
 
 ### `goethe update [engine | rollback]`
 

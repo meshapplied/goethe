@@ -249,6 +249,8 @@ Without MODEL: the one loaded model, a pick list on a terminal when several are 
         explain: Option<String>,
         #[arg(long, help = "Print a redacted block to paste when asking for help: error codes, versions, GPU, the last 20 errors.")]
         report: bool,
+        #[arg(long, conflicts_with = "fix", help = "Run read-only security checks (exposure, TLS, allowlist, key scope/expiry, reporting, credential permissions, daemon user, LD_LIBRARY_PATH, pack index).")]
+        security: bool,
     },
     #[command(args_conflicts_with_subcommands = true, add = CmdMeta::download().confirms(), display_order = 17, about = "Install a signed update of Goethe, its engines or kernel packs; rollback puts the previous kernel packs back.")]
     Update {

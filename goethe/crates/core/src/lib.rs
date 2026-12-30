@@ -61,6 +61,7 @@ pub mod supervisor;
 pub mod cuda_compat;
 pub mod cuda_toolkit;
 pub mod doctor;
+pub mod doctor_security;
 pub mod errcode;
 pub mod features;
 pub mod sha;
