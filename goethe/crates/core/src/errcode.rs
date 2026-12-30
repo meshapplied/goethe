@@ -373,14 +373,35 @@ pub fn last(home: &Path, n: usize) -> Vec<Event> {
     v.split_off(cut)
 }
 
+const ALLOWED_CLI_CMDS: &[&str] = &[
+    "api", "ask", "attach", "completion", "config", "container", "detach", "doctor", "down", "goethe",
+    "gpu", "install", "learn", "load", "login", "logout", "logs", "metrics", "models", "ps", "receipt",
+    "remote", "remove", "run", "setup", "start", "status", "trace", "unload", "up", "update",
+];
+
+pub fn upload_detail(code: &str, detail: &str) -> String {
+    // Uploads carry only allowlisted structured metadata; free-text diagnostics stay in local errors.log.
+    match code {
+        "CMD_FAILED" if ALLOWED_CLI_CMDS.contains(&detail.trim()) => detail.trim().to_string(),
+        "CRASH_RESTART" => "goethed started again after an unclean stop".to_string(),
+        "PRIVATE_KEY_UNTRUSTED" => detail
+            .strip_prefix("workspace key version ")
+            .and_then(|rest| rest.split_once(" refused"))
+            .filter(|(ver, _)| !ver.is_empty() && ver.chars().all(|c| c.is_ascii_digit()))
+            .map(|(ver, _)| format!("workspace key version {ver} refused"))
+            .unwrap_or_default(),
+        _ => String::new(),
+    }
+}
+
 pub fn pending(home: &Path, after: &(i64, String)) -> Vec<Event> {
-    // The oldest unsent rows, at most SEND_MAX per heartbeat, ordered by (time, code): a row's key, since a code is logged at most once a second, so a second with many rows (one doctor run) is never cut.
+    // The oldest unsent rows, at most SEND_MAX per heartbeat, ordered by (time, code), with upload detail restricted to allowlisted structured metadata.
     let text = fs::read_to_string(home.join(FILE)).unwrap_or_default();
     let mut rows: Vec<Event> = rows(&text).filter(|e| (e.t, &e.code) > (after.0, &after.1)).collect();
     rows.sort_by(|a, b| (a.t, &a.code).cmp(&(b.t, &b.code)));
     rows.truncate(SEND_MAX);
     for r in &mut rows {
-        r.detail = crate::scrub::scrub(&r.detail);
+        r.detail = upload_detail(&r.code, &r.detail);
     }
     rows
 }
@@ -396,12 +417,24 @@ pub fn mark_sent(home: &Path, last: &Event) {
     }
 }
 
+fn reports_off_for(env_val: Option<&str>, env_file: &str) -> bool {
+    // Any opt-out wins: env GOETHE_NO_ERROR_REPORTS=1 OR saved GOETHE_HOME/goethe.env opt-out disables uploads.
+    if env_val.is_some_and(|v| v.trim() == "1") {
+        return true;
+    }
+    crate::paths::parse_env_file(env_file)
+        .remove(REPORTS_OFF)
+        .is_some_and(|v| v.trim() == "1")
+}
+
 pub fn reports_off() -> bool {
-    crate::paths::setting(REPORTS_OFF).is_some_and(|v| v.trim() == "1")
+    reports_off_in(&crate::paths::goethe_home())
 }
 
 pub fn reports_off_in(home: &Path) -> bool {
-    crate::paths::setting_in(home, REPORTS_OFF).is_some_and(|v| v.trim() == "1")
+    let env_val = std::env::var(REPORTS_OFF).ok();
+    let file = fs::read_to_string(home.join("goethe.env")).unwrap_or_default();
+    reports_off_for(env_val.as_deref(), &file)
 }
 
 fn retry_delay(failures: u32) -> Duration {
@@ -625,11 +658,11 @@ mod tests {
         assert_eq!(
             got,
             [
-                ("INSTALL_DOWNLOAD".into(), "install".into(), "could not download https://<host>".into()),
-                ("DOCTOR_DISK".into(), "doctor".into(), "disk full".into()),
-                ("MODEL_LOAD".into(), "cli".into(), "engine died on <ip> reading <path> with <secret>".into()),
+                ("INSTALL_DOWNLOAD".into(), "install".into(), String::new()),
+                ("DOCTOR_DISK".into(), "doctor".into(), String::new()),
+                ("MODEL_LOAD".into(), "cli".into(), String::new()),
             ],
-            "a row install.sh wrote is scrubbed when it is sent"
+            "free-text error details stay in local errors.log and are omitted from uploads"
         );
         let row = serde_json::to_value(&pending(h.path(), &(0, String::new()))[0]).unwrap();
         let keys: Vec<&String> = row.as_object().unwrap().keys().collect();
@@ -792,5 +825,51 @@ mod tests {
             assert!(!log_text.contains(s), "secret leaked into errors.log: {s}");
             assert!(!doctor_report.contains(s), "secret leaked into doctor report: {s}");
         }
+    }
+
+    #[test]
+    fn reports_off_any_opt_out_wins_over_non_one_env() {
+        assert!(reports_off_for(Some("1"), ""));
+        assert!(reports_off_for(None, "GOETHE_NO_ERROR_REPORTS=1\n"));
+        assert!(reports_off_for(Some("0"), "GOETHE_NO_ERROR_REPORTS=1\n"));
+        assert!(reports_off_for(Some("false"), "export GOETHE_NO_ERROR_REPORTS=\"1\"\n"));
+        assert!(!reports_off_for(Some("0"), "GOETHE_NO_ERROR_REPORTS=0\n"));
+        assert!(!reports_off_for(None, ""));
+    }
+
+    #[test]
+    fn record_at_wakes_delivery_only_on_new_row() {
+        let h = tempfile::tempdir().unwrap();
+        let _ = crate::client::link::take_pending();
+        record_at(h.path(), Code::ModelFit, "first wake");
+        assert_ne!(crate::client::link::take_pending() & crate::client::link::CHANGE_STATE, 0, "new error must wake delivery immediately");
+        record_at(h.path(), Code::ModelFit, "first wake");
+        assert_eq!(crate::client::link::take_pending() & crate::client::link::CHANGE_STATE, 0, "deduped error must not re-wake");
+    }
+
+    #[test]
+    fn upload_payload_excludes_plain_text_prompts_responses_and_raw_diagnostics() {
+        let h = tempfile::tempdir().unwrap();
+        let _ = crate::db::open(h.path()).unwrap();
+        let plain_prompt = "Summarize the confidential Q4 acquisition memo for Project Falcon";
+        let plain_reply = "The acquisition price is 42 million dollars";
+        let raw_diag = "unexpected CUDA kernel failure in custom layer foo_bar_baz";
+        record_at(h.path(), Code::EngineExit, &format!("{plain_prompt} | {plain_reply} | {raw_diag}"));
+        record_at(h.path(), Code::CmdFailed, "install");
+        record_at(h.path(), Code::PrivateKeyUntrusted, &format!("workspace key version 3 refused: {raw_diag}"));
+
+        let rows = pending(h.path(), &(0, String::new()));
+        let unlinked_payload = report_body(&rows).to_string();
+        let snap = crate::snapshot::Collector::new("2026-12-30T00:00:00Z".into()).build(h.path(), "interval", None);
+        let linked_payload = String::from_utf8(crate::snapshot::encode(&snap).unwrap()).unwrap();
+        for needle in [plain_prompt, plain_reply, raw_diag, "Project Falcon", "42 million", "foo_bar_baz"] {
+            assert!(!unlinked_payload.contains(needle), "leaked into unlinked upload: {needle}");
+            assert!(!linked_payload.contains(needle), "leaked into linked upload: {needle}");
+        }
+        assert_eq!(rows.iter().find(|r| r.code == "CMD_FAILED").unwrap().detail, "install");
+        assert_eq!(rows.iter().find(|r| r.code == "ENGINE_EXIT").unwrap().detail, "");
+        assert_eq!(rows.iter().find(|r| r.code == "PRIVATE_KEY_UNTRUSTED").unwrap().detail, "workspace key version 3 refused");
+        let local_log = fs::read_to_string(h.path().join(FILE)).unwrap();
+        assert!(local_log.contains("foo_bar_baz"), "local errors.log keeps actionable local detail");
     }
 }

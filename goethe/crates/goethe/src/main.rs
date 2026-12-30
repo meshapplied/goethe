@@ -444,7 +444,12 @@ fn main() {
         record_uncoded(&args, msg);
     }
     if goethe_core::errcode::recorded() {
-        goethe_core::errcode::report_unlinked(&goethe_home());
+        let home = goethe_home();
+        if goethe_core::client::login::is_linked(&home) {
+            goethe_core::client::link::poke_daemon();
+        } else {
+            goethe_core::errcode::report_unlinked(&home);
+        }
     }
     if let Err(msg) = result {
         fail(msg)

@@ -764,7 +764,7 @@ mod tests {
         assert_eq!(node, s.node_private);
         assert!(node.gateway.url.starts_with("http://127.0.0.1:"), "a loopback gateway is plain HTTP: {}", node.gateway.url);
         assert_eq!((node.hostname, node.apis.len(), node.apis[0].name.as_str()), (crate::client::link::hostname(), 1, "app"), "names travel sealed");
-        assert_eq!(v["errors"][0]["detail"], "engine exited on <ip> in <path>", "errors are class A, scrubbed again when sent");
+        assert_eq!(v["errors"][0]["detail"], "", "free-text error detail stays local and is not uploaded");
         let text = serde_json::to_string(&v).unwrap();
         for gone in ["\"hostname\"", "\"uuid\"", "\"pci_bus_id\"", "\"public_ip\"", "\"addresses\"", "\"bind\"", "\"url\"", "10.1.2.3"] {
             assert!(!text.contains(gone), "{gone} in clear: {text}");
