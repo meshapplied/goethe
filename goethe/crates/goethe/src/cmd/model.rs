@@ -552,9 +552,6 @@ pub(crate) fn do_connect(
     println!("  Models:  {}", out.models.join(", "));
     println!("  Config:  {}", out.config_path);
     println!("  Creds:   {}", out.cred_path);
-    if let Some(hint) = out.env_hint {
-        println!("  Env:     {hint}");
-    }
     Ok(())
 }
 
