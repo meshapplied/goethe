@@ -810,7 +810,9 @@ impl Page for SchemaPage {
             .collect();
         columns(&mut out, start, 0, &names, &[]);
         example_below(&mut out, 4, &crate::api_schema::example(crate::api_schema::NAMES[self.at], &self.base, crate::api_schema::MODEL, crate::api_schema::KEY, None));
-        screen(out, width, height, gray("\u{2191}\u{2193} move   \u{2190} back"))
+        out.push(String::new());
+        out.push(format!("  {}  Connect Goethe to an existing harness (goethe connect)", paint("c", Color::Bold)));
+        screen(out, width, height, gray("\u{2191}\u{2193} move   c connect harness   \u{2190} back"))
     }
 
     fn key(&mut self, input: Input) -> Flow {
@@ -818,6 +820,17 @@ impl Page for SchemaPage {
         match input {
             Input::Up | Input::Char('k') => self.at = (self.at + n - 1) % n,
             Input::Down | Input::Char('j') => self.at = (self.at + 1) % n,
+            Input::Char('c') => {
+                let home = crate::paths::goethe_home();
+                if let Some(user_home) = std::env::var_os("HOME").map(std::path::PathBuf::from) {
+                    let detected = crate::harness::detect_all(&home);
+                    if let Some(first) = detected.iter().find(|d| d.supported) {
+                        if let Ok(h) = crate::harness::Harness::parse(&first.harness) {
+                            let _ = crate::harness::connect(&home, &user_home, h, Some(std::slice::from_ref(&self.model)), None, Some(self.base.clone()), None);
+                        }
+                    }
+                }
+            }
             Input::Left | Input::Esc => return Flow::Leave,
             Input::Interrupt | Input::Char('q') => return Flow::Quit,
             _ => {}

@@ -32,8 +32,12 @@ pub fn canonical_cidr(raw: &str) -> Result<String, String> {
         return Err(bad());
     }
     let net = match addr {
-        IpAddr::V4(a) => IpAddr::V4(Ipv4Addr::from(u32::from(a) & u32::MAX.checked_shl(32 - prefix).unwrap_or(0))),
-        IpAddr::V6(a) => IpAddr::V6(Ipv6Addr::from(u128::from(a) & u128::MAX.checked_shl(128 - prefix).unwrap_or(0))),
+        IpAddr::V4(a) => IpAddr::V4(Ipv4Addr::from(
+            u32::from(a) & u32::MAX.checked_shl(32 - prefix).unwrap_or(0),
+        )),
+        IpAddr::V6(a) => IpAddr::V6(Ipv6Addr::from(
+            u128::from(a) & u128::MAX.checked_shl(128 - prefix).unwrap_or(0),
+        )),
     };
     Ok(format!("{net}/{prefix}"))
 }
@@ -83,7 +87,9 @@ pub fn allowlist_remove(cidr: &str) -> Result<(), String> {
         rows.filter_map(|r| r.ok()).collect()
     };
     if removed.is_empty() {
-        return Err(format!("{raw} is not in the allowlist (goethe api allow shows the entries)"));
+        return Err(format!(
+            "{raw} is not in the allowlist (goethe api allow shows the entries)"
+        ));
     }
     con.execute(
         "DELETE FROM ip_allowlist WHERE cidr = ?1 OR cidr = ?2",
@@ -127,9 +133,12 @@ where
             Some(bytes) => nginx::write_private(&path, &bytes),
             None => fs::remove_file(&path).map_err(|e| e.to_string()),
         };
-        return Err(format!("nginx rejected the new allowlist, change rolled back: {e}"));
+        return Err(format!(
+            "nginx rejected the new allowlist, change rolled back: {e}"
+        ));
     }
-    nginx::apply_locked(home).map_err(|e| format!("{e}; the allowlist is saved and applies when the gateway starts"))
+    nginx::apply_locked(home)
+        .map_err(|e| format!("{e}; the allowlist is saved and applies when the gateway starts"))
 }
 
 pub(crate) fn first_allowlist(home: &Path) -> Result<(), String> {
@@ -182,7 +191,11 @@ pub fn key_expired(expires_at: &Option<String>) -> bool {
 
 pub fn key_expired_at(expires_at: &Option<String>, now_unix: i64) -> bool {
     // Deterministic expiry check at now_unix for both RFC 3339 instants and YYYY-MM-DD calendar dates.
-    let Some(raw) = expires_at.as_ref().map(|s| s.trim()).filter(|s| !s.is_empty()) else {
+    let Some(raw) = expires_at
+        .as_ref()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+    else {
         return false;
     };
     if let Ok(t) = chrono::DateTime::parse_from_rfc3339(raw) {
@@ -198,9 +211,7 @@ pub fn model_allowed(scope: &Option<String>, model: &str) -> bool {
     let Some(raw) = scope.as_ref().filter(|s| !s.is_empty()) else {
         return true;
     };
-    raw.split(',')
-        .map(|s| s.trim())
-        .any(|m| m == model)
+    raw.split(',').map(|s| s.trim()).any(|m| m == model)
 }
 
 pub fn parse_expires(raw: &str) -> Result<String, String> {
@@ -240,22 +251,55 @@ pub fn key_create(
     }
 }
 
-pub fn create_key(home: &Path, name: &str, rpm: Option<i64>, expires: Option<&str>, models: Option<&str>, admin: bool) -> Result<(String, String), String> {
+pub fn create_key(
+    home: &Path,
+    name: &str,
+    rpm: Option<i64>,
+    expires: Option<&str>,
+    models: Option<&str>,
+    admin: bool,
+) -> Result<(String, String), String> {
     // Create a key with an independent random id; only its SHA-256 and first characters are stored, so the secret is shown once, by the caller.
     let token = new_token();
-    let key_id = insert_key(home, name, (&token_hash(&token), &token[..14]), rpm, expires, models, admin)?;
+    let key_id = insert_key(
+        home,
+        name,
+        (&token_hash(&token), &token[..14]),
+        rpm,
+        expires,
+        models,
+        admin,
+    )?;
     Ok((key_id, token))
 }
 
-pub fn create_key_from_hash(home: &Path, name: &str, key_hash: &str, prefix: &str, rpm: Option<i64>, expires: Option<&str>, models: Option<&str>) -> Result<String, String> {
+pub fn create_key_from_hash(
+    home: &Path,
+    name: &str,
+    key_hash: &str,
+    prefix: &str,
+    rpm: Option<i64>,
+    expires: Option<&str>,
+    models: Option<&str>,
+) -> Result<String, String> {
     // A key whose secret only the caller ever saw: the node stores the browser-computed hash and prefix, never a raw secret, and never marks it admin.
     insert_key(home, name, (key_hash, prefix), rpm, expires, models, false)
 }
 
-fn insert_key(home: &Path, name: &str, (key_hash, prefix): (&str, &str), rpm: Option<i64>, expires: Option<&str>, models: Option<&str>, admin: bool) -> Result<String, String> {
+fn insert_key(
+    home: &Path,
+    name: &str,
+    (key_hash, prefix): (&str, &str),
+    rpm: Option<i64>,
+    expires: Option<&str>,
+    models: Option<&str>,
+    admin: bool,
+) -> Result<String, String> {
     let rpm_limit = rpm.unwrap_or(120);
     if rpm_limit < 0 {
-        return Err(format!("rpm must be 0 (unlimited) or positive, got {rpm_limit}"));
+        return Err(format!(
+            "rpm must be 0 (unlimited) or positive, got {rpm_limit}"
+        ));
     }
     key_name_check(name)?;
     let model_scope = models.map(model_scope_list).transpose()?;
@@ -272,7 +316,12 @@ fn insert_key(home: &Path, name: &str, (key_hash, prefix): (&str, &str), rpm: Op
     Ok(key_id)
 }
 
-pub fn rotate_from_hash(home: &Path, key_id: &str, key_hash: &str, prefix: &str) -> Result<(), String> {
+pub fn rotate_from_hash(
+    home: &Path,
+    key_id: &str,
+    key_hash: &str,
+    prefix: &str,
+) -> Result<(), String> {
     // A new hash and prefix for an existing key (same id, name, scope and limits); the node never sees the secret behind them.
     let con = db::open(home).map_err(|e| e.to_string())?;
     let n = con
@@ -301,20 +350,33 @@ pub fn key_name_check(name: &str) -> Result<(), String> {
 
 pub fn model_scope_list(models: &str) -> Result<String, String> {
     // Comma-separated model ids without blanks; an empty scope is refused instead of creating an unscoped key.
-    let ids: Vec<&str> = models.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
+    let ids: Vec<&str> = models
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
     if ids.is_empty() {
-        return Err("--models needs at least one model id (omit it for a key that may use every model)".to_string());
+        return Err(
+            "--models needs at least one model id (omit it for a key that may use every model)"
+                .to_string(),
+        );
     }
     Ok(ids.join(","))
 }
 
 pub fn key_set_models(key_id: &str, models: Option<&str>) -> Result<(), String> {
     // Change which models a key may use (None: every model); the gateway applies it on the next request.
+    set_key_models(&goethe_home(), key_id, models)
+}
+
+pub fn set_key_models(home: &Path, key_id: &str, models: Option<&str>) -> Result<(), String> {
     let scope = models.map(model_scope_list).transpose()?;
-    let home = goethe_home();
-    let con = db::open(&home).map_err(|e| e.to_string())?;
+    let con = db::open(home).map_err(|e| e.to_string())?;
     let n = con
-        .execute("UPDATE api_keys SET model_scope = ?1 WHERE key_id = ?2", rusqlite::params![scope, key_id])
+        .execute(
+            "UPDATE api_keys SET model_scope = ?1 WHERE key_id = ?2",
+            rusqlite::params![scope, key_id],
+        )
         .map_err(|e| e.to_string())?;
     if n == 0 {
         return Err(format!("key {key_id} not found"));
@@ -331,7 +393,10 @@ pub fn key_set_limits(key_id: &str, rpm: i64, expires: Option<&str>) -> Result<(
     let home = goethe_home();
     let con = db::open(&home).map_err(|e| e.to_string())?;
     let n = con
-        .execute("UPDATE api_keys SET rpm_limit = ?1, expires_at = ?2 WHERE key_id = ?3", rusqlite::params![rpm, expires_at, key_id])
+        .execute(
+            "UPDATE api_keys SET rpm_limit = ?1, expires_at = ?2 WHERE key_id = ?3",
+            rusqlite::params![rpm, expires_at, key_id],
+        )
         .map_err(|e| e.to_string())?;
     if n == 0 {
         return Err(format!("key {key_id} not found"));
@@ -346,17 +411,30 @@ pub struct EphemeralKey {
 }
 
 impl EphemeralKey {
-    pub fn create(home: &Path, name: &str, model: &str, ttl_hours: i64) -> Result<EphemeralKey, String> {
-        let until = (chrono::Utc::now() + chrono::Duration::hours(ttl_hours)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    pub fn create(
+        home: &Path,
+        name: &str,
+        model: &str,
+        ttl_hours: i64,
+    ) -> Result<EphemeralKey, String> {
+        let until = (chrono::Utc::now() + chrono::Duration::hours(ttl_hours))
+            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
         let (key_id, token) = create_key(home, name, Some(0), Some(&until), Some(model), false)?;
-        Ok(EphemeralKey { home: home.to_path_buf(), key_id, token })
+        Ok(EphemeralKey {
+            home: home.to_path_buf(),
+            key_id,
+            token,
+        })
     }
 }
 
 impl Drop for EphemeralKey {
     fn drop(&mut self) {
         if let Err(e) = revoke_key(&self.home, &self.key_id) {
-            eprintln!("warning: could not revoke key {}: {e} (goethe api keys revoke {})", self.key_id, self.key_id);
+            eprintln!(
+                "warning: could not revoke key {}: {e} (goethe api keys revoke {})",
+                self.key_id, self.key_id
+            );
         }
     }
 }
@@ -380,7 +458,12 @@ pub fn revoke_key(home: &Path, key_id: &str) -> Result<(), String> {
 pub fn key_id_of(token: &str) -> Option<String> {
     // The id of a key by its secret (ids are random, so look it up by the hash).
     let con = db::open(&goethe_home()).ok()?;
-    con.query_row("SELECT key_id FROM api_keys WHERE token_hash = ?1", [token_hash(token)], |r| r.get(0)).ok()
+    con.query_row(
+        "SELECT key_id FROM api_keys WHERE token_hash = ?1",
+        [token_hash(token)],
+        |r| r.get(0),
+    )
+    .ok()
 }
 
 pub fn key_rotate(key_id: &str) -> Result<String, String> {
@@ -397,13 +480,20 @@ pub fn rotate_secret(home: &Path, key_id: &str) -> Result<String, String> {
 pub fn import_key(home: &Path, name: &str, secret: &str) -> Result<bool, String> {
     // A key whose secret the user chose (the container's GOETHE_API_KEY): only its hash is kept; the same secret again changes nothing, a new one replaces the secret of that name's key. True when something changed.
     key_name_check(name)?;
-    if !secret.strip_prefix("goethe_sk_").is_some_and(|h| h.len() >= 32 && h.chars().all(|c| c.is_ascii_hexdigit())) {
+    if !secret
+        .strip_prefix("goethe_sk_")
+        .is_some_and(|h| h.len() >= 32 && h.chars().all(|c| c.is_ascii_hexdigit()))
+    {
         return Err("an API key is goethe_sk_ followed by at least 32 hex characters, for example: echo goethe_sk_$(openssl rand -hex 16)".to_string());
     }
     let con = db::open(home).map_err(|e| e.to_string())?;
     let hash = token_hash(secret);
     let have: Option<(String, String)> = con
-        .query_row("SELECT key_id, token_hash FROM api_keys WHERE name = ?1 ORDER BY created_at LIMIT 1", [name], |r| Ok((r.get(0)?, r.get(1)?)))
+        .query_row(
+            "SELECT key_id, token_hash FROM api_keys WHERE name = ?1 ORDER BY created_at LIMIT 1",
+            [name],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
         .optional()
         .map_err(|e| e.to_string())?;
     match have {
@@ -517,18 +607,48 @@ mod tests {
     fn an_imported_key_keeps_only_its_hash_and_changes_only_with_a_new_secret() {
         // The container's GOETHE_API_KEY: registered once, unchanged on restart, replaced (same id) when the secret changes; junk is refused.
         let dir = tempfile::tempdir().unwrap();
-        let (a, b) = (format!("goethe_sk_{}", "a1".repeat(16)), format!("goethe_sk_{}", "b2".repeat(16)));
+        let (a, b) = (
+            format!("goethe_sk_{}", "a1".repeat(16)),
+            format!("goethe_sk_{}", "b2".repeat(16)),
+        );
         assert!(import_key(dir.path(), "default", &a).unwrap());
-        assert!(!import_key(dir.path(), "default", &a).unwrap(), "the same secret changes nothing");
+        assert!(
+            !import_key(dir.path(), "default", &a).unwrap(),
+            "the same secret changes nothing"
+        );
         let con = db::open(dir.path()).unwrap();
-        let row = |con: &Connection| con.query_row("SELECT key_id, token_hash FROM api_keys WHERE name = 'default'", [], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).unwrap();
+        let row = |con: &Connection| {
+            con.query_row(
+                "SELECT key_id, token_hash FROM api_keys WHERE name = 'default'",
+                [],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+            )
+            .unwrap()
+        };
         let (id, hash) = row(&con);
         assert_eq!(hash, token_hash(&a));
         assert!(import_key(dir.path(), "default", &b).unwrap());
-        assert_eq!(row(&con), (id, token_hash(&b)), "a new secret replaces the old one under the same key");
-        let stored: String = con.query_row("SELECT group_concat(coalesce(token, '') || raw_prefix) FROM api_keys", [], |r| r.get(0)).unwrap();
-        assert!(!stored.contains(&b[14..]), "the secret itself is not stored");
-        for bad in ["goethe_sk_short", "sk_0123456789abcdef0123456789abcdef", &format!("goethe_sk_{}", "z".repeat(32))] {
+        assert_eq!(
+            row(&con),
+            (id, token_hash(&b)),
+            "a new secret replaces the old one under the same key"
+        );
+        let stored: String = con
+            .query_row(
+                "SELECT group_concat(coalesce(token, '') || raw_prefix) FROM api_keys",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(
+            !stored.contains(&b[14..]),
+            "the secret itself is not stored"
+        );
+        for bad in [
+            "goethe_sk_short",
+            "sk_0123456789abcdef0123456789abcdef",
+            &format!("goethe_sk_{}", "z".repeat(32)),
+        ] {
             assert!(import_key(dir.path(), "default", bad).is_err(), "{bad}");
         }
         assert!(import_key(dir.path(), "", &a).is_err());
@@ -538,7 +658,10 @@ mod tests {
     fn key_names_are_readable() {
         assert!(key_name_check("dev laptop").is_ok() && key_name_check("ci-2026.11").is_ok());
         assert!(key_name_check("").is_err() && key_name_check("  ").is_err());
-        assert!(key_name_check("\u{1b}[B").is_err(), "an arrow key typed at the prompt");
+        assert!(
+            key_name_check("\u{1b}[B").is_err(),
+            "an arrow key typed at the prompt"
+        );
         assert!(key_name_check(&"x".repeat(65)).is_err());
     }
 
@@ -556,7 +679,10 @@ mod tests {
         assert_eq!(canonical_cidr("127.0.0.1").unwrap(), "127.0.0.1/32");
         assert_eq!(canonical_cidr("0.0.0.0/0").unwrap(), "0.0.0.0/0");
         assert_eq!(canonical_cidr("2001:db8::1/32").unwrap(), "2001:db8::/32");
-        assert_eq!(canonical_cidr("2001:DB8:0:0::5").unwrap(), "2001:db8::5/128");
+        assert_eq!(
+            canonical_cidr("2001:DB8:0:0::5").unwrap(),
+            "2001:db8::5/128"
+        );
         assert_eq!(canonical_cidr("::/0").unwrap(), "::/0");
     }
 
@@ -592,18 +718,36 @@ mod tests {
         let home = dir.path();
         let sbin = home.join("nginx-root/usr/sbin");
         fs::create_dir_all(&sbin).unwrap();
-        fs::write(sbin.join("nginx"), "#!/bin/sh\necho 'emerg: fake rejection' >&2\nexit 1\n").unwrap();
+        fs::write(
+            sbin.join("nginx"),
+            "#!/bin/sh\necho 'emerg: fake rejection' >&2\nexit 1\n",
+        )
+        .unwrap();
         fs::set_permissions(sbin.join("nginx"), fs::Permissions::from_mode(0o755)).unwrap();
         fs::create_dir_all(home.join("nginx")).unwrap();
         fs::write(home.join("nginx/nginx.conf"), "events {}\n").unwrap();
         fs::write(home.join("nginx/allowlist.conf"), "allow 192.0.2.1/32;\n").unwrap();
         let con = db::open(home).unwrap();
-        con.execute("INSERT INTO ip_allowlist (cidr, description) VALUES ('10.0.0.0/8', '')", []).unwrap();
-        let err = apply_allowlist(&con, home, || con.execute("DELETE FROM ip_allowlist WHERE cidr = '10.0.0.0/8'", []))
-            .unwrap_err();
-        assert!(err.contains("rolled back") && err.contains("fake rejection"), "{err}");
-        assert_eq!(fs::read_to_string(home.join("nginx/allowlist.conf")).unwrap(), "allow 192.0.2.1/32;\n");
-        let n: i64 = con.query_row("SELECT COUNT(*) FROM ip_allowlist", [], |r| r.get(0)).unwrap();
+        con.execute(
+            "INSERT INTO ip_allowlist (cidr, description) VALUES ('10.0.0.0/8', '')",
+            [],
+        )
+        .unwrap();
+        let err = apply_allowlist(&con, home, || {
+            con.execute("DELETE FROM ip_allowlist WHERE cidr = '10.0.0.0/8'", [])
+        })
+        .unwrap_err();
+        assert!(
+            err.contains("rolled back") && err.contains("fake rejection"),
+            "{err}"
+        );
+        assert_eq!(
+            fs::read_to_string(home.join("nginx/allowlist.conf")).unwrap(),
+            "allow 192.0.2.1/32;\n"
+        );
+        let n: i64 = con
+            .query_row("SELECT COUNT(*) FROM ip_allowlist", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(n, 0, "the DB change is undone too");
     }
 
@@ -613,11 +757,15 @@ mod tests {
         let home = dir.path();
         fs::create_dir_all(home.join("nginx")).unwrap();
         first_allowlist(home).unwrap();
-        assert!(fs::read_to_string(home.join("nginx/allowlist.conf")).unwrap().contains("allow 127.0.0.1/32;\n"));
+        assert!(fs::read_to_string(home.join("nginx/allowlist.conf"))
+            .unwrap()
+            .contains("allow 127.0.0.1/32;\n"));
         let con = db::open(home).unwrap();
         con.execute("DELETE FROM ip_allowlist", []).unwrap();
         first_allowlist(home).unwrap();
-        let n: i64 = con.query_row("SELECT COUNT(*) FROM ip_allowlist", [], |r| r.get(0)).unwrap();
+        let n: i64 = con
+            .query_row("SELECT COUNT(*) FROM ip_allowlist", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(n, 0, "a removed entry stays removed on the next start");
     }
 
@@ -631,7 +779,10 @@ mod tests {
         assert_eq!(token_hash("x").len(), 64);
         assert!(parse_expires("2026-02-30").is_err());
         for bad in ["-1d", "99999999999999d", "9223372036854775807d"] {
-            assert!(parse_expires(bad).is_err(), "{bad} is refused, not a panic or a key that expired already");
+            assert!(
+                parse_expires(bad).is_err(),
+                "{bad} is refused, not a panic or a key that expired already"
+            );
         }
         assert_eq!(parse_expires("2030-01-31").unwrap(), "2030-01-31");
     }

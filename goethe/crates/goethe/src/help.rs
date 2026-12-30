@@ -90,61 +90,198 @@ pub(crate) const SHARE_HELP: &str = "Examples:
 --allow is who may connect (their public IP: ask them, or https://ifconfig.me on their device). This machine's IP is only the URL goethe prints. Reopening the same keys keeps their last addresses. --dangerously-allow-all-inbound opens to every address (rate limits still apply). Closes when the last key ends.";
 
 pub(crate) const HELP_SECTIONS: &[(&str, &[(&str, &str)])] = &[
-    ("Start and stop", &[
-        ("goethe", "the menu: quick setup, install models, API keys and gateway, status"),
-        ("goethe start", "quick setup: install a model, serve it and open the API"),
-        ("goethe up", "start Goethe now and at every boot"),
-        ("goethe down", "stop Goethe; loaded models come back on the next up"),
-        ("goethe status", "running or not, the API address, keys and served models"),
-        ("goethe metrics", "requests, tokens, speed and GPU use per model and key over time"),
-        ("goethe ps", "running models in detail: GPUs, memory, requests, speed"),
-    ]),
-    ("Models", &[
-        ("goethe install MODEL --load", "download from Hugging Face (or add a folder) and serve it"),
-        ("goethe load MODEL --gpu gpu2 gpu3", "serve an installed model on these GPUs"),
-        ("goethe load MODEL --ctx 32768 --save", "the same, and keep the settings as its defaults"),
-        ("goethe load MODEL --dry-run", "show where it would go, load nothing"),
-        ("goethe unload MODEL", "stop serving it (--all stops every model)"),
-        ("goethe remove MODEL", "unload and delete it"),
-        ("goethe run MODEL", "try it by hand: chat, one reply, embedding or transcript"),
-        ("goethe launch claude MODEL", "run a coding agent (or any command after --) on a loaded model"),
-        ("goethe models", "installed and catalog models"),
-        ("goethe models recommend", "catalog models that fit your GPUs"),
-        ("goethe models scan FOLDER", "register a folder you put in GOETHE_HOME/models"),
-        ("goethe models alias set fast MODEL", "a short name clients can use (remove fast drops it)"),
-        ("goethe logs MODEL -f", "follow a model's log (also goethed or gateway)"),
-        ("goethe attach ollama --url http://127.0.0.1:11434", "serve an engine you started through the gateway"),
-        ("goethe detach ollama", "take an attached engine off the gateway"),
-    ]),
-    ("API and access", &[
-        ("goethe api", "the address, the keys and a curl command to try it"),
-        ("goethe api keys", "list the keys (a menu on a terminal)"),
-        ("goethe api keys create my-app", "a new key (also --expires 30d --rpm 300 --models ID --admin)"),
-        ("goethe api keys revoke KEY_ID", "revoke a key"),
-        ("goethe api expose", "where the API listens and who may connect"),
-        ("goethe api expose vpn --interface wg0", "serve a VPN or private network (also local or public)"),
-        ("goethe api allow add 203.0.113.7/32", "let a client address in (remove takes it out)"),
-        ("goethe api domain check DOMAIN", "check that a domain reaches the API"),
-        ("goethe api share 5h --key my-app --allow <their-ip>/32", "open a public address for a while (share stop closes it)"),
-    ]),
-    ("Learning and traces", &[
-        ("goethe learn on", "sessions keep what compaction drops (--model M for one model)"),
-        ("goethe trace on", "record requests and replies for training (--key K for one key)"),
-    ]),
-    ("Machine", &[
-        ("goethe gpu", "GPUs live: memory, processes and bandwidth"),
-        ("goethe gpu deny gpu2", "keep new models off a GPU (allow gpu2 undoes it)"),
-        ("goethe doctor", "check the machine and the setup, with a fix for each problem"),
-        ("goethe doctor --hardware", "the hardware profile: GPUs and links, CPU, RAM, disk, OS"),
-        ("goethe receipt verify FILE", "check a response receipt offline against the signed pack index"),
-        ("goethe config status", "effective API port and where it comes from"),
-        ("goethe config edit", "edit goethe.toml ($EDITOR), creating a commented template first"),
-        ("goethe update", "signed update of Goethe, its engines and kernel packs"),
-        ("goethe uninstall", "remove Goethe and the models it installed"),
-        ("goethe login", "link this node to the Goethe console (optional)"),
-        ("goethe logout", "unlink it and remove its local credentials"),
-        ("goethe completion install", "tab completion for your shell"),
-    ]),
+    (
+        "Start and stop",
+        &[
+            (
+                "goethe",
+                "the menu: quick setup, install models, API keys and gateway, status",
+            ),
+            (
+                "goethe start",
+                "quick setup: install a model, serve it and open the API",
+            ),
+            ("goethe up", "start Goethe now and at every boot"),
+            (
+                "goethe down",
+                "stop Goethe; loaded models come back on the next up",
+            ),
+            (
+                "goethe status",
+                "running or not, the API address, keys and served models",
+            ),
+            (
+                "goethe metrics",
+                "requests, tokens, speed and GPU use per model and key over time",
+            ),
+            (
+                "goethe ps",
+                "running models in detail: GPUs, memory, requests, speed",
+            ),
+        ],
+    ),
+    (
+        "Models",
+        &[
+            (
+                "goethe install MODEL --load",
+                "download from Hugging Face (or add a folder) and serve it",
+            ),
+            (
+                "goethe load MODEL --gpu gpu2 gpu3",
+                "serve an installed model on these GPUs",
+            ),
+            (
+                "goethe load MODEL --ctx 32768 --save",
+                "the same, and keep the settings as its defaults",
+            ),
+            (
+                "goethe load MODEL --dry-run",
+                "show where it would go, load nothing",
+            ),
+            (
+                "goethe unload MODEL",
+                "stop serving it (--all stops every model)",
+            ),
+            ("goethe remove MODEL", "unload and delete it"),
+            (
+                "goethe run MODEL",
+                "try it by hand: chat, one reply, embedding or transcript",
+            ),
+            (
+                "goethe launch claude MODEL",
+                "run a coding agent (or any command after --) on a loaded model",
+            ),
+            (
+                "goethe connect opencode",
+                "connect opencode, pi, grok or hermes to Goethe's local API",
+            ),
+            (
+                "goethe disconnect opencode",
+                "disconnect a coding harness and revoke its scoped API key",
+            ),
+            ("goethe models", "installed and catalog models"),
+            (
+                "goethe models recommend",
+                "catalog models that fit your GPUs",
+            ),
+            (
+                "goethe models scan FOLDER",
+                "register a folder you put in GOETHE_HOME/models",
+            ),
+            (
+                "goethe models alias set fast MODEL",
+                "a short name clients can use (remove fast drops it)",
+            ),
+            (
+                "goethe logs MODEL -f",
+                "follow a model's log (also goethed or gateway)",
+            ),
+            (
+                "goethe attach ollama --url http://127.0.0.1:11434",
+                "serve an engine you started through the gateway",
+            ),
+            (
+                "goethe detach ollama",
+                "take an attached engine off the gateway",
+            ),
+        ],
+    ),
+    (
+        "API and access",
+        &[
+            (
+                "goethe api",
+                "the address, the keys and a curl command to try it",
+            ),
+            ("goethe api keys", "list the keys (a menu on a terminal)"),
+            (
+                "goethe api keys create my-app",
+                "a new key (also --expires 30d --rpm 300 --models ID --admin)",
+            ),
+            ("goethe api keys revoke KEY_ID", "revoke a key"),
+            (
+                "goethe api expose",
+                "where the API listens and who may connect",
+            ),
+            (
+                "goethe api expose vpn --interface wg0",
+                "serve a VPN or private network (also local or public)",
+            ),
+            (
+                "goethe api allow add 203.0.113.7/32",
+                "let a client address in (remove takes it out)",
+            ),
+            (
+                "goethe api domain check DOMAIN",
+                "check that a domain reaches the API",
+            ),
+            (
+                "goethe api share 5h --key my-app --allow <their-ip>/32",
+                "open a public address for a while (share stop closes it)",
+            ),
+        ],
+    ),
+    (
+        "Learning and traces",
+        &[
+            (
+                "goethe learn on",
+                "sessions keep what compaction drops (--model M for one model)",
+            ),
+            (
+                "goethe trace on",
+                "record requests and replies for training (--key K for one key)",
+            ),
+        ],
+    ),
+    (
+        "Machine",
+        &[
+            ("goethe gpu", "GPUs live: memory, processes and bandwidth"),
+            (
+                "goethe gpu deny gpu2",
+                "keep new models off a GPU (allow gpu2 undoes it)",
+            ),
+            (
+                "goethe doctor",
+                "check the machine and the setup, with a fix for each problem",
+            ),
+            (
+                "goethe doctor --hardware",
+                "the hardware profile: GPUs and links, CPU, RAM, disk, OS",
+            ),
+            (
+                "goethe receipt verify FILE",
+                "check a response receipt offline against the signed pack index",
+            ),
+            (
+                "goethe config status",
+                "effective API port and where it comes from",
+            ),
+            (
+                "goethe config edit",
+                "edit goethe.toml ($EDITOR), creating a commented template first",
+            ),
+            (
+                "goethe update",
+                "signed update of Goethe, its engines and kernel packs",
+            ),
+            (
+                "goethe uninstall",
+                "remove Goethe and the models it installed",
+            ),
+            (
+                "goethe login",
+                "link this node to the Goethe console (optional)",
+            ),
+            (
+                "goethe logout",
+                "unlink it and remove its local credentials",
+            ),
+            ("goethe completion install", "tab completion for your shell"),
+        ],
+    ),
 ];
 
 #[cfg(test)]
@@ -155,8 +292,15 @@ pub(crate) fn is_ask(cmd: &str) -> bool {
 pub(crate) fn top_help(model: &str) -> String {
     // goethe help: one example line per command, grouped, with what it does; goethe help COMMAND has the details.
     use goethe_core::term::{paint, Color};
-    let width = HELP_SECTIONS.iter().flat_map(|(_, rows)| rows.iter()).map(|(c, _)| c.chars().count()).max().unwrap_or(0) + 2;
-    let mut out = String::from("Goethe: serve models through OpenAI and Anthropic compatible gateways\n");
+    let width = HELP_SECTIONS
+        .iter()
+        .flat_map(|(_, rows)| rows.iter())
+        .map(|(c, _)| c.chars().count())
+        .max()
+        .unwrap_or(0)
+        + 2;
+    let mut out =
+        String::from("Goethe: serve models through OpenAI and Anthropic compatible gateways\n");
     for (title, rows) in HELP_SECTIONS {
         out.push_str(&format!("\n{}\n", paint(title, Color::Bold)));
         for (cmd, what) in rows.iter() {

@@ -244,6 +244,25 @@ Settings go in environment variables, flags and an inline config; your own agent
 |---|---|
 | `--keep-agent-traffic` | Leave the agent's own telemetry, error reports, update checks and other nonessential traffic on. By default each is turned off with the agent's documented variables (Claude Code `DISABLE_TELEMETRY`, `DISABLE_ERROR_REPORTING`, `DISABLE_AUTOUPDATER`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`; Codex `analytics.enabled` and `check_for_update_on_startup`; OpenCode `OPENCODE_DISABLE_AUTOUPDATE`, `OPENCODE_DISABLE_MODELS_FETCH`) |
 
+### `goethe connect [HARNESS]`
+
+Connects an existing coding harness (`opencode`, `pi`, `grok` or `hermes`) to Goethe's local API. Without HARNESS, detects installed supported harnesses and prints their version and connection status.
+
+Creates one scoped, revocable, non-admin API key limited to the approved serving models and adds dedicated Goethe-owned entries to the harness's config file (`~/.config/opencode/opencode.json` or `.jsonc`, `~/.pi/agent/models.json`, `~/.grok/config.toml`, or `~/.hermes/config.yaml`) without modifying existing providers, logins, comments or default model. Credentials are stored owner-only (`0600`) outside the main config file (for Hermes, `GOETHE_HERMES_API_KEY` in `~/.hermes/.env`). Re-running is idempotent and updates only Goethe-owned entries. Claude Code and Codex are session-only and use `goethe launch`.
+
+| Option | Description |
+|---|---|
+| `--models <MODEL>` | Approve only these serving model ids (comma-separated); defaults to all currently serving models |
+| `--json` | Emit machine-readable JSON without secrets |
+
+### `goethe disconnect <HARNESS>`
+
+Disconnects a connected coding harness (`opencode`, `pi`, `grok` or `hermes`) from Goethe. Revokes its scoped API key, removes only Goethe-owned entries from the harness config file while preserving any later user edits, and deletes Goethe's stored credential for that harness.
+
+| Option | Description |
+|---|---|
+| `--json` | Emit machine-readable JSON |
+
 ### `goethe metrics`
 
 The menu's Metrics page as a command: model usage, API key usage per model, and GPU and host use from the [usage log](#usage-log). On a terminal ↑ moves to the next, longer range and ↓ back (1 h, 24 h, 7 d, this month, 30 d, 90 d; 24 h first) and ← or `q` leaves; when the output is not a terminal it prints the last 24 hours once.

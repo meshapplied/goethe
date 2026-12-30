@@ -252,6 +252,8 @@ Models that were loaded when Goethe stopped come back when it starts again, incl
 | `goethe unload …` | Stop a model (`--all`, `--force`) |
 | `goethe run [MODEL] [INPUT]` | Try a loaded model by hand: text to a text model (a chat without INPUT, else one reply) or an embedding model (dims, norm, first values); an audio file (.wav, .flac, .mp3, .ogg, .m4a) to a speech model (its transcript; without INPUT it records from the microphone until Enter, with arecord, parecord or ffmpeg) |
 | `goethe launch [AGENT] [MODEL]` | Run claude, codex or opencode (or any command after `--`) on a loaded model with a key of its own that is deleted when it exits |
+| `goethe connect [HARNESS]` | Connect opencode, pi, grok or hermes to the local API with a scoped revocable key and dedicated Goethe-owned config entries |
+| `goethe disconnect <HARNESS>` | Revoke a connected harness's scoped key and remove only Goethe-owned config entries |
 | `goethe ps` | Running instances, GPUs and speed |
 | `goethe logs <target>` | A model, `goethed` or `gateway`; `-f`, `-n` |
 
