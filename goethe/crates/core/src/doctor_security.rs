@@ -38,6 +38,9 @@ impl SecurityProbe {
             ("goethe.env".into(), home.join("goethe.env")),
         ];
         if let Some(user_home) = std::env::var_os("HOME").map(PathBuf::from) {
+            for &h in crate::harness::Harness::ALL {
+                credential_files.push((format!("{} credentials", h.id()), h.cred_path(home, &user_home)));
+            }
             for (label, rel) in [
                 ("opencode config", ".config/opencode/opencode.json"),
                 ("claude settings", ".claude/settings.json"),
