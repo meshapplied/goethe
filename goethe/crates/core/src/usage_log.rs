@@ -11,8 +11,8 @@ use std::time::Duration;
 
 pub const SAMPLE: Duration = Duration::from_secs(if cfg!(target_os = "macos") { 10 } else { 5 });
 pub const BOUNDS_MS: [u32; 11] = [50, 100, 250, 500, 1000, 2500, 5000, 10000, 30000, 60000, 120000];
-const MINUTE_KEEP_S: i64 = 48 * 3600;
-const HOUR_KEEP_S: i64 = 90 * 86400;
+pub(crate) const MINUTE_KEEP_S: i64 = 48 * 3600;
+pub(crate) const HOUR_KEEP_S: i64 = 90 * 86400;
 const SENT_KEY: &str = "usage_sent_t";
 const REPORT_ROWS: usize = 400;
 const MAX_PENDING: usize = 2880;

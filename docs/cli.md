@@ -116,7 +116,7 @@ Downloads a model from Hugging Face, or registers a model folder on this machine
 | `--ctx <N>` | Default context length (default: the model's full context window; a load uses the largest that fits in VRAM) |
 | `--max-conc <N>` | Default number of requests served at the same time (default 4; a load serves fewer when only that fits) |
 | `--gpu <gpuN>...` | Default GPUs; several split the model across them |
-| `--trust-remote-code` | Let SGLang execute Python supplied by the model repository. Use only for models whose code you trust. |
+| `--trust-remote-code` | Owner opt-in letting SGLang execute Python referenced by `config.json` `auto_map` in the model repository. Use only after reviewing the model code. |
 | `--hf-token` | Ask for a Hugging Face token, for gated or private models; used for this download only, never stored |
 | `--yes` | Don't ask: download without confirming, and with `--load` load next to other programs on the GPU |
 | `--force` | Download again, or replace an existing install, and rebuild the model's saved settings from the defaults |

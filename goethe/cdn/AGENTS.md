@@ -4,7 +4,7 @@ For AI agents working on a machine where Goethe is installed. Goethe writes this
 
 ## What Goethe is
 
-A self-hosted inference engine. It turns this machine's GPUs into one OpenAI-, Anthropic- and LiteLLM-compatible API at `http://127.0.0.1:8443/v1`. It installs models from Hugging Face and picks the engine: a Goethe kernel pack (optimised kernels for this GPU, free, no login), else SGLang, else llama.cpp for GGUF. Prompts, replies and weights stay on this machine.
+A self-hosted inference engine. It turns this machine's GPUs into one OpenAI-, Anthropic- and LiteLLM-compatible API at `http://127.0.0.1:8443/v1`. It installs models from Hugging Face and picks the engine: a Goethe kernel pack (optimised kernels for this GPU, free, no login), else SGLang, else llama.cpp for GGUF. Direct inference runs on this machine; see Privacy below for managed routing, reporting, and transport boundaries.
 
 ## Rules for agents
 

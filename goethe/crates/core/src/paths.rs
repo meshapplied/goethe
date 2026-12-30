@@ -394,6 +394,37 @@ mod tests {
         assert_eq!(std::fs::read_to_string(h.path().join("AGENTS.md")).unwrap(), super::AGENTS_MD);
         let error_report_opt_out = format!("`{}=1`", crate::errcode::REPORTS_OFF);
         assert!(super::AGENTS_MD.contains(&error_report_opt_out) && AGENTS_MD.contains("end-to-end encrypted"));
+        assert!(!super::AGENTS_MD.contains("Prompts, replies and weights stay on this machine"));
         assert!(include_str!("../../../../docs/security.md").contains(&error_report_opt_out));
+    }
+
+    #[test]
+    fn documented_defaults_match_code() {
+        let security = include_str!("../../../../docs/security.md");
+        let cli = include_str!("../../../../docs/cli.md");
+        let guide = include_str!("../../../../docs/user-guide.md");
+        let traces = include_str!("../../../../docs/traces.md");
+        let readme = include_str!("../../../../README.md");
+        let opt_out = format!("`{}=1`", crate::errcode::REPORTS_OFF);
+        assert!(security.contains(&opt_out) && cli.contains(&opt_out));
+        let min_keep = format!("{} hours", crate::usage_log::MINUTE_KEEP_S / 3600);
+        let hour_keep = format!("{} days", crate::usage_log::HOUR_KEEP_S / 86400);
+        assert!(security.contains(&min_keep) && security.contains(&hour_keep));
+        let max_kb = format!("{} KB", crate::errcode::MAX_BYTES / 1024);
+        let max_chars = format!("{} characters", crate::scrub::MAX_CHARS);
+        assert!(security.contains(&max_kb) && cli.contains(&max_kb));
+        assert!(security.contains(&max_chars) && cli.contains(&max_chars));
+        let trace_gb = format!("{} GB", crate::trace::DEFAULT_MAX_GB as u64);
+        assert!(security.contains(&trace_gb) && traces.contains(&trace_gb));
+        for action in crate::client::exec::actions() {
+            assert!(security.contains(&format!("`{action}`")), "docs/security.md missing action {action}");
+        }
+        for doc in [security, cli, guide] {
+            assert!(doc.contains("`auto_map`") && doc.contains("`--trust-remote-code`"));
+        }
+        assert!(guide.contains("other platforms such as AMD ROCm later"));
+        for doc in [readme, guide, super::AGENTS_MD] {
+            assert!(!doc.contains("Prompts, replies and weights stay on"));
+        }
     }
 }

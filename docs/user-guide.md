@@ -99,11 +99,11 @@ Hosts that only offer environment fields set Goethe up with these:
 | `GOETHE_HF_TOKEN` | a Hugging Face token for gated models; only `install ... --hf-token` lines get it |
 | `GOETHE_AUTHKEY` | links the node to the Goethe console on first start (`msh_ak_...`) |
 
-Every published image is signed with cosign. Check one with:
+Where an image is published, verify its immutable GHCR digest with cosign before pulling (see the [security guide](security.md#container-image)):
 
 ```bash
-cosign verify ghcr.io/meshapplied/goethe:<version> \
-  --certificate-identity-regexp '^https://github.com/meshapplied/goethe/.github/workflows/(release|image).yml@' \
+cosign verify 'ghcr.io/meshapplied/goethe@<digest>' \
+  --certificate-identity-regexp '^https://github.com/meshapplied/goethe/\.github/workflows/image\.yml@refs/(heads/main|tags/v[0-9][^/]*)$' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
@@ -298,6 +298,8 @@ goethe install zai-org/GLM-5.3-Flash --load     # download and load in one step
 ```
 
 The model id is the Hugging Face repo name. Any [supported model](#supported-models) on Hugging Face works, not only the catalog. Useful flags: `--load`, `--ctx`, `--max-conc`, `--trust-remote-code` (only for models you trust) and `--hf-token`.
+
+**Custom model code (`auto_map`):** a model repository's `config.json` can include an `auto_map` entry that points to Python files shipped inside the repository. Loading such a model with SGLang executes that Python code. For models outside reviewed catalog entries that already declare `--trust-remote-code`, `goethe install` does not enable it automatically and prints a note when `auto_map` is present. Review the repository code first, then pass `--trust-remote-code` to `goethe install` to opt in.
 
 **Optimised kernels:** some models have a kernel pack: the optimised kernels for the GPU microarchitectures each pack lists (today mostly Blackwell 12.0, the RTX 5090 and RTX PRO 6000; [docs/support-matrix.md](support-matrix.md) has the table, and a GPU without a pack runs the model on its plain runtime), with the model's quantizations and configs (NVIDIA CUDA for now; other platforms such as AMD ROCm later). Packs are available to every machine, logged in or not, and `goethe install` uses them automatically. `goethe models` and the install menu list the models that have optimised kernels for your GPU first, under Featured models.
 

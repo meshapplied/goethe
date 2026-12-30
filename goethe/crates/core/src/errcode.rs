@@ -10,7 +10,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 const FILE: &str = "errors.log";
-const MAX_BYTES: usize = 64 * 1024;
+pub(crate) const MAX_BYTES: usize = 64 * 1024;
 const REPEAT_S: i64 = 3_600;
 const DOCTOR_REPEAT_S: i64 = 86_400;
 const PANIC_FRAMES: usize = 12;
