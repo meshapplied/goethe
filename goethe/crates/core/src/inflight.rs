@@ -45,7 +45,12 @@ pub fn total() -> usize {
 
 impl InflightGuard {
     pub fn pick(&mut self, instances: &[&str]) -> Option<usize> {
-        // Count this request against the least busy instance; ties rotate so idle replicas share traffic.
+        let caps: Vec<(&str, Option<usize>)> = instances.iter().map(|&id| (id, None)).collect();
+        self.pick_capped(&caps)
+    }
+
+    pub fn pick_capped(&mut self, instances: &[(&str, Option<usize>)]) -> Option<usize> {
+        // Count this request against the least busy instance below its capacity cap; ties rotate and full instances are skipped.
         if instances.is_empty() || self.instance_id.is_some() {
             return None;
         }
@@ -54,9 +59,13 @@ impl InflightGuard {
         c.turn = c.turn.wrapping_add(1);
         let best = (0..instances.len())
             .map(|k| (start + k) % instances.len())
-            .min_by_key(|&i| c.instances.get(instances[i]).copied().unwrap_or(0))?;
-        c.instances.entry(instances[best].to_string()).and_modify(|n| *n += 1).or_insert(1);
-        self.instance_id = Some(instances[best].to_string());
+            .filter(|&i| {
+                let cur = c.instances.get(instances[i].0).copied().unwrap_or(0);
+                instances[i].1.is_none_or(|cap| cur < cap)
+            })
+            .min_by_key(|&i| c.instances.get(instances[i].0).copied().unwrap_or(0))?;
+        c.instances.entry(instances[best].0.to_string()).and_modify(|n| *n += 1).or_insert(1);
+        self.instance_id = Some(instances[best].0.to_string());
         Some(best)
     }
 }
@@ -113,5 +122,25 @@ mod tests {
         }
         assert_eq!(seen.len(), ids.len());
         assert_eq!(track("none").pick(&[]), None);
+    }
+
+    #[test]
+    fn capped_routing_refuses_when_all_instances_are_at_capacity_and_admits_after_drop() {
+        let caps = [("cap-a", Some(1)), ("cap-b", Some(1))];
+        let mut g1 = track("cap-model");
+        let i1 = g1.pick_capped(&caps).unwrap();
+        let mut g2 = track("cap-model");
+        let i2 = g2.pick_capped(&caps).unwrap();
+        assert_ne!(i1, i2);
+        let mut g3 = track("cap-model");
+        assert_eq!(g3.pick_capped(&caps), None, "saturated instances must refuse admission");
+        drop(g3);
+        drop(g1);
+        let mut g4 = track("cap-model");
+        assert_eq!(g4.pick_capped(&caps), Some(i1), "released slot is immediately reusable");
+        drop(g2);
+        drop(g4);
+        assert_eq!(count("cap-model"), 0);
+        assert_eq!(instance_count("cap-a") + instance_count("cap-b"), 0);
     }
 }

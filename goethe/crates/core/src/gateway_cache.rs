@@ -13,7 +13,7 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::watch;
 
-const RECHECK: Duration = Duration::from_millis(250);
+pub const RECHECK: Duration = Duration::from_millis(100);
 const BUSY_RETRY: Duration = Duration::from_millis(50);
 const READ_BUSY_TIMEOUT: Duration = Duration::from_millis(200);
 const DEFAULT_CONTEXT: u64 = 32_768;
@@ -24,6 +24,7 @@ pub struct Route {
     pub base: String,
     pub engine_key: Option<String>,
     pub draining: bool,
+    pub max_conc: Option<usize>,
     pub upstream: Option<Arc<crate::attach::Upstream>>,
 }
 
@@ -48,6 +49,7 @@ pub struct Snapshot {
     engines: HashMap<String, &'static crate::engines::Engine>,
     tasks: HashMap<String, String>,
     variants: HashMap<String, String>,
+    public_share: Option<crate::public_share::Share>,
 }
 
 impl Snapshot {
@@ -80,7 +82,17 @@ impl Snapshot {
     }
 
     pub fn has_key(&self, key: &ResolvedKey) -> bool {
-        self.keys.contains_key(&key.token_hash)
+        self.has_key_hash(&key.token_hash)
+    }
+
+    pub fn has_key_hash(&self, token_hash: &str) -> bool {
+        self.keys
+            .get(token_hash)
+            .is_some_and(|k| !crate::security::key_expired(&k.expires_at))
+    }
+
+    pub fn public_share(&self) -> Option<&crate::public_share::Share> {
+        self.public_share.as_ref()
     }
 
     pub fn resolve_model<'a>(&'a self, name: &'a str) -> &'a str {
@@ -182,6 +194,16 @@ fn variant_of(dir: &Path, card: &toml::Value) -> String {
 struct DbState {
     con: Connection,
     version: Option<i64>,
+    share_stamp: Option<(std::time::SystemTime, u64, u64)>,
+    next_share_expiry: Option<i64>,
+}
+
+fn next_share_expiry(share: Option<&crate::public_share::Share>, now: i64) -> Option<i64> {
+    let s = share.filter(|s| s.active_at(now))?;
+    std::iter::once(s.until)
+        .chain(s.grants.iter().map(|g| g.until))
+        .filter(|&t| t > now)
+        .min()
 }
 
 struct UsageRow {
@@ -224,6 +246,10 @@ impl GatewayCache {
     pub fn current(&self) -> Arc<Snapshot> {
         // The last published snapshot, at most RECHECK old; no I/O.
         Arc::clone(&self.snap.borrow().1)
+    }
+
+    pub fn subscribe(&self) -> watch::Receiver<(u64, Arc<Snapshot>)> {
+        self.snap.clone()
     }
 
     pub async fn exact(&self) -> Arc<Snapshot> {
@@ -313,12 +339,17 @@ fn check(home: &Path, db: &Mutex<Option<DbState>>) -> Option<Snapshot> {
             return None;
         }
     };
-    if state.version == Some(version) {
+    let now = crate::sys::unix_secs();
+    let share_stamp = crate::public_share::stamp_of(home);
+    let share_expired = state.next_share_expiry.is_some_and(|t| now >= t);
+    if state.version == Some(version) && state.share_stamp == share_stamp && !share_expired {
         return None;
     }
     match load_snapshot(&state.con, home) {
         Ok(snap) => {
             state.version = Some(version);
+            state.share_stamp = share_stamp;
+            state.next_share_expiry = next_share_expiry(snap.public_share.as_ref(), now);
             Some(snap)
         }
         Err(e) => {
@@ -336,7 +367,12 @@ fn open_if_needed(slot: &mut Option<DbState>, home: &Path) {
     match db::open(home) {
         Ok(con) => {
             let _ = con.busy_timeout(READ_BUSY_TIMEOUT);
-            slot.replace(DbState { con, version: None });
+            slot.replace(DbState {
+                con,
+                version: None,
+                share_stamp: None,
+                next_share_expiry: None,
+            });
         }
         Err(e) => eprintln!("goethe mux: open state.db failed: {e}"),
     }
@@ -384,7 +420,7 @@ fn load_snapshot(con: &Connection, home: &Path) -> rusqlite::Result<Snapshot> {
     }
     snap.elsewhere = crate::client::wskeys::elsewhere(&tx)?;
     let mut stmt = tx.prepare(
-        "SELECT instance_id, model_id, internal_port, status, engine_key FROM loaded_instances
+        "SELECT instance_id, model_id, internal_port, status, engine_key, max_conc FROM loaded_instances
          WHERE status IN ('RUNNING', 'DRAINING') ORDER BY instance_id",
     )?;
     let rows = stmt.query_map([], |r| {
@@ -394,21 +430,27 @@ fn load_snapshot(con: &Connection, home: &Path) -> rusqlite::Result<Snapshot> {
             r.get::<_, i64>(2)?,
             r.get::<_, String>(3)?,
             r.get::<_, Option<String>>(4)?,
+            r.get::<_, Option<i64>>(5)?,
         ))
     })?;
     for row in rows {
-        let (instance_id, model_id, port, status, engine_key) = row?;
+        let (instance_id, model_id, port, status, engine_key, max_conc) = row?;
         let Ok(port) = u16::try_from(port) else {
             continue;
         };
+        let max_conc = max_conc
+            .and_then(|n| usize::try_from(n).ok())
+            .filter(|&n| n > 0);
         snap.routes.entry(model_id).or_default().push(Route {
             instance_id,
             base: format!("http://127.0.0.1:{port}"),
             engine_key: engine_key.filter(|k| !k.is_empty()),
             draining: status == "DRAINING",
+            max_conc,
             upstream: None,
         });
     }
+    snap.public_share = crate::public_share::load(home);
     let mut stmt = tx.prepare("SELECT alias, model_id FROM model_aliases")?;
     let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
     for row in rows {

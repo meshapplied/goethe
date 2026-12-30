@@ -220,7 +220,7 @@ pub fn rows(con: &Connection) -> rusqlite::Result<Vec<Row>> {
             model_id: r.get(0)?,
             name: r.get(1)?,
             attached_at: r.get(5)?,
-            route: Route { instance_id: r.get(1)?, base: url.clone(), engine_key: None, draining: false, upstream: Some(Arc::new(upstream)) },
+            route: Route { instance_id: r.get(1)?, base: url.clone(), engine_key: None, draining: false, max_conc: None, upstream: Some(Arc::new(upstream)) },
             url,
         })
     })?;
