@@ -30,7 +30,7 @@ The default on-node path remains available without the console or the hosted rou
 
 Hosted retention values above are the cutoffs defined by the platform migrations. The linked-node purge depends on a later heartbeat, and historical rows whose tables are no longer maintained have no corresponding schedule.
 
-Set `GOETHE_NO_ERROR_REPORTS=1` for the installer and the unlinked process to disable their uploads. Local errors stay in `GOETHE_HOME/errors.log`. The current linked heartbeat still includes pending error rows. Use `goethe logout` to stop console heartbeats, and keep the opt-out set to stop the unlinked sender. See [install.sh](../goethe/cdn/install.sh), [errcode.rs](../goethe/crates/core/src/errcode.rs), and [snapshot.rs](../goethe/crates/core/src/snapshot.rs).
+Set `GOETHE_NO_ERROR_REPORTS=1` (in the process environment or `GOETHE_HOME/goethe.env`) to disable error uploads across the installer, unlinked CLI/daemon, and linked node heartbeats. Local errors stay in `GOETHE_HOME/errors.log`. Use `goethe logout` to stop console heartbeats entirely. See [install.sh](../goethe/cdn/install.sh), [errcode.rs](../goethe/crates/core/src/errcode.rs), and [snapshot.rs](../goethe/crates/core/src/snapshot.rs).
 
 ## Custom model code (`auto_map`)
 

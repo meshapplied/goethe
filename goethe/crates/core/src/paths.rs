@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 
 pub const HOME_MARKER: &str = ".goethe-home";
-const ENV_FILE_KEYS: [&str; 3] = ["GOETHE_PKG_URL", "GOETHE_REGISTRY_URL", "GOETHE_PKG_TOKEN"];
+const ENV_FILE_KEYS: [&str; 4] = ["GOETHE_PKG_URL", "GOETHE_REGISTRY_URL", "GOETHE_PKG_TOKEN", "GOETHE_NO_ERROR_REPORTS"];
 
 pub fn image() -> Option<String> {
     // The release this goethe was installed with when it runs in the container image (GOETHE_IMAGE is set there, nowhere else).
@@ -47,9 +47,14 @@ fn home_of_binary(exe: &Path) -> Option<PathBuf> {
 }
 
 pub fn setting(key: &str) -> Option<String> {
-    // Process env first, then GOETHE_HOME/goethe.env for the installer's package and registry keys.
+    // Process env first, then GOETHE_HOME/goethe.env for the allowed keys.
+    setting_in(&goethe_home(), key)
+}
+
+pub fn setting_in(home: &Path, key: &str) -> Option<String> {
+    // Process env first, then <home>/goethe.env for the allowed keys.
     let from_env = std::env::var(key).ok().filter(|v| !v.is_empty());
-    let file = || std::fs::read_to_string(goethe_home().join("goethe.env")).unwrap_or_default();
+    let file = || std::fs::read_to_string(home.join("goethe.env")).unwrap_or_default();
     from_env.or_else(|| ENV_FILE_KEYS.contains(&key).then(|| parse_env_file(&file()).remove(key)).flatten())
 }
 

@@ -513,6 +513,7 @@ Checks the machine and the setup: GPU and driver, compiler, FFmpeg, Python envir
 | `--yes` | With `--fix`, make every change without asking |
 | `--explain CODE` | Print what an error code means and the next step, e.g. `MODEL_FIT`; the full table is `docs/errors.md` |
 | `--report` | Print a redacted block to paste when asking for help: error codes, versions, GPU, the last 20 errors |
+| `--security` | Run read-only security checks (listener exposure, TLS, IP allowlist, API key scope and expiry, reporting settings, credential file permissions, daemon privilege, `LD_LIBRARY_PATH`, local pack index metadata). Combine with `--json` for machine-readable output. |
 
 ### `goethe update [engine | rollback]`
 
@@ -644,7 +645,7 @@ Workspace API keys (`goethe_ck_`, made in the console) work on every node of the
 
 The local `GOETHE_HOME/errors.log` records a timestamp, error code, version, component, and scrubbed detail. It is capped at 64 KB. Detail is limited to 500 characters. The CLI and daemon scrub details using the shared redactor. The shell installer uses a shorter scrubbed detail line.
 
-Linked nodes send pending errors with their heartbeat. Unlinked nodes and the shell installer send error rows, OS, and CPU architecture to the public `/api/errors` endpoint, which stores aggregate daily counts. Set `GOETHE_NO_ERROR_REPORTS=1` in the shell installer or unlinked Goethe process environment to skip those uploads. Local logging continues. To stop the linked heartbeat, use `goethe logout` and set the flag for unlinked processes if uploads should remain off. See the [security guide](security.md) for what each path sends and retains.
+Linked nodes send pending errors with their heartbeat. Unlinked nodes and the shell installer send error rows, OS, and CPU architecture to the public `/api/errors` endpoint, which stores aggregate daily counts. Set `GOETHE_NO_ERROR_REPORTS=1` (in the environment or `GOETHE_HOME/goethe.env`) to disable error uploads across the installer, unlinked processes, and linked node heartbeats. Local logging continues. To stop console heartbeats entirely, use `goethe logout`. See the [security guide](security.md) for what each path sends and retains.
 
 ### `goethe logout`
 
