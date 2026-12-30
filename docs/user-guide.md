@@ -594,6 +594,6 @@ Optional. Set them in the shell that runs `goethe up`. When Goethe runs as a sys
 | `403 key_not_for_node` | A workspace key (`goethe_ck_`) for another cluster | Use a key for this node's cluster |
 | `404 Model Not Found` | Unknown model | Use a name from `goethe api` |
 | `429` | Too many requests | Slow down, or raise the key's `--rpm` |
-| `503` | The model isn't ready, or is unloading | Wait, or check `goethe ps` |
+| `503` | The model isn't ready, is unloading, or is at `max_conc` capacity (`Retry-After: 1`) | Wait and retry, or check `goethe ps` |
 
 **Anything else.** Run `goethe doctor`, then `goethe logs goethed`.
