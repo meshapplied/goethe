@@ -358,6 +358,36 @@ mod tests {
     }
 
     #[test]
+    fn shipped_pins_match_inputs_and_shared_versions_agree() {
+        // Platform-only packages and architecture-specific wheels are resolved separately.
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../pyenv");
+        let read = |file: &str| lock_entries(&fs::read_to_string(dir.join(file)).unwrap());
+        let x86 = read("requirements.in");
+        let arm = read("requirements.aarch64.in");
+        for (suffix, input) in [("", &x86), (".aarch64", &arm)] {
+            let lock = read(&format!("requirements{suffix}.lock"));
+            assert_eq!(input.keys().collect::<Vec<_>>(), lock.keys().collect::<Vec<_>>());
+            for (name, (pin, _)) in input {
+                assert_eq!(pin, &lock[name].0, "requirements{suffix}.lock: {name}");
+                assert!(!lock[name].1.is_empty(), "missing hashes for {name}{suffix}");
+            }
+        }
+        for name in x86.keys().chain(arm.keys()) {
+            match name.as_str() {
+                "av" | "decord2" => assert!(!x86.contains_key(name)),
+                "sgl-fa3" => assert!(!arm.contains_key(name)),
+                "torch" => assert_eq!(x86[name].0.replace("x86_64", "aarch64"), arm[name].0),
+                "torchaudio" => {
+                    let version = x86[name].0.strip_prefix("torchaudio==").unwrap();
+                    assert!(arm[name].0.contains(&format!("/torchaudio-{version}%2B")));
+                }
+                "torchvision" => assert!(x86.contains_key(name) && arm.contains_key(name)),
+                _ => assert_eq!(x86.get(name), arm.get(name), "architecture drift for {name}"),
+            }
+        }
+    }
+
+    #[test]
     fn layer_locks_are_subsets_of_the_main_lock() {
         // Every layer lock pins exactly what the main lock pins (version or URL and hashes), so layers never reinstall.
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../pyenv");
@@ -368,6 +398,9 @@ mod tests {
             let engine = lock_entries(&read(&format!("requirements.engine{suffix}.lock")));
             for (layer, entries) in [("base", &base), ("engine", &engine)] {
                 assert!(!entries.is_empty(), "{layer}{suffix} lock is empty");
+                for name in lock_entries(&read(&format!("requirements.{layer}.in"))).keys() {
+                    assert!(entries.contains_key(name), "{layer}{suffix} lock lacks {name}");
+                }
                 for (name, pin) in entries.iter() {
                     assert!(!pin.1.is_empty(), "{layer}{suffix}: {name} has no hashes");
                     assert_eq!(main.get(name), Some(pin), "{layer}{suffix}: {name} differs from requirements{suffix}.lock; rerun pyenv/layers.sh");
@@ -375,9 +408,6 @@ mod tests {
             }
             for name in base.keys() {
                 assert!(engine.contains_key(name), "engine{suffix} lock lacks base package {name}");
-            }
-            for name in ["huggingface-hub", "torch", "transformers", "gguf"] {
-                assert!(engine.contains_key(name), "engine{suffix} lock lacks {name}");
             }
         }
     }

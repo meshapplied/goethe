@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import ipaddress
+import json
 import re
 import socket
 import time
@@ -53,7 +55,18 @@ def _master(home: Path) -> int:
 
 
 def _answers(addr: str, port: int) -> bool:
-    """Whether the gateway answers on addr, by plain HTTP (a loopback bind) or TLS (any other bind)."""
+    """A healthy Goethe response is required over the configured transport."""
+    scheme = "http" if ipaddress.ip_address(addr).is_loopback else "https"
+    status, body = http_get(f"{scheme}://{addr}:{port}/health", timeout=3)
+    try:
+        data = json.loads(body)
+    except (ValueError, UnicodeError):
+        return False
+    return status == 200 and isinstance(data, dict) and data.get("status") == "ok"
+
+
+def _reachable(addr: str, port: int) -> bool:
+    """Any response is evidence that a supposedly closed listener is still reachable."""
     return any(http_get(f"{scheme}://{addr}:{port}/health", timeout=3)[0] != 0 for scheme in ("http", "https"))
 
 
@@ -111,11 +124,17 @@ def main() -> None:
         try:
             if not wait_until(lambda: _answers("127.0.0.1", gw.port), timeout=20):
                 raise RuntimeError(f"gateway did not answer on loopback: {gw.listen()}")
-            if gw.listen() != [f"127.0.0.1:{gw.port}"] or (ip and _answers(ip, gw.port)):
+            if gw.listen() != [f"127.0.0.1:{gw.port}"] or (ip and _reachable(ip, gw.port)):
                 raise RuntimeError(f"the default gateway must listen on loopback only: {gw.listen()}")
+            master = _master(home)
             bare_zero = run([goethe, "api", "expose", "0.0.0.0"], env=gw.env)
             if bare_zero.returncode == 0:
                 raise RuntimeError(f"bare 0.0.0.0 bind must be refused: {bare_zero.stdout!r}")
+            if not master or _master(home) != master or gw.listen() != [f"127.0.0.1:{gw.port}"]:
+                raise RuntimeError("rejected wildcard bind changed the nginx master or listener")
+            gw.status_shows("127.0.0.1")
+            if not _answers("127.0.0.1", gw.port) or (ip and _reachable(ip, gw.port)):
+                raise RuntimeError("rejected wildcard bind changed gateway reachability")
             allow_args = ["public", "--allow", "127.0.0.1/32", "--yes"]
             if ip:
                 allow_args = ["public", "--allow", f"127.0.0.1/32,{ip}/32", "--yes"]
@@ -125,13 +144,13 @@ def main() -> None:
                 raise RuntimeError(f"after bind 0.0.0.0 nothing answers on {ip}:{gw.port}")
             gw.status_shows("0.0.0.0")
             delays.append(gw.move("127.0.0.1", restart=True))
-            if ip and not wait_until(lambda: not _answers(ip, gw.port), timeout=10):
+            if ip and not wait_until(lambda: not _reachable(ip, gw.port), timeout=10):
                 raise RuntimeError(f"after bind 127.0.0.1 the gateway still answers on {ip}:{gw.port}")
             delays.append(gw.move("127.0.0.2", restart=False))
             if not wait_until(lambda: _answers("127.0.0.2", gw.port), timeout=10):
                 raise RuntimeError("after bind 127.0.0.2 the gateway does not answer on 127.0.0.2")
             delays.append(gw.move("127.0.0.1", restart=False))
-            if not wait_until(lambda: not _answers("127.0.0.2", gw.port), timeout=10):
+            if not wait_until(lambda: not _reachable("127.0.0.2", gw.port), timeout=10):
                 raise RuntimeError("after bind 127.0.0.1 the gateway still answers on 127.0.0.2")
             refused = run([goethe, "api", "expose", "192.0.2.1"], env=gw.env)
             if refused.returncode == 0 or "not an address of this host" not in refused.stderr + refused.stdout:

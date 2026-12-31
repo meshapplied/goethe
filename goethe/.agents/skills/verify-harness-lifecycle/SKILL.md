@@ -6,7 +6,7 @@ description: Run and maintain the TLA+ formal model of persistent harness creden
 # Verify harness credential lifecycle
 
 ## Property and harm
-- Property: across any interleaving of connect, replacement, crash, recovery, and disconnect, no orphan API key remains active once the journal is absent or active, disconnect removes all keys before clearing the journal, and an active journal always matches both credential and config files.
+- Property: across any interleaving of connect, replacement, crash, recovery, and disconnect, no orphan API key remains active once the journal is absent or active, disconnect removes all keys before clearing the journal, and activation requires matching managed files. External edits during interrupted recovery must be preserved.
 - Harm prevented: leaked/orphaned scoped API keys after failed or interrupted harness connections, or active config pointing at a revoked key.
 
 ## Covered code
@@ -22,10 +22,7 @@ description: Run and maintain the TLA+ formal model of persistent harness creden
 ```bash
 bash goethe/verify/harness_lifecycle/run.sh
 ```
-Uses pinned `tla2tools.jar` v1.8.0 (sha256 `660e7b331afbf57249801377f8352d12d953c838bf94e1dedd6b4c42bc6766c8`).
+The asset ID and SHA-256 are pinned together in the runner. An offline copy supplied via `TLA2TOOLS_JAR` is verified identically.
 
 ## Replaying a counterexample
-Map each TLC step name directly to its Rust function (`BeginConnect` -> `state::begin`, `CancelPending` -> `state::cancel`, `WriteCred`/`WriteConfig` -> `Snapshot::replace`, `Activate` -> `state::activate`, `RecoverPending*` -> `connection::recover_pending`, `BeginDisconnect` -> `state::revoke`, `FinishDisconnect` -> `connection::disconnect_locked`). If every step is reachable in current Rust code, it is a real bug; if a step no longer matches the code, update the model.
-
-## Sync commit
-- `f844650`
+Map each TLC step name directly to its Rust function (`BeginConnect` -> `state::begin`, `CancelPending` -> `state::cancel`, `WriteCred`/`WriteConfig` -> `Snapshot::replace`, `Activate` -> `state::activate`, `Activate`/`CancelPending` -> `connection::recover_pending`, `BeginDisconnect` -> `state::revoke`, `FinishDisconnect` -> `connection::disconnect_locked`). If every step is reachable in current Rust code, it is a real bug; if a step no longer matches the code, update the model.

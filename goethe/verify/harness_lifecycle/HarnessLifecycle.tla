@@ -1,188 +1,120 @@
 ---- MODULE HarnessLifecycle ----
 EXTENDS Naturals, FiniteSets
 
-(*
-  Formal model of persistent harness credential connect, replace, crash-recovery,
-  and disconnect in goethe/crates/core/src/harness/{connection.rs,state.rs}.
-  Each action corresponds to one atomic SQLite transaction or atomic file replace.
-*)
+(* One serialized harness. A managed config fingerprint may be reused across
+   key rotations. One representative entry is modeled. External edits are
+   considered during interrupted operations, not concurrent with a file write.
+   Journaled keys are assumed usable until cancelled or revoked. *)
+CONSTANT MaxKeys
+VARIABLES nextKey, apiKeys, status, current, previous, cred, cfg, pc, edited
 
-CONSTANTS MaxKeys
-
-VARIABLES
-  nextKey,        \* Next key id to mint (1..MaxKeys)
-  apiKeys,        \* Set of active key ids in SQLite api_keys
-  journalStatus,  \* "none" | "pending" | "active" | "disconnecting"
-  journalKey,     \* 0 or key id in current ConnectionRecord.key_id
-  journalPrev,    \* 0 or key id in ConnectionRecord.previous.key_id
-  credKey,        \* 0 or key id written to cred_path (files::Snapshot::replace)
-  configKey,      \* 0 or key id referenced by config_path (files::Snapshot::replace)
-  pc              \* Process step: "idle" | "after_begin" | "after_cred" | "after_cfg" | "after_revoke"
-
-vars == <<nextKey, apiKeys, journalStatus, journalKey, journalPrev, credKey, configKey, pc>>
-
+journal == <<status, current, previous>>
+files == <<cred, cfg>>
+vars == <<nextKey, apiKeys, journal, files, pc, edited>>
 Keys == 1..MaxKeys
-OptKey == 0..MaxKeys
+Empty == <<0, 0>>
+External == MaxKeys + 1
+Owned == {current[1], previous[1]} \ {0}
 
 TypeOK ==
   /\ nextKey \in 1..(MaxKeys + 1)
   /\ apiKeys \subseteq Keys
-  /\ journalStatus \in {"none", "pending", "active", "disconnecting"}
-  /\ journalKey \in OptKey
-  /\ journalPrev \in OptKey
-  /\ credKey \in OptKey
-  /\ configKey \in OptKey
-  /\ pc \in {"idle", "after_begin", "after_cred", "after_cfg", "after_revoke"}
+  /\ status \in {"none", "pending", "active", "disconnecting"}
+  /\ {current, previous} \subseteq ((Keys \X Keys) \cup {Empty})
+  /\ {cred, cfg} \subseteq 0..External
+  /\ edited \subseteq {1, 2}
+  /\ pc \in {"idle", "begin", "credential", "config", "revoked", "cleanCred", "cleanCfg"}
 
 Init ==
-  /\ nextKey = 1
-  /\ apiKeys = {}
-  /\ journalStatus = "none"
-  /\ journalKey = 0
-  /\ journalPrev = 0
-  /\ credKey = 0
-  /\ configKey = 0
-  /\ pc = "idle"
+  /\ nextKey = 1 /\ apiKeys = {}
+  /\ status = "none" /\ current = Empty /\ previous = Empty
+  /\ cred = 0 /\ cfg = 0 /\ edited = {} /\ pc = "idle"
 
-\* state::begin (crates/core/src/harness/state.rs:begin):
-\* Single SQLite IMMEDIATE transaction: insert new key into api_keys and write pending journal.
 BeginConnect ==
-  /\ pc = "idle"
-  /\ journalStatus \in {"none", "active"}
-  /\ nextKey <= MaxKeys
+  /\ pc = "idle" /\ status \in {"none", "active"} /\ nextKey <= MaxKeys
+  /\ edited = {}
+  /\ \E fingerprint \in {nextKey, current[2]} \ {0} :
+       status' = "pending" /\ current' = <<nextKey, fingerprint>> /\ previous' = current
   /\ apiKeys' = apiKeys \cup {nextKey}
-  /\ journalPrev' = IF journalStatus = "active" THEN journalKey ELSE 0
-  /\ journalKey' = nextKey
-  /\ journalStatus' = "pending"
-  /\ nextKey' = nextKey + 1
-  /\ pc' = "after_begin"
-  /\ UNCHANGED <<credKey, configKey>>
+  /\ nextKey' = nextKey + 1 /\ pc' = "begin"
+  /\ UNCHANGED <<files, edited>>
 
-\* state::cancel (crates/core/src/harness/state.rs:cancel):
-\* Discovery or pre-write failure: delete pending key and restore prior record (or remove journal).
-CancelPending ==
-  /\ pc = "after_begin"
-  /\ journalStatus = "pending"
-  /\ apiKeys' = apiKeys \ {journalKey}
-  /\ journalStatus' = IF journalPrev /= 0 THEN "active" ELSE "none"
-  /\ journalKey' = journalPrev
-  /\ journalPrev' = 0
-  /\ pc' = "idle"
-  /\ UNCHANGED <<nextKey, credKey, configKey>>
-
-\* files::Snapshot::replace on cred_path (crates/core/src/harness/connection.rs:connect_with_env):
 WriteCred ==
-  /\ pc = "after_begin"
-  /\ journalStatus = "pending"
-  /\ credKey' = journalKey
-  /\ pc' = "after_cred"
-  /\ UNCHANGED <<nextKey, apiKeys, journalStatus, journalKey, journalPrev, configKey>>
+  /\ pc = "begin" /\ cred' = current[1] /\ pc' = "credential"
+  /\ UNCHANGED <<nextKey, apiKeys, journal, cfg, edited>>
 
-\* files::Snapshot::replace on config_path (crates/core/src/harness/connection.rs:connect_with_env):
 WriteConfig ==
-  /\ pc = "after_cred"
-  /\ journalStatus = "pending"
-  /\ configKey' = journalKey
-  /\ pc' = "after_cfg"
-  /\ UNCHANGED <<nextKey, apiKeys, journalStatus, journalKey, journalPrev, credKey>>
+  /\ pc = "credential" /\ cfg' = current[2] /\ pc' = "config"
+  /\ UNCHANGED <<nextKey, apiKeys, journal, cred, edited>>
 
-\* state::activate (crates/core/src/harness/state.rs:activate):
-\* Single SQLite IMMEDIATE transaction: verify new key, delete previous key, set status = active.
+Interrupted == pc = "idle" /\ status = "pending"
+
 Activate ==
-  /\ pc = "after_cfg"
-  /\ journalStatus = "pending"
-  /\ journalKey \in apiKeys
-  /\ apiKeys' = IF journalPrev /= 0 THEN apiKeys \ {journalPrev} ELSE apiKeys
-  /\ journalStatus' = "active"
-  /\ journalPrev' = 0
-  /\ pc' = "idle"
-  /\ UNCHANGED <<nextKey, journalKey, credKey, configKey>>
+  /\ pc = "config" \/ (Interrupted /\ files = current)
+  /\ apiKeys' = apiKeys \ {previous[1]}
+  /\ status' = "active" /\ current' = current /\ previous' = Empty /\ pc' = "idle"
+  /\ UNCHANGED <<nextKey, files, edited>>
 
-\* Crash at any intermediate point returns process to idle with durable SQLite + file state intact.
+CancelPending ==
+  /\ pc = "begin" \/ (Interrupted /\ previous /= Empty /\ files = previous)
+  /\ apiKeys' = apiKeys \ {current[1]}
+  /\ status' = (IF previous = Empty THEN "none" ELSE "active")
+  /\ current' = previous /\ previous' = Empty
+  /\ pc' = "idle" /\ UNCHANGED <<nextKey, files, edited>>
+
 Crash ==
-  /\ pc /= "idle"
-  /\ pc' = "idle"
-  /\ UNCHANGED <<nextKey, apiKeys, journalStatus, journalKey, journalPrev, credKey, configKey>>
+  /\ pc /= "idle" /\ pc' = "idle"
+  /\ UNCHANGED <<nextKey, apiKeys, journal, files, edited>>
 
-\* connection::recover_pending (crates/core/src/harness/connection.rs:recover_pending):
-\* Case 1: both files already match pending key -> activate in place without minting a new key.
-RecoverPendingActivate ==
-  /\ pc = "idle"
-  /\ journalStatus = "pending"
-  /\ credKey = journalKey
-  /\ configKey = journalKey
-  /\ journalKey \in apiKeys
-  /\ apiKeys' = IF journalPrev /= 0 THEN apiKeys \ {journalPrev} ELSE apiKeys
-  /\ journalStatus' = "active"
-  /\ journalPrev' = 0
-  /\ UNCHANGED <<nextKey, journalKey, credKey, configKey, pc>>
+ExternalEdit ==
+  /\ pc = "idle" /\ status \in {"pending", "disconnecting"}
+  /\ \E i \in {1, 2} \ edited :
+       /\ cred' = (IF i = 1 THEN External ELSE cred)
+       /\ cfg' = (IF i = 2 THEN External ELSE cfg)
+       /\ edited' = edited \cup {i}
+  /\ UNCHANGED <<nextKey, apiKeys, journal, pc>>
 
-\* Case 2: files do not both match pending key -> rollback files to previous (or remove) and state::cancel.
-RecoverPendingRollback ==
-  /\ pc = "idle"
-  /\ journalStatus = "pending"
-  /\ ~(credKey = journalKey /\ configKey = journalKey)
-  /\ credKey' = journalPrev
-  /\ configKey' = journalPrev
-  /\ apiKeys' = apiKeys \ {journalKey}
-  /\ journalStatus' = IF journalPrev /= 0 THEN "active" ELSE "none"
-  /\ journalKey' = journalPrev
-  /\ journalPrev' = 0
-  /\ UNCHANGED <<nextKey, pc>>
-
-\* state::revoke (crates/core/src/harness/state.rs:revoke):
-\* Single SQLite IMMEDIATE transaction: delete current and previous keys, set status = disconnecting.
+\* Mixed files are handled by the same revocation as an explicit disconnect.
 BeginDisconnect ==
-  /\ pc = "idle"
-  /\ journalStatus \in {"active", "pending", "disconnecting"}
-  /\ apiKeys' = apiKeys \ ({journalKey} \cup (IF journalPrev /= 0 THEN {journalPrev} ELSE {}))
-  /\ journalStatus' = "disconnecting"
-  /\ pc' = "after_revoke"
-  /\ UNCHANGED <<nextKey, journalKey, journalPrev, credKey, configKey>>
+  /\ status /= "none" /\ pc \in {"idle", "begin", "credential", "config"}
+  /\ apiKeys' = apiKeys \ Owned
+  /\ status' = "disconnecting" /\ pc' = "revoked"
+  /\ UNCHANGED <<nextKey, current, previous, files, edited>>
 
-\* connection::disconnect_locked file cleanup + journal removal (connection.rs:disconnect_locked):
+CleanCredential ==
+  /\ pc = "revoked" /\ pc' = "cleanCred"
+  /\ cred' = IF cred \in Owned THEN 0 ELSE cred
+  /\ UNCHANGED <<nextKey, apiKeys, journal, cfg, edited>>
+
+CleanConfig ==
+  /\ pc = "cleanCred" /\ pc' = "cleanCfg"
+  /\ cfg' = IF cfg \in {current[2], previous[2]} THEN 0 ELSE cfg
+  /\ UNCHANGED <<nextKey, apiKeys, journal, cred, edited>>
+
 FinishDisconnect ==
-  /\ pc \in {"after_revoke", "idle"}
-  /\ journalStatus = "disconnecting"
-  /\ credKey' = 0
-  /\ configKey' = 0
-  /\ journalStatus' = "none"
-  /\ journalKey' = 0
-  /\ journalPrev' = 0
-  /\ pc' = "idle"
-  /\ UNCHANGED <<nextKey, apiKeys>>
+  /\ pc = "cleanCfg" /\ pc' = "idle"
+  /\ status' = "none" /\ current' = Empty /\ previous' = Empty
+  /\ UNCHANGED <<nextKey, apiKeys, files, edited>>
+
+Done ==
+  /\ status = "none" /\ (nextKey > MaxKeys \/ edited /= {})
+  /\ UNCHANGED vars
 
 Next ==
-  \/ BeginConnect
-  \/ CancelPending
-  \/ WriteCred
-  \/ WriteConfig
-  \/ Activate
-  \/ Crash
-  \/ RecoverPendingActivate
-  \/ RecoverPendingRollback
-  \/ BeginDisconnect
-  \/ FinishDisconnect
+  \/ BeginConnect \/ WriteCred \/ WriteConfig \/ Activate \/ CancelPending
+  \/ Crash \/ ExternalEdit \/ BeginDisconnect \/ CleanCredential
+  \/ CleanConfig \/ FinishDisconnect \/ Done
 
 Spec == Init /\ [][Next]_vars
 
-\* --- Safety Invariants ---
-
-\* 1. When no pending/disconnecting journal exists, zero keys remain if none, or exactly journalKey if active.
 NoOrphanActiveKey ==
-  /\ (journalStatus = "none") => (apiKeys = {})
-  /\ (journalStatus = "active") => (apiKeys = {journalKey} /\ journalPrev = 0)
+  /\ apiKeys = (IF status = "disconnecting" THEN {} ELSE Owned)
+  /\ status = "active" => previous = Empty
+  /\ status = "none" => (current = Empty /\ previous = Empty)
 
-\* 2. Once disconnect has committed state::revoke, zero keys for this harness remain in api_keys.
-RevocationClearsAllKeys ==
-  (journalStatus = "disconnecting") => (apiKeys = {})
-
-\* 3. An active journal always matches both persisted files (never an uncommitted key).
-ActiveMatchesFiles ==
-  (journalStatus = "active") => (credKey = journalKey /\ configKey = journalKey)
-
-\* 4. At most two keys ever exist simultaneously (during replacement: previous + pending).
-BoundedKeyCount ==
-  Cardinality(apiKeys) <= 2
-
+RevocationClearsAllKeys == status = "disconnecting" => apiKeys = {}
+ActiveMatchesFiles == status = "active" => files = current
+BoundedKeyCount == Cardinality(apiKeys) <= 2
+PreservedEdits == \A i \in edited : files[i] = External
+CleanupComplete == status = "none" => {cred, cfg} \subseteq {0, External}
 ====

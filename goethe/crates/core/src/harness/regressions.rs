@@ -52,7 +52,7 @@ fn write(path: &Path, value: &str) {
 fn unmanaged_or_malformed_pi_provider_never_creates_a_key() {
     let home = TempDir::new().unwrap();
     let user = TempDir::new().unwrap();
-    let config = Harness::Pi.config_path(user.path());
+    let config = Harness::Pi.config_path_with(user.path(), &|_| None);
     for existing in [
         r#"{"providers":{"goethe":{"name":"existing"}}}"#,
         r#"{"providers":[]}"#,
@@ -61,7 +61,7 @@ fn unmanaged_or_malformed_pi_provider_never_creates_a_key() {
         assert!(connect(home.path(), user.path(), Harness::Pi).is_err());
         assert_eq!(fs::read_to_string(&config).unwrap(), existing);
         assert_eq!(key_count(home.path()), 0);
-        assert!(!Harness::Pi.cred_path(home.path(), user.path()).exists());
+        assert!(!Harness::Pi.cred_path_with(home.path(), user.path(), &|_| None).exists());
     }
 }
 
@@ -69,7 +69,7 @@ fn unmanaged_or_malformed_pi_provider_never_creates_a_key() {
 fn annotated_hermes_provider_header_keeps_the_existing_mapping() {
     let home = TempDir::new().unwrap();
     let user = TempDir::new().unwrap();
-    let config = Harness::Hermes.config_path(user.path());
+    let config = Harness::Hermes.config_path_with(user.path(), &|_| None);
     let original =
         "providers: # existing providers\n    native:\n        api: https://example.invalid\n";
     write(&config, original);
@@ -291,8 +291,8 @@ fn discovery_rejects_an_unapproved_gateway_model_and_rolls_back() {
         assert!(error.contains("outside the approved harness scope"));
     });
     assert_eq!(key_count(home.path()), 0);
-    assert!(!Harness::Pi.config_path(user.path()).exists());
-    assert!(!Harness::Pi.cred_path(home.path(), user.path()).exists());
+    assert!(!Harness::Pi.config_path_with(user.path(), &|_| None).exists());
+    assert!(!Harness::Pi.cred_path_with(home.path(), user.path(), &|_| None).exists());
 }
 
 #[test]

@@ -21,7 +21,4 @@ description: Run and maintain the Kani formal proofs of release-key verification
 ```bash
 cd goethe && cargo kani -p goethe-core
 ```
-Pinned `kani-verifier` 0.68.0 (matches `.github/workflows/ci.yml`).
-
-## Sync commit
-- `f844650`
+The verifier version is pinned in the Kani job in `.github/workflows/ci.yml`.
