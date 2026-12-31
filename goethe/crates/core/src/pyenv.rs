@@ -358,6 +358,21 @@ mod tests {
     }
 
     #[test]
+    fn patched_sglang_dependencies_match_both_runtime_locks() {
+        // The fork wheel is installed without dependency resolution, so its replacement pins are checked here.
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let patch = fs::read_to_string(root.join("sglang/goethe-marlin.patch")).unwrap();
+        for suffix in ["", ".aarch64"] {
+            let path = root.join(format!("pyenv/requirements{suffix}.lock"));
+            let pins = lock_entries(&fs::read_to_string(path).unwrap());
+            for name in ["kernels", "pillow", "tokenizers", "transformers"] {
+                let line = format!("+  \"{}\",", pins[name].0);
+                assert!(patch.lines().any(|l| l == line), "SGLang wheel differs from {name}{suffix}");
+            }
+        }
+    }
+
+    #[test]
     fn layer_locks_are_subsets_of_the_main_lock() {
         // Every layer lock pins exactly what the main lock pins (version or URL and hashes), so layers never reinstall.
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../pyenv");

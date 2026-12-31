@@ -152,7 +152,8 @@ if ! "${ROOT}/sglang/apply.sh" "${BUILD_TMP}/sglang"; then
   echo "error: sglang patch failed; refusing to build an unpatched wheel" >&2
   exit 1
 fi
-WHEEL_VERSION="0.0.0.dev1+g$(git -C "${FORK}" rev-parse --short=9 HEAD)"
+PATCH_ID="$(sha256sum "${ROOT}/sglang/goethe-marlin.patch" | cut -c1-12)"
+WHEEL_VERSION="0.0.0.dev1+g$(git -C "${FORK}" rev-parse --short=9 HEAD).p${PATCH_ID}"
 if [[ -n "$(git -C "${FORK}" status --porcelain)" ]]; then
   WHEEL_VERSION="${WHEEL_VERSION}.d$(date -u +%Y%m%d)"
 fi
