@@ -1,4 +1,4 @@
-// goethed JSON-lines RPC server over GOETHE_SOCK.
+// goethed: the JSON-lines RPC server over GOETHE_SOCK, with the engine supervisor, the gateway mux, the console heartbeat and the learn curator.
 
 mod heartbeat;
 mod instance_lock;

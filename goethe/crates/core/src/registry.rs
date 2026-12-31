@@ -654,7 +654,7 @@ mod validate_tests {
         assert_eq!((m.description.as_deref(), m.static_vram_gb), (Some("curated"), base.static_vram_gb));
         let hand = RegistryModel { id: "org/gated".into(), gated: Some(true), revision: None, ..base.clone() };
         assert_eq!(one(serde_json::to_value(&hand).unwrap()).unwrap().id, "org/gated", "a gated entry is kept as written, never inferred");
-        let own = RegistryModel { id: "org/own".into(), runtime: Some("ninfer".into()), revision: None, ..base.clone() };
+        let own = RegistryModel { id: "org/own".into(), runtime: Some("goethe-engine".into()), revision: None, ..base.clone() };
         assert_eq!(one(serde_json::to_value(&own).unwrap()).unwrap().id, "org/own", "an entry for an engine that reads no SGLang checkpoint is kept as written");
         let unknown = RegistryModel { runtime: Some("nope".into()), ..own };
         assert!(one(serde_json::to_value(&unknown).unwrap()).unwrap_err().contains("engine nope is not one goethe runs"));

@@ -1,7 +1,6 @@
 // Remove a goethe install under GOETHE_HOME only, after proving the directory is one.
 
 use crate::engines::goethe_engine::PACK_FILE;
-use crate::engines::ninfer::NINFER_FILE;
 use crate::install::CARD_FILE;
 use crate::models::UninstallModels;
 use crate::paths::{goethe_home, HOME_MARKER};
@@ -9,6 +8,17 @@ use crate::shutdown;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+
+const NINFER_FILE: &str = "qwen3_8_27b_nvfp4.ninfer";
+
+fn ninfer_cache_file() -> Option<PathBuf> {
+    // Where goethe up to 0.4.1 kept the NInfer weights it downloaded, outside the home; uninstall still deletes them when a model links there.
+    let root = match std::env::var_os("NVFP4_HOME") {
+        Some(h) => PathBuf::from(h),
+        None => PathBuf::from(std::env::var_os("HOME")?).join(".cache/goethe/nvfp4"),
+    };
+    Some(root.join("models").join(NINFER_FILE))
+}
 
 pub struct UninstallOpts {
     pub keep_models: bool,
@@ -31,7 +41,7 @@ pub fn run(opts: UninstallOpts) -> Result<(), String> {
     } else {
         Some(crate::models::uninstall_plan(&home).map_err(|e| format!("cannot list the installed models ({e}), so nothing was removed; fix it, or run goethe uninstall --keep-models"))?)
     };
-    let cache = crate::engines::ninfer::ninfer_cache_file().ok();
+    let cache = ninfer_cache_file();
     let inv = inventory(&home, models.as_ref(), cache.as_deref());
     let mut plan = vec!["stop goethed and remove its autostart entry".to_string()];
     plan.extend(model_lines(&home, models.as_ref(), &inv));

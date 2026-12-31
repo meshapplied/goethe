@@ -1,7 +1,7 @@
-diff --git a/goethe/crates/core/src/install.rs b/goethe/crates/core/src/install.rs
+diff --git a/goethe/crates/core/src/install/mod.rs b/goethe/crates/core/src/install/mod.rs
 index 2c55d2d..32dc4c0 100644
---- a/goethe/crates/core/src/install.rs
-+++ b/goethe/crates/core/src/install.rs
+--- a/goethe/crates/core/src/install/mod.rs
++++ b/goethe/crates/core/src/install/mod.rs
 @@ -382,7 +382,7 @@ fn install_hub(home: &Path, opts: &InstallOpts) -> Result<Target, String> {
          };
          return Err(crate::errcode::coded(crate::errcode::Code::ModelPack, format!("{} {why} (--engine {e}); {NOTHING_DOWNLOADED}", opts.model_id)));

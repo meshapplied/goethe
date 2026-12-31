@@ -1,6 +1,7 @@
 // GOETHE_HOME/remote.json: whether this node runs signed console commands at all (on unless the owner turned it off) and the pinned passkeys, with an append-only log of pins.
 
 use goethe_proto::{key_fingerprint, Pairing, Policy, Remote, TrustEntry, CONSOLE_ORIGIN, RP_ID};
+use serde::de::IgnoredAny;
 pub use goethe_proto::Kind;
 use serde::{Deserialize, Serialize};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
@@ -15,13 +16,13 @@ pub const LOCAL: &str = "local";
 
 static LOCK: Mutex<()> = Mutex::new(());
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Stored {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
-    #[serde(default)]
-    pub policy: Policy,
+    #[serde(default, rename = "policy", skip_serializing)]
+    _policy: IgnoredAny,
     pub trust: Vec<TrustEntry>,
     #[serde(default)]
     pub(crate) log: Vec<LogEntry>,
@@ -230,6 +231,28 @@ mod tests {
         pin(h.path(), Passkey::new("k1").trust("u1", Kind::Trust), LOCAL).unwrap();
         assert!(!std::fs::read_to_string(path(h.path())).unwrap().contains("enabled"), "a pin leaves the switch unwritten");
         assert_eq!(status(h.path()).policy, policy_for(true));
+    }
+
+    #[test]
+    fn a_remote_json_of_0_4_0_keeps_its_keys_and_loses_the_policy_block_on_the_next_write() {
+        // 0.4.0 wrote one flag per kind; this goethe reads the file, ignores the block and no longer writes it.
+        let h = tempfile::tempdir().unwrap();
+        let pk = Passkey::new("k1");
+        let old = serde_json::json!({
+            "policy": {"read": true, "change": true, "network": false, "keys": false, "data": true, "update": false, "destructive": false, "trust": false},
+            "trust": [pk.trust("u1", Kind::Change)],
+            "log": [{"t_ms": 1, "event": "added", "key_id": "k1", "user_id": "u1", "cap": "change", "by": "local"}]
+        });
+        crate::paths::write_private(&path(h.path()), serde_json::to_string_pretty(&old).unwrap().as_bytes()).unwrap();
+        let s = load(h.path()).unwrap();
+        assert!(s.enabled() && s.trust.len() == 1 && s.log.len() == 1);
+        assert_eq!(status(h.path()).policy, policy_for(true), "the one switch decides, not the stored kinds");
+        assert!(std::fs::read_to_string(path(h.path())).unwrap().contains("\"policy\""), "reading never rewrites the file");
+        set_enabled(h.path(), false).unwrap();
+        let text = std::fs::read_to_string(path(h.path())).unwrap();
+        assert!(!text.contains("\"policy\"") && text.contains("\"enabled\": false") && text.contains("\"k1\""), "{text}");
+        assert_eq!(load(h.path()).unwrap().trust.len(), 1);
+        assert_eq!(status(h.path()).policy, Policy::default());
     }
 
     #[test]

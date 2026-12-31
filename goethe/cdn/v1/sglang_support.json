@@ -1,5 +1,5 @@
 {
-  "sglang": "0.0.0.dev1+g481772125",
+  "sglang": "0.0.0.dev1+g481772125.p8651bc057967",
   "archs": [
     "AfmoeForCausalLM",
     "ApertusForCausalLM",

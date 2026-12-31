@@ -1,4 +1,4 @@
-// What kind of GPU a device is (CUDA, Metal, ROCm) and what of it is worth showing: the one place CLI views and the heartbeat ask.
+// What kind of GPU a device is (CUDA, Metal) and what of it is worth showing: the one place CLI views and the heartbeat ask.
 
 use crate::hw::GpuState;
 
@@ -6,20 +6,17 @@ use crate::hw::GpuState;
 pub enum Backend {
     Cuda,
     Metal,
-    Rocm,
     Unknown,
 }
 
 impl Backend {
     pub fn of(cc: &str) -> Backend {
-        // NVIDIA reports a capability like 12.0, a Mac "metal", AMD a gfx target like gfx942.
+        // NVIDIA reports a capability like 12.0, a Mac "metal".
         let cc = cc.trim();
         if crate::gpu_arch::is_apple(cc) {
             Backend::Metal
         } else if crate::gpu_arch::parse_cc(cc).is_some() {
             Backend::Cuda
-        } else if cc.starts_with("gfx") && cc.len() > 3 && cc[3..].chars().all(|c| c.is_ascii_alphanumeric()) {
-            Backend::Rocm
         } else {
             Backend::Unknown
         }
@@ -29,7 +26,6 @@ impl Backend {
         match self {
             Backend::Cuda => "cuda",
             Backend::Metal => "metal",
-            Backend::Rocm => "rocm",
             Backend::Unknown => "unknown",
         }
     }
@@ -38,17 +34,15 @@ impl Backend {
         match self {
             Backend::Cuda => "CUDA",
             Backend::Metal => "Metal",
-            Backend::Rocm => "ROCm",
             Backend::Unknown => "GPU",
         }
     }
 }
 
 pub fn arch_label(cc: &str) -> Option<String> {
-    // The line under a GPU's name: "SM 12.0" for NVIDIA, the gfx target for AMD, "Metal" for a Mac.
+    // The line under a GPU's name: "SM 12.0" for NVIDIA, "Metal" for a Mac.
     match Backend::of(cc) {
         Backend::Cuda => Some(format!("SM {}", cc.trim())),
-        Backend::Rocm => Some(cc.trim().to_string()),
         Backend::Metal => Some("Metal".to_string()),
         Backend::Unknown => None,
     }
@@ -99,15 +93,13 @@ mod tests {
         assert_eq!(Backend::of("12.0"), Backend::Cuda);
         assert_eq!(Backend::of("8"), Backend::Cuda);
         assert_eq!(Backend::of("metal"), Backend::Metal);
-        assert_eq!(Backend::of("gfx942"), Backend::Rocm);
-        assert_eq!(Backend::of("gfx"), Backend::Unknown);
+        assert_eq!(Backend::of("gfx942"), Backend::Unknown);
         assert_eq!(Backend::of(""), Backend::Unknown);
     }
 
     #[test]
     fn each_backend_shows_only_what_it_has() {
         assert_eq!(arch_label("12.0").as_deref(), Some("SM 12.0"));
-        assert_eq!(arch_label("gfx942").as_deref(), Some("gfx942"));
         assert_eq!(arch_label("metal").as_deref(), Some("Metal"));
         assert_eq!(arch_label("?"), None);
     }

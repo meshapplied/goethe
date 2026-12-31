@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 pub const DEFAULT_PKG_URL: &str = "https://pkg.goethe.sh";
 
 pub fn migrate_retired_pkg_env(home: &Path) -> Result<(), String> {
+    // A goethe.env that still names pkg.meshapplied.com (retired with 0.3.2) is rewritten for pkg.goethe.sh. A shim: remove in 0.6.0, with the two checks for that host in env_file_text.
     let text = fs::read_to_string(home.join("goethe.env")).unwrap_or_default();
     if !text.contains("pkg.meshapplied.com") {
         return Ok(());

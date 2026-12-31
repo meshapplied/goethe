@@ -80,7 +80,7 @@ jobs:
           printf '%s\n' "$SIGN_KEY_PEM" >"$key"
           trap 'shred -u "$key" 2>/dev/null || rm -f "$key"' EXIT
           openssl dgst -sha256 -sign "$key" -out out/registry.json.sig out/registry.json
-          openssl dgst -sha256 -verify goethe/packaging/release_pub.pem -signature out/registry.json.sig out/registry.json
+          bash goethe/packaging/verify_release_sig.sh goethe/packaging/release_pub.pem out/registry.json.sig out/registry.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: registry
@@ -121,7 +121,7 @@ jobs:
           fi
           gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern "goethe-cdn-${tag#v}.tar.zst"
           bash src/goethe/packaging/pages_site.sh "goethe-cdn-${tag#v}.tar.zst" site
-          openssl dgst -sha256 -verify src/goethe/packaging/release_pub.pem -signature registry/registry.json.sig registry/registry.json
+          bash src/goethe/packaging/verify_release_sig.sh src/goethe/packaging/release_pub.pem registry/registry.json.sig registry/registry.json
           for d in site/v1 "site/v/${tag#v}/v1"; do
             cp registry/registry.json registry/registry.json.sig "$d/"
           done

@@ -148,17 +148,11 @@ build_step() {
 }
 
 collect_tests() {
-  # Print the test files of one stage, honoring the stage-1 allow list and --only.
+  # Print the test files of one stage, honoring --only.
   local n="$1" f base
   shopt -s nullglob
-  for f in "${GOETHE_PKG}/tests/stage${n}_"*.py "${GOETHE_PKG}/tests/stage${n}_"*.sh; do
+  for f in "${GOETHE_PKG}/tests/stage${n}_"*.py; do
     base="$(basename "${f}")"
-    if [[ "${n}" == "1" ]]; then
-      case "${base}" in
-        stage1_pyenv.py | stage1_layer.py | stage1_moe.py | stage1_e2e_model.py) ;;
-        *) continue ;;
-      esac
-    fi
     if [[ -n "${ONLY}" && "${base}" != "${ONLY}" && "${f}" != *"${ONLY}"* ]]; then
       continue
     fi
@@ -176,7 +170,6 @@ run_one() {
   out="${GATE_TMP}/out-${base}.txt"
   err="${GATE_TMP}/err-${base}.txt"
   local runner=("${PY}" "${testpath}")
-  if [[ "${testpath}" == *.sh ]]; then runner=(bash "${testpath}"); fi
   start=$(date +%s.%N)
   set +e
   setsid timeout --kill-after=30 "${TEST_TIMEOUT}" "${runner[@]}" >"${out}" 2>"${err}" </dev/null &

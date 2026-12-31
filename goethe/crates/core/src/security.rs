@@ -132,6 +132,18 @@ where
     nginx::apply_locked(home).map_err(|e| format!("{e}; the allowlist is saved and applies when the gateway starts"))
 }
 
+pub(crate) fn first_allowlist(home: &Path) -> Result<(), String> {
+    // A fresh home's first gateway start allows this machine (keys still apply); once the file exists only the DB decides, so a removal stays.
+    let path = home.join("nginx/allowlist.conf");
+    if path.is_file() {
+        return Ok(());
+    }
+    let con = db::open(home).map_err(|e| e.to_string())?;
+    con.execute("INSERT OR IGNORE INTO ip_allowlist (cidr, description) VALUES ('127.0.0.1/32', 'this machine')", [])
+        .map_err(|e| e.to_string())?;
+    nginx::write_private(&path, render_allowlist(&con)?.as_bytes())
+}
+
 fn render_allowlist(con: &Connection) -> Result<String, String> {
     // nginx allow lines for every valid stored entry; invalid legacy rows are skipped with a warning.
     let mut stmt = con
@@ -586,6 +598,20 @@ mod tests {
         assert_eq!(fs::read_to_string(home.join("nginx/allowlist.conf")).unwrap(), "allow 192.0.2.1/32;\n");
         let n: i64 = con.query_row("SELECT COUNT(*) FROM ip_allowlist", [], |r| r.get(0)).unwrap();
         assert_eq!(n, 0, "the DB change is undone too");
+    }
+
+    #[test]
+    fn a_fresh_home_allows_this_machine_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        fs::create_dir_all(home.join("nginx")).unwrap();
+        first_allowlist(home).unwrap();
+        assert!(fs::read_to_string(home.join("nginx/allowlist.conf")).unwrap().contains("allow 127.0.0.1/32;\n"));
+        let con = db::open(home).unwrap();
+        con.execute("DELETE FROM ip_allowlist", []).unwrap();
+        first_allowlist(home).unwrap();
+        let n: i64 = con.query_row("SELECT COUNT(*) FROM ip_allowlist", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 0, "a removed entry stays removed on the next start");
     }
 
     #[test]

@@ -247,11 +247,11 @@ mod tests {
 
     #[test]
     fn a_prebuilt_engine_is_offered_only_on_the_architectures_its_model_lists() {
-        // (runtime, model sm, gpu, runs)
-        for (runtime, sms, gpu, runs) in [("ninfer", &["12.0", "12.1"][..], "12.0", true), ("ninfer", &["12.0", "12.1"], "10.0", false), ("sglang", &["12.0", "12.1"], "10.0", true), ("sglang", &["12.0", "12.1"], "12.1", true)] {
-            let prebuilt = crate::engines::by_id(runtime).unwrap().prebuilt;
-            assert_eq!(model_runs_on(&sm(sms), gpu, prebuilt), runs, "{runtime} on {gpu}");
+        // (prebuilt, model sm, gpu, runs)
+        for (prebuilt, sms, gpu, runs) in [(true, &["12.0", "12.1"][..], "12.0", true), (true, &["12.0", "12.1"], "10.0", false), (false, &["12.0", "12.1"], "10.0", true), (false, &["12.0", "12.1"], "12.1", true)] {
+            assert_eq!(model_runs_on(&sm(sms), gpu, prebuilt), runs, "prebuilt {prebuilt} on {gpu}");
         }
+        assert!(!crate::engines::by_id("sglang").unwrap().prebuilt);
     }
 
     #[test]

@@ -63,9 +63,9 @@ print(reply.choices[0].message.content)
 ## Why Goethe
 
 - **Easy to serve.** Every model you load is served at the same URL; a request picks its model by name.
-- **Kernel packs.** Optimized kernels per model and GPU, checked on the GPU before they ship: today 5 models on RTX 50-series ([coverage](docs/pack-coverage.md)), more added model by model. Every other model runs on SGLang or llama.cpp, chosen for you.
+- **Kernel packs.** Optimized kernels per model and GPU, checked on the GPU before they ship: today on RTX 50-series ([coverage](docs/pack-coverage.md)), more added model by model. Every other model runs on SGLang or llama.cpp, chosen for you.
 - **Engines.** Goethe runs SGLang and llama.cpp and names the engine on every load; goethe-engine is the thin, general serving core we are building in the open for kernel packs.
-- **Private by default.** Nothing reaches the API until you allow it. Keys are stored only as hashes; rate-limit, expire, scope, renew or revoke them at any time.
+- **Private by default.** Only this machine reaches the API until you allow other addresses, and every request needs a key. Keys are stored only as hashes; rate-limit, expire, scope, renew or revoke them at any time.
 - **Measured.** `goethe metrics` shows requests, tokens, time to first token, decode speed and GPU use per model and key, kept on the machine.
 - **Fits your network.** This machine only, a VPN, or a public IP. `goethe api expose` sets it.
 - **Many models, many GPUs.** Run several models side by side, split large models across GPUs, and keep other GPU software running next to Goethe.
@@ -73,37 +73,11 @@ print(reply.choices[0].message.content)
 
 ## Where it runs
 
-| Environment | Examples |
-|---|---|
-| Your own hardware | Workstations and servers with one or more NVIDIA GPUs, including DGX Spark |
-| Cloud GPU virtual machines | AWS, Google Cloud, Azure, Oracle Cloud, Lambda, CoreWeave, Paperspace |
-| GPU containers | RunPod, Vast.ai, and Docker with the NVIDIA Container Toolkit |
-
-Linux on x86_64 or ARM64 (glibc 2.30 or newer, for example Ubuntu 20.04+ or Debian 11+), macOS on Apple Silicon (macOS 14+), or Windows 10/11 via WSL2. Goethe recognizes the cloud provider or container it runs in and shows the address to use from outside.
+Your own workstations and servers, cloud GPU virtual machines, and GPU containers such as RunPod, Vast.ai and Docker: Linux on x86_64 or ARM64 (glibc 2.30 or newer), macOS 14+ on Apple Silicon, or Windows 10/11 via WSL2. See [where it runs](docs/user-guide.md#where-it-runs) and the [software requirements](docs/user-guide.md#software-requirements).
 
 ## GPU and CUDA compatibility
 
-| Architecture | Compute capability | GPUs |
-|---|---|---|
-| Blackwell | 12.0, 12.1 | GeForce RTX 5090, RTX PRO 6000 Blackwell, DGX Spark (GB10) |
-| Blackwell data center | 10.0, 10.3 | B200, GB200, B300, GB300 |
-| Hopper | 9.0 | H100, H200, GH200 |
-| Ada | 8.9 | GeForce RTX 4090, RTX 6000 Ada, L40S, L40, L4 |
-| Ampere | 8.0, 8.6 | A100, A30, A40, A10, RTX A6000, GeForce RTX 3090 |
-
-Older GPUs (Volta, Turing) are not supported. A machine can mix GPU generations; each model runs on GPUs of one generation, and large models can be split across several GPUs.
-
-Goethe ships its own CUDA 13 runtime and compiler, so no CUDA toolkit is needed on the machine. What it needs is the NVIDIA driver:
-
-| NVIDIA driver | CUDA it offers | Goethe runs on |
-|---|---|---|
-| 580 or newer | 13.0 and newer | Every supported GPU |
-| 535 to 579 | 12.2 to 12.9 | Data-center GPUs (A100, H100, H200, B200, L40S, L4 and similar), through NVIDIA's CUDA forward compatibility |
-| Older than 535 | | Not supported; the installer offers to update the driver |
-
-GeForce and TITAN cards need driver 580 or newer. Enough GPU memory for the model is the only other requirement; `goethe models recommend` lists the models that fit.
-
-The llama.cpp build Goethe downloads for GGUF models uses CUDA 12.8 libraries; NVIDIA lists the minimum driver of each CUDA release in its [CUDA compatibility table](https://docs.nvidia.com/cuda/cuda-toolkit-release-notes/index.html). Drivers older than the 580 line above are unverified with Goethe.
+NVIDIA GPUs from Ampere (RTX 3090, A100) to Blackwell (RTX 5090, B200), with NVIDIA driver 580 or newer, or 535 or newer on data-center GPUs. Goethe ships its own CUDA runtime, so no CUDA toolkit is needed. The tables of GPUs and drivers are in the [hardware requirements](docs/user-guide.md#hardware-requirements).
 
 Supported [model families and quantization formats](docs/user-guide.md#supported-models) are in the user guide. GGUF models (single GPU) and GGUF embedding models are served through llama.cpp.
 
@@ -125,7 +99,7 @@ Supported [model families and quantization formats](docs/user-guide.md#supported
 |------|------------|
 | [`goethe/`](goethe/) | Goethe: the `goethe` command, the `goethed` service, the gateway, packaging and the installer |
 | [`docs/`](docs/) | User guide, command reference |
-| [the install script](install.sh) | Builds Goethe from source; the normal install is `goethe.sh/install` above |
+| [`install.sh`](install.sh) | Builds Goethe from source; the normal install is `goethe.sh/install` above |
 | [`AGENTS.md`](AGENTS.md) | Instructions for AI agents |
 
 ## License

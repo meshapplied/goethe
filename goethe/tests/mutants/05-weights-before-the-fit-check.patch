@@ -1,7 +1,7 @@
-diff --git a/goethe/crates/core/src/install.rs b/goethe/crates/core/src/install.rs
+diff --git a/goethe/crates/core/src/install/mod.rs b/goethe/crates/core/src/install/mod.rs
 index 2c55d2d..0e5102b 100644
---- a/goethe/crates/core/src/install.rs
-+++ b/goethe/crates/core/src/install.rs
+--- a/goethe/crates/core/src/install/mod.rs
++++ b/goethe/crates/core/src/install/mod.rs
 @@ -339,7 +339,9 @@ fn install_hub(home: &Path, opts: &InstallOpts) -> Result<Target, String> {
                  (Ok(cfg), Ok(hw)) => {
                      let marlin = pack_marlin_gb(&cfg, &choice.offer.hf_repo, &rev, &files);

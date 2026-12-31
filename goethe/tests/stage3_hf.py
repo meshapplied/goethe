@@ -99,7 +99,7 @@ def main() -> None:
             raise RuntimeError("disk preflight failure still downloaded weights")
         rr_login = run([str(goethe), "login", "--token-stdin"], env=base, timeout=30, input_text="hf_x\n")
         if rr_login.returncode != 2:
-            raise RuntimeError(f"goethe has no login command (tokens go to --hf-token per download): {rr_login}")
+            raise RuntimeError(f"goethe login takes no Hugging Face token (they go to --hf-token): {rr_login}")
     print("stage3_hf ok")
 
 

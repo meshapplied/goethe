@@ -409,3 +409,26 @@ index d29278d497..efc35f2dc2 100644
          return
      # The fused kernel never writes the scale padding, which exists when K % 64 != 0.
      if mlp.down_proj.input_size_per_partition % 64 != 0:
+diff --git a/python/pyproject.toml b/python/pyproject.toml
+--- a/python/pyproject.toml
++++ b/python/pyproject.toml
+@@ -48,3 +48,3 @@
+   "IPython",
+-  "kernels>=0.14.1,<0.15",
++  "kernels==0.19.1",
+   "llguidance>=1.7.6,<2.0.0",
+@@ -67,3 +67,3 @@
+   # The Rust image pipeline (dynamo-multimodal) reproduces Pillow 12.x bicubic.
+-  "pillow<13",
++  "pillow==13.0.0",
+   "prometheus-client>=0.20.0",
+@@ -93,3 +93,3 @@
+   "tml-renderers==0.4.2 ; (sys_platform == 'linux' and (platform_machine == 'x86_64' or platform_machine == 'aarch64')) or (sys_platform == 'darwin' and platform_machine == 'arm64')",
+-  "tokenizers==0.23.2",
++  "tokenizers==0.23.3",
+   "torch==2.14.1",
+@@ -100,3 +100,3 @@
+   "tqdm",
+-  "transformers==5.19.0",
++  "transformers==5.25.0",
+   "uvicorn>=0.51",

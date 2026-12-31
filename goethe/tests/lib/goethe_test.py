@@ -249,11 +249,6 @@ def install_test_signal_handlers() -> None:
     _signal_handlers_installed = True
 
 
-def cleanup_test_procs() -> None:
-    """Stop any Proc instances registered by the current test process."""
-    _atexit_cleanup()
-
-
 atexit.register(_atexit_cleanup)
 
 
@@ -368,14 +363,6 @@ def gpu_flock(indices: Sequence[int] | None = None) -> Iterator[None]:
         yield
     finally:
         release()
-
-
-def require_gpus(n: int) -> list[int]:
-    """Require at least n test GPUs or skip."""
-    gpus = test_gpus()
-    if len(gpus) < n:
-        raise Skip(f"need {n} GPUs in GOETHE_TEST_GPUS, have {len(gpus)}")
-    return gpus
 
 
 def run(
@@ -815,13 +802,6 @@ def temp_home(
                 os.environ[key] = val
         _temp_homes_active.discard(td)
         _teardown_home(td, strict=ok)
-
-
-@contextmanager
-def install_temp_home(stub_python: bool = True, real_python: Path | None = None) -> Iterator[Path]:
-    """Temp GOETHE_HOME for install smoke tests, scoped to the gate run id."""
-    with temp_home(stub_python=stub_python, real_python=real_python, tag="install") as home:
-        yield home
 
 
 def write_card(

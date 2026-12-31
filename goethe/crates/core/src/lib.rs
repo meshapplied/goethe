@@ -43,6 +43,7 @@ pub mod safetensors;
 pub mod sglang_infer;
 pub mod sglang_validate;
 pub mod nginx;
+pub mod receipt;
 pub mod netif;
 pub mod keys_menu;
 pub mod menu;
