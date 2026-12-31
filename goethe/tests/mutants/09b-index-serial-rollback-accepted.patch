@@ -1,14 +1,20 @@
 diff --git a/goethe/crates/core/src/packs.rs b/goethe/crates/core/src/packs.rs
-index 2315dab..bd19f3d 100644
 --- a/goethe/crates/core/src/packs.rs
 +++ b/goethe/crates/core/src/packs.rs
-@@ -598,7 +598,8 @@ fn serial_path(home: &Path) -> PathBuf {
+@@ -648,13 +648,9 @@
+     home.join("packs").join("serial")
  }
  
- pub fn last_serial(home: &Path) -> u64 {
--    std::fs::read_to_string(serial_path(home)).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0)
+ pub(crate) fn last_serial(home: &Path) -> Result<u64, String> {
+     // A missing file starts at zero and a damaged or unreadable serial is reported.
+-    let path = serial_path(home);
+-    match std::fs::read_to_string(&path) {
+-        Ok(s) => s.trim().parse().map_err(|e| format!("{}: invalid kernel pack index serial: {e}", path.display())),
+-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(0),
+-        Err(e) => Err(format!("{}: {e}", path.display())),
+-    }
 +    let _ = home;
-+    0
++    Ok(0)
  }
  
  pub(crate) fn accepted_serial(code: i32, serial: Option<u64>, last: u64) -> Result<u64, String> {

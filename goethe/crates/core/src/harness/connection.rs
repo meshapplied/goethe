@@ -1,7 +1,7 @@
 // Persistent harness connect, disconnect, and recovery operations.
 
 use super::{
-    config, env_path, files, parse_semver, probe, probe_version, state, ConnectOutcome,
+    config, env_path_with, files, parse_semver, probe, probe_version, state, ConnectOutcome,
     ConnectionRecord, DisconnectOutcome, Harness, SkippedModel,
 };
 use crate::launch::{self, Served};
@@ -9,6 +9,7 @@ use crate::security;
 use files::Snapshot;
 use rusqlite::Connection;
 use state::{load_state, save_state, State};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 fn select_models(
@@ -99,7 +100,7 @@ pub fn connect(
     let version = probe_version(h)?;
     let endpoint = probe::local_endpoint(goethe_home)?;
     let served = launch::loaded_for_harness(goethe_home);
-    connect_with(
+    connect_with_env(
         goethe_home,
         user_home,
         h,
@@ -108,9 +109,11 @@ pub fn connect(
         endpoint,
         served,
         true,
+        &|name| std::env::var_os(name),
     )
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn connect_with(
     goethe_home: &Path,
@@ -122,16 +125,42 @@ pub(super) fn connect_with(
     served: Vec<Served>,
     verify: bool,
 ) -> Result<ConnectOutcome, String> {
+    connect_with_env(
+        goethe_home,
+        user_home,
+        h,
+        requested,
+        version,
+        endpoint,
+        served,
+        verify,
+        &|_| None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn connect_with_env(
+    goethe_home: &Path,
+    user_home: &Path,
+    h: Harness,
+    requested: Option<&[String]>,
+    version: String,
+    endpoint: String,
+    served: Vec<Served>,
+    verify: bool,
+    env: &dyn Fn(&str) -> Option<OsString>,
+) -> Result<ConnectOutcome, String> {
     // The complete adapter edits are prepared and validated before the scoped credential is created.
     let version = probe::supported_version(h, &version)?;
     probe::validate_endpoint(&endpoint)?;
-    let cfg_path = std::path::absolute(h.config_path(user_home)).map_err(|e| e.to_string())?;
-    let cred_path =
-        std::path::absolute(h.cred_path(goethe_home, user_home)).map_err(|e| e.to_string())?;
+    let cfg_path =
+        std::path::absolute(h.config_path_with(user_home, env)).map_err(|e| e.to_string())?;
+    let cred_path = std::path::absolute(h.cred_path_with(goethe_home, user_home, env))
+        .map_err(|e| e.to_string())?;
     if cfg_path.to_str().is_none() || cred_path.to_str().is_none() {
         return Err("harness config and credential paths must be UTF-8".into());
     }
-    if h == Harness::Hermes && std::env::var_os(h.env_var()).is_some() {
+    if h == Harness::Hermes && env(h.env_var()).is_some() {
         return Err(format!("{} is already set in the environment", h.env_var()));
     }
     let _lock = files::lock(goethe_home)?;
@@ -184,7 +213,7 @@ pub(super) fn connect_with(
 
     let cfg = Snapshot::read(&cfg_path)?;
     let cred = Snapshot::read(&cred_path)?;
-    check_companion_config(h, user_home, &cfg_path)?;
+    check_companion_config(h, user_home, &cfg_path, env)?;
     let empty = config::Entries::new();
     let owned = previous.as_ref().map(|r| &r.entries).unwrap_or(&empty);
     let version_tuple = parse_semver(&version).unwrap();
@@ -349,17 +378,22 @@ fn recover_pending(
     Ok(false)
 }
 
-fn check_companion_config(h: Harness, user_home: &Path, config_path: &Path) -> Result<(), String> {
+fn check_companion_config(
+    h: Harness,
+    user_home: &Path,
+    config_path: &Path,
+    env: &dyn Fn(&str) -> Option<OsString>,
+) -> Result<(), String> {
     // A competing provider in OpenCode's other merged global file is left untouched.
     if h == Harness::OpenCode {
-        if let Ok(inline) = std::env::var("OPENCODE_CONFIG_CONTENT") {
+        if let Some(inline) = env("OPENCODE_CONFIG_CONTENT").and_then(|v| v.into_string().ok()) {
             if !config::entries(h, &inline)?.is_empty() {
                 return Err("Goethe provider already exists in OPENCODE_CONFIG_CONTENT".into());
             }
         }
     }
-    if h == Harness::OpenCode && env_path("OPENCODE_CONFIG").is_none() {
-        let primary = h.config_path(user_home);
+    if h == Harness::OpenCode && env_path_with(env, "OPENCODE_CONFIG").is_none() {
+        let primary = h.config_path_with(user_home, env);
         let companion = if primary.extension().is_some_and(|ext| ext == "jsonc") {
             "json"
         } else {

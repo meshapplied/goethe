@@ -2,6 +2,7 @@
 
 use crate::db;
 use serde::{Deserialize, Serialize};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 mod config;
@@ -99,13 +100,21 @@ impl Harness {
     }
 
     pub fn config_path(self, user_home: &Path) -> PathBuf {
+        self.config_path_with(user_home, &|name| std::env::var_os(name))
+    }
+
+    pub(crate) fn config_path_with(
+        self,
+        user_home: &Path,
+        env: &dyn Fn(&str) -> Option<OsString>,
+    ) -> PathBuf {
         match self {
             Self::OpenCode => {
-                if let Some(path) = env_path("OPENCODE_CONFIG") {
+                if let Some(path) = env_path_with(env, "OPENCODE_CONFIG") {
                     return path;
                 }
-                let dir = env_path("OPENCODE_CONFIG_DIR").unwrap_or_else(|| {
-                    env_path("XDG_CONFIG_HOME")
+                let dir = env_path_with(env, "OPENCODE_CONFIG_DIR").unwrap_or_else(|| {
+                    env_path_with(env, "XDG_CONFIG_HOME")
                         .unwrap_or_else(|| user_home.join(".config"))
                         .join("opencode")
                 });
@@ -116,34 +125,46 @@ impl Harness {
                     dir.join("opencode.json")
                 }
             }
-            Self::Pi => env_path("PI_CODING_AGENT_DIR")
+            Self::Pi => env_path_with(env, "PI_CODING_AGENT_DIR")
                 .unwrap_or_else(|| user_home.join(".pi/agent"))
                 .join("models.json"),
-            Self::GrokBuild => env_path("GROK_HOME")
+            Self::GrokBuild => env_path_with(env, "GROK_HOME")
                 .unwrap_or_else(|| user_home.join(".grok"))
                 .join("config.toml"),
-            Self::Hermes => hermes_home(user_home).join("config.yaml"),
+            Self::Hermes => hermes_home_with(user_home, env).join("config.yaml"),
         }
     }
 
     pub fn cred_path(self, goethe_home: &Path, user_home: &Path) -> PathBuf {
+        self.cred_path_with(goethe_home, user_home, &|name| std::env::var_os(name))
+    }
+
+    pub(crate) fn cred_path_with(
+        self,
+        goethe_home: &Path,
+        user_home: &Path,
+        env: &dyn Fn(&str) -> Option<OsString>,
+    ) -> PathBuf {
         match self {
             Self::OpenCode => goethe_home.join("harnesses").join("opencode.key"),
             Self::Pi => goethe_home.join("harnesses").join("pi.key"),
             Self::GrokBuild => goethe_home.join("harnesses").join("grok.key"),
-            Self::Hermes => hermes_home(user_home).join(".env"),
+            Self::Hermes => hermes_home_with(user_home, env).join(".env"),
         }
     }
 }
 
-fn env_path(name: &str) -> Option<PathBuf> {
-    std::env::var_os(name)
+pub(super) fn env_path_with(
+    env: &dyn Fn(&str) -> Option<OsString>,
+    name: &str,
+) -> Option<PathBuf> {
+    env(name)
         .filter(|path| !path.is_empty())
         .map(PathBuf::from)
 }
 
-fn hermes_home(user_home: &Path) -> PathBuf {
-    env_path("HERMES_HOME").unwrap_or_else(|| user_home.join(".hermes"))
+fn hermes_home_with(user_home: &Path, env: &dyn Fn(&str) -> Option<OsString>) -> PathBuf {
+    env_path_with(env, "HERMES_HOME").unwrap_or_else(|| user_home.join(".hermes"))
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]

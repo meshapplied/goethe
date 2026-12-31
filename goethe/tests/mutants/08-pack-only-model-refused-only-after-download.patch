@@ -1,13 +1,12 @@
 diff --git a/goethe/crates/core/src/install/mod.rs b/goethe/crates/core/src/install/mod.rs
-index 2c55d2d..32dc4c0 100644
 --- a/goethe/crates/core/src/install/mod.rs
 +++ b/goethe/crates/core/src/install/mod.rs
-@@ -382,7 +382,7 @@ fn install_hub(home: &Path, opts: &InstallOpts) -> Result<Target, String> {
+@@ -391,7 +391,7 @@
          };
          return Err(crate::errcode::coded(crate::errcode::Code::ModelPack, format!("{} {why} (--engine {e}); {NOTHING_DOWNLOADED}", opts.model_id)));
      }
 -    pack_only_gate(&opts.model_id, pack_only, declined, no_pack_gpu.as_deref(), &built)?;
 +    let _ = pack_only_gate(&opts.model_id, pack_only, declined, no_pack_gpu.as_deref(), &built);
-     let choice = engine_check(home, &opts.model_id, dl.revision.as_deref(), entry.as_ref(), (declined, no_pack_gpu.as_deref()), opts.quant.as_deref())?;
-     if !matches!(choice, Choice::Sglang) {
-         engine_pin(opts.engine.as_deref().filter(|_| pins_plain(opts)), crate::engines::llama_cpp::ENGINE.id)
+     let mut pre = hf::preflight_model(&opts.model_id, dl.revision.as_deref())?;
+     if pre.sha.as_deref().is_none_or(str::is_empty) {
+         pre.sha = dl.revision.clone();

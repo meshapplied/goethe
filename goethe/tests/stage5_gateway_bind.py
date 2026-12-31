@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import ipaddress
+import json
 import re
 import socket
 import time
@@ -40,7 +42,7 @@ def _listen(conf: Path) -> list[str]:
     """The listen addresses of the rendered gateway include."""
     if not conf.is_file():
         return []
-    return re.findall(r"^\s*listen\s+(\S+)", conf.read_text(encoding="utf-8"), flags=re.M)
+    return re.findall(r"^\s*listen\s+([^\s;]+)", conf.read_text(encoding="utf-8"), flags=re.M)
 
 
 def _master(home: Path) -> int:
@@ -53,7 +55,18 @@ def _master(home: Path) -> int:
 
 
 def _answers(addr: str, port: int) -> bool:
-    """Whether the gateway answers on addr, by plain HTTP (a loopback bind) or TLS (any other bind)."""
+    """A healthy Goethe response is required over the configured transport."""
+    scheme = "http" if ipaddress.ip_address(addr).is_loopback else "https"
+    status, body = http_get(f"{scheme}://{addr}:{port}/health", timeout=3)
+    try:
+        data = json.loads(body)
+    except (ValueError, UnicodeError):
+        return False
+    return status == 200 and isinstance(data, dict) and data.get("status") == "ok"
+
+
+def _reachable(addr: str, port: int) -> bool:
+    """Any response is evidence that a supposedly closed listener is still reachable."""
     return any(http_get(f"{scheme}://{addr}:{port}/health", timeout=3)[0] != 0 for scheme in ("http", "https"))
 
 
@@ -65,14 +78,19 @@ class Bind:
         self.port = test_public_port(home)
         self.conf = home / "nginx" / "goethe_gateway.conf"
 
-    def move(self, addr: str, restart: bool) -> float:
+    def move(
+        self, addr: str, restart: bool, cmd_args: list[str] | None = None, expect_listen: list[str] | None = None
+    ) -> float:
         """Bind addr; a wildcard change must restart the master, others must hot-reload it; returns answer delay."""
         before = _master(self.home)
         t0 = time.time()
-        rr = run([self.goethe, "api", "expose", addr], env=self.env, timeout=60)
+        rr = run([self.goethe, "api", "expose", *(cmd_args or [addr])], env=self.env, timeout=60)
         if rr.returncode != 0:
             raise RuntimeError(f"gateway bind {addr} failed (exit {rr.returncode}): {rr.stderr[-300:]}")
-        if not wait_until(lambda: self.listen() == [f"{addr}:{self.port}"], timeout=15):
+        loop = f"127.0.0.1:{self.port}"
+        default_listen = [loop] if addr == "127.0.0.1" else [f"{addr}:{self.port}", loop]
+        want_listen = expect_listen or default_listen
+        if not wait_until(lambda: self.listen() == want_listen, timeout=15):
             raise RuntimeError(f"bind {addr} did not re-render the listen address: {self.listen()}")
         probe = "127.0.0.1" if addr == "0.0.0.0" else addr
         if not wait_until(lambda: _answers(probe, self.port), timeout=10, interval=0.2):
@@ -106,19 +124,34 @@ def main() -> None:
         try:
             if not wait_until(lambda: _answers("127.0.0.1", gw.port), timeout=20):
                 raise RuntimeError(f"gateway did not answer on loopback: {gw.listen()}")
-            if gw.listen() != [f"127.0.0.1:{gw.port}"] or (ip and _answers(ip, gw.port)):
+            if gw.listen() != [f"127.0.0.1:{gw.port}"] or (ip and _reachable(ip, gw.port)):
                 raise RuntimeError(f"the default gateway must listen on loopback only: {gw.listen()}")
-            delays.append(gw.move("0.0.0.0", restart=True))
+            master = _master(home)
+            bare_zero = run([goethe, "api", "expose", "0.0.0.0"], env=gw.env)
+            if bare_zero.returncode == 0:
+                raise RuntimeError(f"bare 0.0.0.0 bind must be refused: {bare_zero.stdout!r}")
+            if not master or _master(home) != master or gw.listen() != [f"127.0.0.1:{gw.port}"]:
+                raise RuntimeError("rejected wildcard bind changed the nginx master or listener")
+            gw.status_shows("127.0.0.1")
+            if not _answers("127.0.0.1", gw.port) or (ip and _reachable(ip, gw.port)):
+                raise RuntimeError("rejected wildcard bind changed gateway reachability")
+            allow_args = ["public", "--allow", "127.0.0.1/32", "--yes"]
+            if ip:
+                allow_args = ["public", "--allow", f"127.0.0.1/32,{ip}/32", "--yes"]
+            pub_listen = [f"0.0.0.0:{gw.port}", f"127.0.0.1:{gw.port}"]
+            delays.append(gw.move("0.0.0.0", restart=True, cmd_args=allow_args, expect_listen=pub_listen))
             if ip and not wait_until(lambda: _answers(ip, gw.port), timeout=10):
                 raise RuntimeError(f"after bind 0.0.0.0 nothing answers on {ip}:{gw.port}")
             gw.status_shows("0.0.0.0")
             delays.append(gw.move("127.0.0.1", restart=True))
-            if ip and not wait_until(lambda: not _answers(ip, gw.port), timeout=10):
+            if ip and not wait_until(lambda: not _reachable(ip, gw.port), timeout=10):
                 raise RuntimeError(f"after bind 127.0.0.1 the gateway still answers on {ip}:{gw.port}")
             delays.append(gw.move("127.0.0.2", restart=False))
-            if not wait_until(lambda: not _answers("127.0.0.1", gw.port), timeout=10):
-                raise RuntimeError("after bind 127.0.0.2 the gateway still answers on 127.0.0.1")
+            if not wait_until(lambda: _answers("127.0.0.2", gw.port), timeout=10):
+                raise RuntimeError("after bind 127.0.0.2 the gateway does not answer on 127.0.0.2")
             delays.append(gw.move("127.0.0.1", restart=False))
+            if not wait_until(lambda: not _reachable("127.0.0.2", gw.port), timeout=10):
+                raise RuntimeError("after bind 127.0.0.1 the gateway still answers on 127.0.0.2")
             refused = run([goethe, "api", "expose", "192.0.2.1"], env=gw.env)
             if refused.returncode == 0 or "not an address of this host" not in refused.stderr + refused.stdout:
                 raise RuntimeError(f"a non-local bind must be refused: exit {refused.returncode} {refused.stderr!r}")
