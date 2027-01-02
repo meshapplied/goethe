@@ -3073,4 +3073,107 @@ data: {\"error\":{\"message\":\"context too long\",\"type\":\"BadRequestError\",
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }
+
+    #[tokio::test]
+    async fn local_trace_recording_honors_off_all_selected_key_and_off_again() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let sse = b"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hi\"}}]}
+
+data: {\"choices\":[],\"usage\":{\"prompt_tokens\":7,\"completion_tokens\":2}}
+
+data: [DONE]
+
+";
+            while let Ok((stream, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let svc = service_fn(move |_req: Request<Incoming>| async move {
+                        Ok::<_, std::convert::Infallible>(
+                            Response::builder()
+                                .header(CONTENT_TYPE, "text/event-stream")
+                                .body(Full::new(Bytes::from_static(sse)))
+                                .unwrap(),
+                        )
+                    });
+                    let _ = http1::Builder::new().serve_connection(TokioIo::new(stream), svc).await;
+                });
+            }
+        });
+
+        for label in ["fresh", "upgraded"] {
+            let dir = tempfile_dir(&format!("trace-scope-{label}"));
+            let con = db::open(&dir).unwrap();
+            con.execute_batch(&format!(
+                "INSERT INTO loaded_instances (instance_id, model_id, pid, pgid, internal_port, gpu_indices, allocated_vram_gb_per_gpu, mem_fraction_static, ctx_len, max_conc, status)
+                 VALUES ('i-1', 'org/routed', 1, 1, {port}, '0', 1, 0.8, 4096, 8, 'RUNNING');"
+            ))
+            .unwrap();
+            let key_a = security::create_key(&dir, "selected-key", None, None, None, false).unwrap();
+            let key_b = security::create_key(&dir, "other-key", None, None, None, false).unwrap();
+            if label == "upgraded" {
+                con.execute("DELETE FROM goethe_settings WHERE key = 'trace'", []).unwrap();
+            }
+            let m = test_mux_at(&dir);
+            let trace_dir = dir.join("trace-out");
+            let count_sessions = || -> usize {
+                let mut n = 0;
+                let mut stack = vec![trace_dir.clone()];
+                while let Some(d) = stack.pop() {
+                    let Ok(entries) = std::fs::read_dir(&d) else { continue };
+                    for e in entries.flatten() {
+                        let p = e.path();
+                        if p.is_dir() {
+                            stack.push(p);
+                        } else if p.file_name().is_some_and(|f| f.to_string_lossy().ends_with(".jsonl.gz")) {
+                            n += 1;
+                        }
+                    }
+                }
+                n
+            };
+            let send_prompt = |key: &str, prompt: &str| {
+                let req = Request::post("http://node/v1/chat/completions")
+                    .header(AUTHORIZATION, format!("Bearer {key}"))
+                    .body(Full::new(Bytes::from(format!(
+                        r#"{{"model":"org/routed","stream":true,"messages":[{{"role":"user","content":"{prompt}"}}]}}"#
+                    ))))
+                    .unwrap();
+                async move {
+                    let resp = direct(m, req).await;
+                    assert_eq!(resp.status(), StatusCode::OK);
+                    let _ = resp.into_body().collect().await.unwrap();
+                }
+            };
+
+            send_prompt(&key_a.1, "p-off-1").await;
+            trace::flush(Duration::from_secs(2));
+            assert_eq!(count_sessions(), 0, "{label}: off records nothing");
+
+            trace::set(&dir, Some(true), &[], true, Some(trace_dir.to_str().unwrap()), None).unwrap();
+            send_prompt(&key_a.1, "p-all-a").await;
+            send_prompt(&key_b.1, "p-all-b").await;
+            trace::flush(Duration::from_secs(2));
+            let after_all = count_sessions();
+            assert!(after_all >= 2, "{label}: all keys recorded both sessions, got {after_all}");
+
+            trace::set(&dir, Some(false), &[], false, None, None).unwrap();
+            trace::set(&dir, Some(false), std::slice::from_ref(&key_b.0), false, None, None).unwrap();
+            trace::set(&dir, Some(true), std::slice::from_ref(&key_a.0), false, None, None).unwrap();
+            send_prompt(&key_b.1, "p-excluded-b").await;
+            trace::flush(Duration::from_secs(2));
+            assert_eq!(count_sessions(), after_all, "{label}: excluded key produces no new session");
+
+            send_prompt(&key_a.1, "p-selected-a").await;
+            trace::flush(Duration::from_secs(2));
+            let after_selected = count_sessions();
+            assert!(after_selected > after_all, "{label}: selected key recorded");
+
+            trace::set(&dir, Some(false), &[], false, None, None).unwrap();
+            send_prompt(&key_a.1, "p-off-again-a").await;
+            send_prompt(&key_b.1, "p-off-again-b").await;
+            trace::flush(Duration::from_secs(2));
+            assert_eq!(count_sessions(), after_selected, "{label}: disabling prevents new writes");
+        }
+    }
 }

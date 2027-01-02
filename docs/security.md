@@ -9,11 +9,23 @@ Goethe serves models on the node. Choose the API endpoint based on which systems
 | Default local API (`http://127.0.0.1:8443/v1`) | Default on every node | Loopback HTTP. The client and node gateway handle the request on the same host. |
 | Direct node HTTPS | Supported on any node (`goethe api expose`, `goethe api share`) | TLS ends at the node gateway for network addresses, including the node's time-limited public share. Verify the node's certificate with the client. |
 | Layer 4 passthrough | Optional separate SNI edge; not deployed on hosted `*.api.goethe.sh` | The optional SNI edge relays encrypted traffic by hostname. TLS ends on the node. Confirm that the deployment actually provides it before relying on this path. |
-| Hosted Layer 7 workspace router | Optional hosted service (`<slug>.api.goethe.sh` or verified custom domain) | Client TLS ends at `goethe-server`. It processes the request body and forwards the client's API key and request to a node over the node's outbound TLS connection. The node checks the key and serves the request. The router can read prompts, replies, and credentials in transit. Its request records contain metadata only. |
+| Hosted Layer 7 workspace router | Optional hosted service (`<slug>.api.goethe.sh` or verified custom domain) | Client TLS ends at `goethe-server`. It processes the request body and forwards the client's API key and request to a node over the node's outbound TLS connection. The node checks the key and serves the request. The router processes prompts, replies, and credentials in memory in transit, never records inference content, and has no setting to enable content recording. Its request records contain metadata only. |
 
 Application-layer sealing is separate from inference transport. When a node is linked to a workspace with workspace encryption configured, selected private console fields (such as hostname, network addresses, gateway URLs, GPU identifiers, and key labels) and confidential arguments and results on supported remote command paths are sealed to the workspace key. Readable health, usage aggregates, allowlisted error codes, and hosted Layer 7 inference traffic are not covered by workspace encryption. See [command verification](../goethe/crates/proto/src/command.rs) and [heartbeat fields](../goethe/crates/core/src/snapshot.rs).
 
 The default on-node path remains available without the console or the hosted router. Attached engines are additional destinations: an owner who attaches a private-network engine sends inference requests to that engine. See the [API and attach commands](cli.md).
+
+## Deployment models
+
+- **Hosted service (standard users).** MeshApplied operates the console and hosted Layer 7 router (`*.api.goethe.sh`). Direct node requests bypass the hosted router. Hosted Layer 7 terminates TLS and processes prompts, replies, and credentials in memory, stores request metadata only, never records inference content, and provides no setting to enable content recording. Local traces and in-session learning are off by default on every node and are stored only on that node if the node owner enables them.
+- **Self-hosted enterprise deployment.** The customer operates the nodes, `goethe-server`, console, and storage on its own premises or cloud account. When inference stays on customer infrastructure, MeshApplied has no access to prompts or replies; the customer's own Layer 7 router processes them in transit. Optional server-side recording on self-hosted `goethe-server` (off by default, administrator-only, for customer post-training in customer-controlled storage) is planned and remains disabled on hosted deployments.
+
+## Release and dev differences
+
+Goethe `0.4.3` is the latest published release. Several security features exist on `dev` and are not yet in `0.4.3`:
+
+- **Error reporting payload:** `0.4.3` uploads scrubbed free-text error detail alongside each error code. `dev` restricts uploads to error codes plus allowlisted metadata only, keeping free-text diagnostics in local `GOETHE_HOME/errors.log`.
+- **Read-only security diagnostics:** `goethe doctor --security` (and `--json`), including local tracing scope and learning status, is on `dev` and not in `0.4.3`.
 
 ## Data flows and retention
 

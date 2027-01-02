@@ -89,6 +89,8 @@ pub fn security_checks(home: &Path, probe: &SecurityProbe) -> Vec<Check> {
         check_allowlist(&db, exposed),
         check_api_keys(&db, probe.now_unix),
         check_reporting(home),
+        check_traces(home, &db),
+        check_learning(home, &db),
         check_credential_perms(&probe.credential_files),
         check_daemon_privilege(probe.daemon_uid),
         check_ld_library_path(probe.ld_library_path_set),
@@ -345,6 +347,133 @@ fn check_reporting(home: &Path) -> Check {
     item("reporting", "OK", format!("{mode}; node {link}"))
 }
 
+enum SettingState<T> {
+    Missing,
+    Value(T),
+    Unknown(&'static str),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PriorData {
+    None,
+    Present,
+    Unknown,
+}
+
+fn read_setting_json<T: serde::de::DeserializeOwned>(db: &DbState, key: &str) -> SettingState<T> {
+    let con = match db {
+        DbState::Missing => return SettingState::Missing,
+        DbState::Error => return SettingState::Unknown("state.db is unreadable"),
+        DbState::Open(c) => c,
+    };
+    match crate::db::setting_result(con, key) {
+        Ok(None) => SettingState::Missing,
+        Ok(Some(raw)) => match serde_json::from_str::<T>(&raw) {
+            Ok(v) => SettingState::Value(v),
+            Err(_) => SettingState::Unknown("setting JSON is unreadable"),
+        },
+        Err(_) => SettingState::Unknown("goethe_settings table is unreadable"),
+    }
+}
+
+fn dir_has_suffix(dir: &Path, suffix: &str, max_depth: usize) -> PriorData {
+    let mut stack = vec![(dir.to_path_buf(), 0usize)];
+    let mut saw_error = false;
+    while let Some((path, depth)) = stack.pop() {
+        let entries = match fs::read_dir(&path) {
+            Ok(it) => it,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => {
+                saw_error = true;
+                continue;
+            }
+        };
+        for entry in entries {
+            let Ok(entry) = entry else {
+                saw_error = true;
+                continue;
+            };
+            let Ok(ft) = entry.file_type() else {
+                saw_error = true;
+                continue;
+            };
+            if ft.is_symlink() {
+                continue;
+            }
+            if ft.is_file() {
+                if entry.file_name().to_string_lossy().ends_with(suffix) {
+                    return PriorData::Present;
+                }
+            } else if ft.is_dir() && depth < max_depth {
+                stack.push((entry.path(), depth + 1));
+            }
+        }
+    }
+    if saw_error { PriorData::Unknown } else { PriorData::None }
+}
+
+fn prior_label(active: bool, prior: PriorData) -> (&'static str, &'static str) {
+    match prior {
+        PriorData::None => ("OK", "prior data none"),
+        PriorData::Present if active => ("OK", "prior data present"),
+        PriorData::Present => ("OK", "prior data may remain"),
+        PriorData::Unknown => ("WARN", "prior data unknown (folder unreadable)"),
+    }
+}
+
+fn check_traces(home: &Path, db: &DbState) -> Check {
+    let cfg = match read_setting_json::<crate::trace::TraceConfig>(db, "trace") {
+        SettingState::Missing => crate::trace::TraceConfig::default(),
+        SettingState::Value(c) => c,
+        SettingState::Unknown(why) => {
+            return item("traces", "FAIL", format!("unknown ({why}); new recording unknown; prior data unknown"));
+        }
+    };
+    let dir = cfg.dir(home);
+    let prior = dir_has_suffix(&dir, ".jsonl.gz", 3);
+    let (status, prior_text) = prior_label(cfg.on(), prior);
+    if !cfg.on() {
+        let detail = if cfg.stopped.is_some() {
+            "disabled (stopped at size limit); new recording inactive"
+        } else {
+            "disabled; new recording inactive"
+        };
+        return item("traces", status, format!("{detail}; {prior_text}"));
+    }
+    let scope = if cfg.all_keys && cfg.except.is_empty() {
+        "all keys".to_string()
+    } else if cfg.all_keys {
+        format!("all keys except {} excluded", cfg.except.len())
+    } else {
+        format!("{} selected key(s)", cfg.keys.len())
+    };
+    let location = if cfg.dir.is_some() { "custom folder" } else { "default folder" };
+    item("traces", status, format!("enabled (scope: {scope}, {location}); new recording active; {prior_text}"))
+}
+
+fn check_learning(home: &Path, db: &DbState) -> Check {
+    let cfg = match read_setting_json::<crate::learn::LearnConfig>(db, "learn") {
+        SettingState::Missing => crate::learn::LearnConfig::default(),
+        SettingState::Value(c) => c,
+        SettingState::Unknown(why) => {
+            return item("learning", "FAIL", format!("unknown ({why}); new recording unknown; prior data unknown"));
+        }
+    };
+    let prior = dir_has_suffix(&home.join("learn").join("sessions"), ".json", 1);
+    let (status, prior_text) = prior_label(cfg.on(), prior);
+    if !cfg.on() {
+        return item("learning", status, format!("disabled; new recording inactive; {prior_text}"));
+    }
+    let scope = if cfg.all && cfg.except.is_empty() {
+        "all models".to_string()
+    } else if cfg.all {
+        format!("all models except {} excluded", cfg.except.len())
+    } else {
+        format!("{} selected model(s)", cfg.models.len())
+    };
+    item("learning", status, format!("enabled (scope: {scope}); new recording active; {prior_text}"))
+}
+
 fn check_credential_perms(files: &[(String, PathBuf)]) -> Check {
     let mut loose = Vec::new();
     let mut checked = 0usize;
@@ -536,7 +665,51 @@ echo '{"serial":16,"expires":"2027-02-27T00:00:00Z"}'
         assert_eq!(by("listener").status, "FAIL");
         assert_eq!(by("allowlist").status, "FAIL");
         assert_eq!(by("api_keys").status, "FAIL");
+        assert_eq!(by("traces").status, "FAIL");
+        assert!(by("traces").hint.contains("unknown"), "{}", by("traces").hint);
+        assert_eq!(by("learning").status, "FAIL");
+        assert!(by("learning").hint.contains("unknown"), "{}", by("learning").hint);
         assert_eq!(by("pack_index").status, "WARN");
         assert!(by("pack_index").hint.contains("unverified"), "{}", by("pack_index").hint);
+    }
+
+    #[test]
+    fn traces_and_learning_cover_all_scopes_stopped_upgrade_and_unreadable_dir() {
+        let h = tempfile::tempdir().unwrap();
+        let con = crate::db::open(h.path()).unwrap();
+        let probe = SecurityProbe {
+            now_unix: 1_800_000_000,
+            daemon_uid: Some(1000),
+            ld_library_path_set: Some(false),
+            credential_files: Vec::new(),
+            interface_ip: |_| None,
+            pack_index: Box::new(|_| PackIndexState::Unavailable),
+        };
+        let get = |name: &str| {
+            security_checks(h.path(), &probe).into_iter().find(|c| c.name == name).unwrap()
+        };
+
+        assert_eq!(get("traces").status, "OK");
+        assert!(get("traces").hint.contains("disabled; new recording inactive; prior data none"));
+        assert_eq!(get("learning").status, "OK");
+        assert!(get("learning").hint.contains("disabled; new recording inactive; prior data none"));
+
+        crate::db::set_setting(&con, "trace", r#"{"enabled":true,"all_keys":true,"except":["k1","k2"]}"#).unwrap();
+        crate::db::set_setting(&con, "learn", r#"{"all":true,"except":["org/m1"]}"#).unwrap();
+        let t = get("traces");
+        assert!(t.hint.contains("all keys except 2 excluded") && !t.hint.contains("k1"), "{}", t.hint);
+        let l = get("learning");
+        assert!(l.hint.contains("all models except 1 excluded") && !l.hint.contains("org/m1"), "{}", l.hint);
+
+        crate::db::set_setting(&con, "trace", r#"{"enabled":false,"all_keys":true,"stopped":"limit reached"}"#).unwrap();
+        assert!(get("traces").hint.contains("stopped at size limit"));
+
+        let locked = h.path().join("traces");
+        fs::create_dir_all(&locked).unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        let t_locked = get("traces");
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(t_locked.status, "WARN", "{}", t_locked.hint);
+        assert!(t_locked.hint.contains("prior data unknown"), "{}", t_locked.hint);
     }
 }

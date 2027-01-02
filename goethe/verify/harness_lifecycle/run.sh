@@ -5,8 +5,8 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TMP="$(mktemp -d)"
 trap 'rm -rf "${TMP}"' EXIT
 JAR="${TMP}/tla2tools.jar"
-ASSET=975008454
-WANT_SHA="649f217632db06cd5ae2f6e4fc82a0ea0872e6471f7b6b59fe19a3e02db5abdf"
+ASSET=978605354
+WANT_SHA="31fe0a81bb10c68f42b1a3fbfb9b3134122e866bfe6191869291b4d41a55191c"
 if [[ -n "${TLA2TOOLS_JAR:-}" ]]; then
   cp -- "${TLA2TOOLS_JAR}" "${JAR}"
 else

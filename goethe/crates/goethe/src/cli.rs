@@ -292,7 +292,7 @@ Revokes the harness's scoped API key, removes only Goethe-owned entries from the
         #[arg(
             long,
             conflicts_with_all = ["fix", "model", "report", "snapshot", "explain", "deep", "public", "hardware"],
-            help = "Run read-only security checks (exposure, TLS, allowlist, key scope/expiry, reporting, credential permissions, daemon user, LD_LIBRARY_PATH, pack index)."
+            help = "Run read-only security checks (exposure, TLS, allowlist, key scope/expiry, reporting, local traces, learning, credential permissions, daemon user, LD_LIBRARY_PATH, pack index)."
         )]
         security: bool,
     },
