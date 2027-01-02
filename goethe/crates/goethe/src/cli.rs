@@ -471,6 +471,15 @@ pub(crate) enum RemoteCommands {
     Status,
     #[command(add = CmdMeta::read(), about = "The passkeys this node trusts: list, add one from a pairing string, or remove one.")]
     Trust(TrustArgs),
+    #[command(add = CmdMeta::change().says(&["offboard"]), about = "Preview removing a member's console access on this node; --apply removes it.")]
+    Offboard {
+        #[arg(value_name = "USER_ID", help = "The member's user id, as goethe remote status shows it.")]
+        user_id: String,
+        #[arg(long = "revoke", value_name = "KEY_ID", help = "Also revoke this recorded key of the member, from the preview; repeat for several keys. Other keys are kept.")]
+        revoke: Vec<String>,
+        #[arg(long, help = "Apply the offboarding. Without this flag, only show the preview.")]
+        apply: bool,
+    },
     #[command(add = CmdMeta::change(), about = "Replace the key that seals console results to this node, on demand (it also rotates on goethe update).")]
     Reseal,
 }
@@ -576,6 +585,18 @@ pub(crate) enum KeyCommands {
         id: String,
         #[arg(long, help = "Print only the new key, for scripts.")]
         raw: bool,
+        #[arg(long, value_name = "SECONDS", value_parser = clap::value_parser!(i64).range(1..=3600), help = "Keep the old secret working for this many seconds (1 to 3600), never past the key's expiry. Without it, the old secret stops at once.")]
+        overlap: Option<i64>,
+    },
+    #[command(add = CmdMeta::change().says(&["end overlap", "cancel overlap"]), about = "End a rotation overlap now: the old secret stops working and the new one keeps working.")]
+    EndOverlap {
+        #[arg(add = ArgMeta::of(spec::Value::KeyId), value_name = "KEY_ID", required = true, help = "Key ids, as goethe api keys lists them.")]
+        ids: Vec<String>,
+    },
+    #[command(add = CmdMeta::read(), about = "Export the local credential audit trail to a new private JSON file.")]
+    Audit {
+        #[arg(add = ArgMeta::of(spec::Value::Folder), long, value_name = "FILE", help = "A new file for the JSON export, created with mode 0600; an existing file is never replaced.")]
+        output: std::path::PathBuf,
     },
     #[command(add = CmdMeta::destructive().says(&["delete", "disable", "invalidate"]), about = "Revoke an API key, or several, by id.")]
     Revoke {

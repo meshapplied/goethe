@@ -38,11 +38,47 @@ pub fn receive(home: &Path, workspace_id: &str, list: &Value) -> Result<Applied,
             _ => out.refused += 1,
         }
     }
-    let held: HashSet<String> = ids(&tx, "SELECT key_id FROM workspace_api_keys")?;
     let sql = |e: rusqlite::Error| e.to_string();
-    for gone in held.iter().filter(|id| !keep.iter().any(|k| &k.key_id == *id)) {
-        tx.execute("INSERT OR IGNORE INTO workspace_api_keys_revoked (key_id) VALUES (?1)", [gone]).map_err(sql)?;
+    let before: std::collections::HashMap<String, String> = tx
+        .prepare("SELECT key_id, record FROM workspace_api_keys")
+        .and_then(|mut st| st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())
+        .map_err(sql)?;
+    let mut gone: Vec<&String> = before.keys().filter(|id| !keep.iter().any(|k| &k.key_id == *id)).collect();
+    gone.sort();
+    for id in gone {
+        tx.execute("INSERT OR IGNORE INTO workspace_api_keys_revoked (key_id) VALUES (?1)", [id]).map_err(sql)?;
+        let old = serde_json::from_str::<WorkspaceApiKey>(&before[id]).ok();
+        crate::key_lifecycle::record(&tx, crate::key_lifecycle::Event {
+            credential: "workspace_api_key",
+            key_id: Some(id),
+            action: "revoke",
+            success: true,
+            actor: None,
+            model_count: old.as_ref().and_then(model_count),
+            overlap_until: None,
+        })?;
         out.revoked += 1;
+    }
+    for k in &keep {
+        let old = before.get(&k.key_id).and_then(|t| serde_json::from_str::<WorkspaceApiKey>(t).ok());
+        let action = match &old {
+            None => Some("receive"),
+            Some(o) if o.key_hash != k.key_hash => Some("rotate"),
+            Some(o) if o.models != k.models || o.rpm != k.rpm || o.expires != k.expires || o.cluster() != k.cluster() => Some("update"),
+            Some(_) => None,
+        };
+        if let Some(action) = action {
+            let actor = format!("user:{}", k.user_id);
+            crate::key_lifecycle::record(&tx, crate::key_lifecycle::Event {
+                credential: "workspace_api_key",
+                key_id: Some(&k.key_id),
+                action,
+                success: true,
+                actor: Some(&actor),
+                model_count: model_count(k),
+                overlap_until: None,
+            })?;
+        }
     }
     tx.execute("DELETE FROM workspace_api_keys", []).map_err(sql)?;
     for k in &keep {
@@ -52,6 +88,10 @@ pub fn receive(home: &Path, workspace_id: &str, list: &Value) -> Result<Applied,
     out.held = keep.len();
     tx.commit().map_err(sql)?;
     Ok(out)
+}
+
+pub(crate) fn model_count(k: &WorkspaceApiKey) -> Option<i64> {
+    (!k.models.is_empty()).then_some(k.models.len() as i64)
 }
 
 fn ids(con: &Connection, sql: &str) -> Result<HashSet<String>, String> {

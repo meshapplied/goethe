@@ -15,11 +15,26 @@ pub(crate) fn do_keys(k: KeyArgs) -> Result<(), String> {
             security::key_create(&name, true, rpm, expires.as_deref(), models.as_deref(), admin)
                 .map(|token| print!("{}", key_secret_stdout(&token, &security::key_id_of(&token).unwrap_or_else(|| "?".into()), &name, raw, false)))
         }
-        Some(KeyCommands::Rotate { id, raw }) => {
+        Some(KeyCommands::Rotate { id, raw, overlap }) => {
             let name = security::key_list_detailed()?.iter().find(|r| r.get("id").and_then(Value::as_str) == Some(id.as_str())).and_then(|r| r.get("name").and_then(Value::as_str).map(str::to_string));
             let Some(name) = name else { return Err(format!("key {id} not found; goethe api keys lists the ids")) };
-            security::key_rotate(&id).map(|token| print!("{}", key_secret_stdout(&token, &id, &name, raw, true)))
+            if let Some(seconds) = overlap {
+                goethe_core::key_lifecycle::rotate(&goethe_home(), &id, Some(seconds)).map(|(token, until)| {
+                    let when = until.unwrap_or_default();
+                    let text = key_secret_stdout(&token, &id, &name, raw, true);
+                    if raw {
+                        print!("{text}");
+                    } else {
+                        print!("{}", text.replacen(" The old secret no longer works.", &format!(" The old secret works until {when}; goethe api keys end-overlap {id} ends it sooner."), 1));
+                    }
+                })
+            } else {
+                security::key_rotate(&id).map(|token| print!("{}", key_secret_stdout(&token, &id, &name, raw, true)))
+            }
         }
+        Some(KeyCommands::EndOverlap { ids }) => each(ids, |id| goethe_core::key_lifecycle::end_overlap(&goethe_home(), &id).map(|()| println!("No overlap remains for key {id}"))),
+        Some(KeyCommands::Audit { output }) => goethe_core::key_lifecycle::export_audit(&goethe_home(), &output)
+            .map(|n| println!("Exported {n} audit events to {}", output.display())),
         Some(KeyCommands::Revoke { ids }) => each(ids, |id| security::key_revoke(&id).map(|()| println!("Revoked key {id}"))),
         None if !k.json && std::io::IsTerminal::is_terminal(&std::io::stdin()) && std::io::IsTerminal::is_terminal(&std::io::stdout()) => {
             goethe_core::keys_menu::run()

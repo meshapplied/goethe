@@ -760,6 +760,37 @@ mod tests {
     }
 
     #[test]
+    fn shared_networks_apply_ipv4_ipv6_and_mapped_addresses_per_key() {
+        let s = granted(&[
+            ("k1", 1000, &["192.168.10.0/24", "2001:db8:1::/64"]),
+            ("k2", 1000, &["192.168.10.0/24"]),
+            ("k3", 1000, &["203.0.113.8"]),
+        ]);
+        for (key, address, allowed) in [
+            ("k1", "192.168.10.0", true),
+            ("k1", "192.168.10.255", true),
+            ("k2", "192.168.10.20", true),
+            ("k1", "192.168.9.255", false),
+            ("k1", "192.168.11.0", false),
+            ("k1", "2001:db8:1::", true),
+            ("k1", "2001:db8:1:0:ffff:ffff:ffff:ffff", true),
+            ("k2", "2001:db8:1::1", false),
+            ("k1", "2001:db8:1:1::", false),
+            ("k1", "::ffff:192.168.10.20", true),
+            ("k1", "::ffff:192.168.11.20", false),
+            ("k1", "::192.168.10.20", false),
+            ("k3", "203.0.113.8", true),
+            ("k3", "::ffff:203.0.113.8", true),
+            ("k3", "203.0.113.9", false),
+        ] {
+            let got = decide(Some(&s), key, false, 999, Some(address.parse().unwrap()));
+            assert_eq!(got, if allowed { Access::Allowed } else { Access::NotFromHere }, "{key} {address}");
+        }
+        assert_eq!(decide(Some(&s), "unknown", false, 999, Some("192.168.10.20".parse().unwrap())), Access::KeyNotShared);
+        assert_eq!(decide(Some(&s), "k1", true, 999, Some("192.168.10.20".parse().unwrap())), Access::KeyNotShared);
+    }
+
+    #[test]
     fn durations_are_minutes_hours_or_days_within_bounds() {
         assert_eq!(parse_duration("30m"), Ok(1800));
         assert_eq!(parse_duration("5h"), Ok(18_000));

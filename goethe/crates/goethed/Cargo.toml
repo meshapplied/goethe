@@ -22,5 +22,9 @@ serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "signal", "sync", "time"] }
 libc = "0.2"
 
+[dev-dependencies]
+goethe-proto = { path = "../proto", features = ["testkit"] }
+goethe-core = { path = "../core", features = ["test-clock"] }
+
 [lints]
 workspace = true

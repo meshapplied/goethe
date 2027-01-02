@@ -227,7 +227,9 @@ fn revoke_record(con: &Connection, record: &mut ConnectionRecord) -> Result<bool
 }
 
 fn delete_key(con: &Connection, id: &str) -> Result<bool, String> {
-    con.execute("DELETE FROM api_keys WHERE key_id = ?1", [id])
-        .map(|n| n != 0)
-        .map_err(|e| format!("could not revoke harness key {id}: {e}"))
+    crate::key_lifecycle::atomic(con, || {
+        con.execute("DELETE FROM api_keys WHERE key_id = ?1", [id])
+            .map(|n| n != 0)
+            .map_err(|e| format!("could not revoke harness key {id}: {e}"))
+    })
 }

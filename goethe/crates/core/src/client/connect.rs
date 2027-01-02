@@ -341,4 +341,38 @@ mod tests {
         assert_eq!(once(&url, other.path(), &no_gateway()).await, Outcome::Refused, "another install's key does not pass the proof");
         assert_eq!(once(&url, tempfile::tempdir().unwrap().path(), &no_gateway()).await, Outcome::Refused, "an unlinked node does not dial");
     }
+
+    #[tokio::test]
+    async fn platform_connection_rejects_a_self_signed_peer_on_ipv4_and_ipv6() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = dir.path().join("key");
+        let cert = dir.path().join("cert");
+        crate::nginx::self_signed(&key, &cert, true, 1, "localhost", &["subjectAltName=IP:127.0.0.1,IP:::1"]).unwrap();
+        let der = |args: &[&str], path: &Path| {
+            let out = std::process::Command::new("openssl").args(args).arg(path).output().unwrap();
+            assert!(out.status.success());
+            out.stdout
+        };
+        use tokio_rustls::rustls::{self, pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer}};
+        let cert = CertificateDer::from(der(&["x509", "-outform", "DER", "-in"], &cert));
+        let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(der(&["pkcs8", "-topk8", "-nocrypt", "-outform", "DER", "-in"], &key)));
+        let config = Arc::new(rustls::ServerConfig::builder().with_no_client_auth().with_single_cert(vec![cert], key).unwrap());
+        for host in ["127.0.0.1", "::1"] {
+            let listener = match tokio::net::TcpListener::bind((host, 0)).await {
+                Ok(l) => l,
+                Err(e) if host == "::1" && matches!(e.kind(), std::io::ErrorKind::AddrNotAvailable | std::io::ErrorKind::Unsupported) => continue,
+                Err(e) => panic!("{host}: {e}"),
+            };
+            let port = listener.local_addr().unwrap().port();
+            let config = config.clone();
+            let task = tokio::spawn(async move {
+                let (stream, _) = listener.accept().await.unwrap();
+                tokio_rustls::TlsAcceptor::from(config).accept(stream).await.is_err()
+            });
+            let t = Target { tls: true, host: host.into(), port };
+            let error = open(&t).await.err().expect("untrusted platform certificate must be rejected");
+            assert!(error.contains("UnknownIssuer") || error.contains("unknown issuer"), "{error}");
+            assert!(tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap());
+        }
+    }
 }

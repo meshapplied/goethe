@@ -257,17 +257,20 @@ pub fn create_key_from_hash(home: &Path, name: &str, key_hash: &str, prefix: &st
 }
 
 fn insert_key(home: &Path, name: &str, (key_hash, prefix): (&str, &str), rpm: Option<i64>, expires: Option<&str>, models: Option<&str>, admin: bool) -> Result<String, String> {
-    let rpm_limit = rpm.unwrap_or(120);
-    if rpm_limit < 0 {
-        return Err(format!("rpm must be 0 (unlimited) or positive, got {rpm_limit}"));
-    }
-    key_name_check(name)?;
-    let model_scope = models.map(model_scope_list).transpose()?;
-    let expires_at = expires.map(parse_expires).transpose()?;
-    let con = db::open(home).map_err(|e| e.to_string())?;
-    let key_id = insert_key_row(&con, name, (key_hash, prefix), rpm_limit, expires_at, model_scope, admin)?;
-    write_api_keys_best_effort(home, &con);
-    Ok(key_id)
+    let result = (|| {
+        let rpm_limit = rpm.unwrap_or(120);
+        if rpm_limit < 0 {
+            return Err(format!("rpm must be 0 (unlimited) or positive, got {rpm_limit}"));
+        }
+        key_name_check(name)?;
+        let model_scope = models.map(model_scope_list).transpose()?;
+        let expires_at = expires.map(parse_expires).transpose()?;
+        let con = db::open(home).map_err(|e| e.to_string())?;
+        let key_id = insert_key_row(&con, name, (key_hash, prefix), rpm_limit, expires_at, model_scope, admin)?;
+        write_api_keys_best_effort(home, &con);
+        Ok(key_id)
+    })();
+    crate::key_lifecycle::key_failure(home, "create", None, result)
 }
 
 pub(crate) fn insert_key_row(
@@ -280,30 +283,22 @@ pub(crate) fn insert_key_row(
     admin: bool,
 ) -> Result<String, String> {
     // The row is inserted on the caller's connection so related state may be committed with it.
-    let key_id = random_hex(6);
-    con.execute(
-        "INSERT INTO api_keys (key_id, name, token_hash, raw_prefix, rpm_limit, expires_at, model_scope, is_admin)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-        rusqlite::params![key_id, name, key_hash, prefix, rpm_limit, expires_at, model_scope, i64::from(admin)],
-    )
-    .map_err(|e| e.to_string())?;
-    Ok(key_id)
+    crate::key_lifecycle::atomic(con, || {
+        crate::key_lifecycle::check_overlap_collision(con, key_hash, "")?;
+        let key_id = random_hex(6);
+        con.execute(
+            "INSERT INTO api_keys (key_id, name, token_hash, raw_prefix, rpm_limit, expires_at, model_scope, is_admin)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            rusqlite::params![key_id, name, key_hash, prefix, rpm_limit, expires_at, model_scope, i64::from(admin)],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(key_id)
+    })
 }
 
 pub fn rotate_from_hash(home: &Path, key_id: &str, key_hash: &str, prefix: &str) -> Result<(), String> {
     // A new hash and prefix for an existing key (same id, name, scope and limits); the node never sees the secret behind them.
-    let con = db::open(home).map_err(|e| e.to_string())?;
-    let n = con
-        .execute(
-            "UPDATE api_keys SET token_hash = ?1, raw_prefix = ?2, token = NULL WHERE key_id = ?3",
-            rusqlite::params![key_hash, prefix, key_id],
-        )
-        .map_err(|e| e.to_string())?;
-    if n == 0 {
-        return Err(format!("key {key_id} not found"));
-    }
-    write_api_keys_best_effort(home, &con);
-    Ok(())
+    crate::key_lifecycle::key_failure(home, "rotate", Some(key_id), crate::key_lifecycle::replace_hash(home, key_id, key_hash, prefix))
 }
 
 pub fn key_name_check(name: &str) -> Result<(), String> {
@@ -327,33 +322,50 @@ pub fn model_scope_list(models: &str) -> Result<String, String> {
 }
 
 pub fn key_set_models(key_id: &str, models: Option<&str>) -> Result<(), String> {
+    set_models(&goethe_home(), key_id, models)
+}
+
+pub fn set_models(home: &Path, key_id: &str, models: Option<&str>) -> Result<(), String> {
     // Change which models a key may use (None: every model); the gateway applies it on the next request.
-    let scope = models.map(model_scope_list).transpose()?;
-    let con = db::open(&goethe_home()).map_err(|e| e.to_string())?;
-    let n = con
-        .execute("UPDATE api_keys SET model_scope = ?1 WHERE key_id = ?2", rusqlite::params![scope, key_id])
-        .map_err(|e| e.to_string())?;
-    if n == 0 {
-        return Err(format!("key {key_id} not found"));
-    }
-    Ok(())
+    let result = (|| {
+        let scope = models.map(model_scope_list).transpose()?;
+        let con = db::open(home).map_err(|e| e.to_string())?;
+        crate::key_lifecycle::atomic(&con, || {
+            let n = con
+                .execute("UPDATE api_keys SET model_scope = ?1 WHERE key_id = ?2", rusqlite::params![scope, key_id])
+                .map_err(|e| e.to_string())?;
+            if n == 0 {
+                return Err(format!("key {key_id} not found"));
+            }
+            Ok(())
+        })
+    })();
+    crate::key_lifecycle::key_failure(home, "scope", Some(key_id), result)
 }
 
 pub fn key_set_limits(key_id: &str, rpm: i64, expires: Option<&str>) -> Result<(), String> {
+    set_limits(&goethe_home(), key_id, rpm, expires)
+}
+
+pub fn set_limits(home: &Path, key_id: &str, rpm: i64, expires: Option<&str>) -> Result<(), String> {
     // Change a key's requests per minute (0: unlimited) and expiry (None: never); the gateway applies it on the next request.
-    if rpm < 0 {
-        return Err(format!("rpm must be 0 (unlimited) or positive, got {rpm}"));
-    }
-    let expires_at = expires.map(parse_expires).transpose()?;
-    let home = goethe_home();
-    let con = db::open(&home).map_err(|e| e.to_string())?;
-    let n = con
-        .execute("UPDATE api_keys SET rpm_limit = ?1, expires_at = ?2 WHERE key_id = ?3", rusqlite::params![rpm, expires_at, key_id])
-        .map_err(|e| e.to_string())?;
-    if n == 0 {
-        return Err(format!("key {key_id} not found"));
-    }
-    Ok(())
+    let result = (|| {
+        if rpm < 0 {
+            return Err(format!("rpm must be 0 (unlimited) or positive, got {rpm}"));
+        }
+        let expires_at = expires.map(parse_expires).transpose()?;
+        let con = db::open(home).map_err(|e| e.to_string())?;
+        crate::key_lifecycle::atomic(&con, || {
+            let n = con
+                .execute("UPDATE api_keys SET rpm_limit = ?1, expires_at = ?2 WHERE key_id = ?3", rusqlite::params![rpm, expires_at, key_id])
+                .map_err(|e| e.to_string())?;
+            if n == 0 {
+                return Err(format!("key {key_id} not found"));
+            }
+            crate::key_lifecycle::narrow_overlap(&con, key_id, &expires_at)
+        })
+    })();
+    crate::key_lifecycle::key_failure(home, "limits", Some(key_id), result)
 }
 
 pub struct EphemeralKey {
@@ -383,21 +395,36 @@ pub fn key_revoke(key_id: &str) -> Result<(), String> {
 }
 
 pub fn revoke_key(home: &Path, key_id: &str) -> Result<(), String> {
-    let con = db::open(home).map_err(|e| e.to_string())?;
-    let n = con
-        .execute("DELETE FROM api_keys WHERE key_id = ?1", [key_id])
-        .map_err(|e| e.to_string())?;
-    if n == 0 {
-        return Err(format!("key {key_id} not found"));
-    }
-    write_api_keys_best_effort(home, &con);
-    Ok(())
+    let result = (|| {
+        let con = db::open(home).map_err(|e| e.to_string())?;
+        crate::key_lifecycle::atomic(&con, || {
+            let n = con
+                .execute("DELETE FROM api_keys WHERE key_id = ?1", [key_id])
+                .map_err(|e| e.to_string())?;
+            if n == 0 {
+                return Err(format!("key {key_id} not found"));
+            }
+            Ok(())
+        })?;
+        write_api_keys_best_effort(home, &con);
+        Ok(())
+    })();
+    crate::key_lifecycle::key_failure(home, "revoke", Some(key_id), result)
 }
 
 pub fn key_id_of(token: &str) -> Option<String> {
     // The id of a key by its secret (ids are random, so look it up by the hash).
-    let con = db::open(&goethe_home()).ok()?;
-    con.query_row("SELECT key_id FROM api_keys WHERE token_hash = ?1", [token_hash(token)], |r| r.get(0)).ok()
+    let home = goethe_home();
+    let con = db::open(&home).ok()?;
+    let hash = token_hash(token);
+    con.query_row(
+        "SELECT key_id FROM api_keys WHERE token_hash = ?1
+         UNION ALL
+         SELECT o.key_id FROM api_key_overlaps o JOIN api_keys k ON k.key_id = o.key_id
+         WHERE o.token_hash = ?1 AND o.until > ?2 LIMIT 1",
+        rusqlite::params![hash, crate::key_lifecycle::now(&home)],
+        |r| r.get(0),
+    ).ok()
 }
 
 pub fn key_rotate(key_id: &str) -> Result<String, String> {
@@ -406,37 +433,46 @@ pub fn key_rotate(key_id: &str) -> Result<String, String> {
 
 pub fn rotate_secret(home: &Path, key_id: &str) -> Result<String, String> {
     // A new secret for an existing key (same id, name, scope and limits); the old one stops working on the gateway's next request.
-    let token = new_token();
-    rotate_from_hash(home, key_id, &token_hash(&token), &token[..14])?;
-    Ok(token)
+    crate::key_lifecycle::rotate(home, key_id, None).map(|(token, _)| token)
 }
 
 pub fn import_key(home: &Path, name: &str, secret: &str) -> Result<bool, String> {
     // A key whose secret the user chose (the container's GOETHE_API_KEY): only its hash is kept; the same secret again changes nothing, a new one replaces the secret of that name's key. True when something changed.
-    key_name_check(name)?;
-    if !secret.strip_prefix("goethe_sk_").is_some_and(|h| h.len() >= 32 && h.chars().all(|c| c.is_ascii_hexdigit())) {
-        return Err("an API key is goethe_sk_ followed by at least 32 hex characters, for example: echo goethe_sk_$(openssl rand -hex 16)".to_string());
-    }
-    let con = db::open(home).map_err(|e| e.to_string())?;
-    let hash = token_hash(secret);
-    let have: Option<(String, String)> = con
-        .query_row("SELECT key_id, token_hash FROM api_keys WHERE name = ?1 ORDER BY created_at LIMIT 1", [name], |r| Ok((r.get(0)?, r.get(1)?)))
-        .optional()
-        .map_err(|e| e.to_string())?;
-    match have {
-        Some((_, h)) if h == hash => return Ok(false),
-        Some((key_id, _)) => con.execute(
-            "UPDATE api_keys SET token_hash = ?1, raw_prefix = ?2, token = NULL WHERE key_id = ?3",
-            rusqlite::params![hash, &secret[..14], key_id],
-        ),
-        None => con.execute(
-            "INSERT INTO api_keys (key_id, name, token_hash, raw_prefix, rpm_limit, expires_at, model_scope, is_admin) VALUES (?1, ?2, ?3, ?4, 120, NULL, NULL, 0)",
-            rusqlite::params![random_hex(6), name, hash, &secret[..14]],
-        ),
-    }
-    .map_err(|e| e.to_string())?;
-    write_api_keys_best_effort(home, &con);
-    Ok(true)
+    let result = (|| {
+        key_name_check(name)?;
+        if !secret.strip_prefix("goethe_sk_").is_some_and(|h| h.len() >= 32 && h.chars().all(|c| c.is_ascii_hexdigit())) {
+            return Err("an API key is goethe_sk_ followed by at least 32 hex characters, for example: echo goethe_sk_$(openssl rand -hex 16)".to_string());
+        }
+        let con = db::open(home).map_err(|e| e.to_string())?;
+        let hash = token_hash(secret);
+        let have: Option<(String, String)> = con
+            .query_row("SELECT key_id, token_hash FROM api_keys WHERE name = ?1 ORDER BY created_at LIMIT 1", [name], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()
+            .map_err(|e| e.to_string())?;
+        if matches!(&have, Some((_, h)) if h == &hash) {
+            return Ok(false);
+        }
+        crate::key_lifecycle::atomic(&con, || {
+            let own = have.as_ref().map(|(id, _)| id.as_str()).unwrap_or("");
+            crate::key_lifecycle::check_overlap_collision(&con, &hash, own)?;
+            match have {
+                Some((_, h)) if h == hash => return Ok(()),
+                Some((key_id, _)) => con.execute(
+                    "UPDATE api_keys SET token_hash = ?1, raw_prefix = ?2, token = NULL WHERE key_id = ?3",
+                    rusqlite::params![hash, &secret[..14], key_id],
+                ),
+                None => con.execute(
+                    "INSERT INTO api_keys (key_id, name, token_hash, raw_prefix, rpm_limit, expires_at, model_scope, is_admin) VALUES (?1, ?2, ?3, ?4, 120, NULL, NULL, 0)",
+                    rusqlite::params![random_hex(6), name, hash, &secret[..14]],
+                ),
+            }
+            .map_err(|e| e.to_string())?;
+            Ok(())
+        })?;
+        write_api_keys_best_effort(home, &con);
+        Ok(true)
+    })();
+    crate::key_lifecycle::key_failure(home, "import", None, result)
 }
 
 pub fn key_list_detailed() -> Result<Vec<serde_json::Value>, String> {
@@ -499,10 +535,12 @@ fn rewrite_api_keys_conf(con: &Connection, home: &Path) -> Result<(), String> {
     // Hash-only key map, written atomically with 0600 under the gateway lock.
     let _lock = nginx::gateway_lock(home)?;
     let mut stmt = con
-        .prepare("SELECT token_hash FROM api_keys ORDER BY created_at")
+        .prepare("SELECT token_hash FROM api_keys
+              UNION
+              SELECT o.token_hash FROM api_key_overlaps o JOIN api_keys k ON k.key_id = o.key_id WHERE o.until > ?1")
         .map_err(|e| e.to_string())?;
     let rows = stmt
-        .query_map([], |r| r.get::<_, String>(0))
+        .query_map([crate::key_lifecycle::now(home)], |r| r.get::<_, String>(0))
         .map_err(|e| e.to_string())?;
     let mut out = String::new();
     for hash in rows.filter_map(|r| r.ok()) {

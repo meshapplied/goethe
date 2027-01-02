@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `goethe api keys rotate <key id> --overlap <seconds>` keeps the old secret for up to one hour while the new one works; without the option, rotation is still immediate. `goethe api keys end-overlap` ends the overlap early. `goethe api keys audit --output <file>` exports the local credential audit trail, and `goethe remote offboard <user id>` previews a member's removal on this node before `--apply`. Existing keys and databases continue to work without a user migration.
+
 - The NInfer engine is gone: no catalog model used it, and its patch kit added 1.8 MB to every binary. A card with `runtime = "ninfer"` is refused with the engines goethe runs; `goethe uninstall` still removes NInfer weights an older `goethe install` linked into `~/.cache/goethe/nvfp4`. `goethe ps` loses its PREFIX column and the four request-log fields in `--json`, which only that engine filled.
 - `goethe remote` (on, off, status, trust, reseal) is documented in the command reference; it stays out of `goethe --help`.
 - `remote.json` no longer stores the per-kind policy block that 0.4.1 stopped reading; a file written by 0.4.0 still loads.

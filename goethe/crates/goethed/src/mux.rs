@@ -327,7 +327,7 @@ async fn authenticate(m: &Mux, headers: &HeaderMap) -> Result<Arc<ResolvedKey>, 
     let token = client_token(headers);
     let Some(token) = token else { return Err(Box::new(revoked())) };
     match m.cache.resolve_token(token).await {
-        Some(k) if security::key_expired(&k.expires_at) => Err(Box::new(refusal(error(StatusCode::UNAUTHORIZED, "key expired", "auth_error", "key_expired"), "invalid_api_key"))),
+        Some(k) if m.cache.current().expired(&k) => Err(Box::new(refusal(error(StatusCode::UNAUTHORIZED, "key expired", "auth_error", "key_expired"), "invalid_api_key"))),
         Some(k) => Ok(k),
         None if m.cache.elsewhere(token).await => {
             Err(Box::new(refusal(error(StatusCode::FORBIDDEN, "This API key is not valid on this node", "permission_error", "key_not_for_node"), "key_not_for_node")))
@@ -3067,6 +3067,9 @@ data: {\"error\":{\"message\":\"context too long\",\"type\":\"BadRequestError\",
         assert_eq!(raised["thinking"]["budget_tokens"], 1024);
         assert_eq!(raised["model"], "org/explicit-model");
     }
+
+    #[path = "mux_key_lifecycle_tests.rs"]
+    mod key_lifecycle_tests;
 
     fn tempfile_dir(name: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("goethe-mux-{name}-{}-{}", std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
