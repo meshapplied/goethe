@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `goethe doctor --security` (and `--json`) now reports effective local tracing scope and learning status (disabled, enabled, or unknown), separating active recording from whether prior data may remain, without printing recorded content, key labels, or private paths.
 - The NInfer engine is gone: no catalog model used it, and its patch kit added 1.8 MB to every binary. A card with `runtime = "ninfer"` is refused with the engines goethe runs; `goethe uninstall` still removes NInfer weights an older `goethe install` linked into `~/.cache/goethe/nvfp4`. `goethe ps` loses its PREFIX column and the four request-log fields in `--json`, which only that engine filled.
 - `goethe remote` (on, off, status, trust, reseal) is documented in the command reference; it stays out of `goethe --help`.
 - `remote.json` no longer stores the per-kind policy block that 0.4.1 stopped reading; a file written by 0.4.0 still loads.
