@@ -130,8 +130,16 @@ CREATE TABLE IF NOT EXISTS watchdog_probe_state (
 );
 ";
 
+pub fn setting_result(con: &Connection, key: &str) -> rusqlite::Result<Option<String>> {
+    match con.query_row("SELECT value FROM goethe_settings WHERE key = ?1", [key], |r| r.get(0)) {
+        Ok(v) => Ok(Some(v)),
+        Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
 pub fn setting(con: &Connection, key: &str) -> Option<String> {
-    con.query_row("SELECT value FROM goethe_settings WHERE key = ?1", [key], |r| r.get(0)).ok()
+    setting_result(con, key).ok().flatten()
 }
 
 pub fn setting_json<T: Default + serde::de::DeserializeOwned>(con: &Connection, key: &str) -> T {
