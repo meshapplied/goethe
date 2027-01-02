@@ -1348,6 +1348,52 @@ mod tests {
         assert!(state != 'Z' && pgrp > 0 && start > 0);
     }
 
+    #[tokio::test]
+    async fn gateway_tls_accepts_its_certificate_and_rejects_wrong_hosts_and_untrusted_peers() {
+        use std::sync::Arc;
+        use tokio_rustls::rustls::{self, pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName}};
+        let dir = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        ensure_certs(dir.path()).unwrap();
+        self_signed(&other.path().join("k"), &other.path().join("c"), true, 1, "other", &["subjectAltName=DNS:localhost"]).unwrap();
+        let der = |args: &[&str], path: &Path| {
+            let out = Command::new("openssl").args(args).arg(path).output().unwrap();
+            assert!(out.status.success());
+            out.stdout
+        };
+        let cert = CertificateDer::from(der(&["x509", "-outform", "DER", "-in"], &tls_cert_path(dir.path())));
+        let untrusted = CertificateDer::from(der(&["x509", "-outform", "DER", "-in"], &other.path().join("c")));
+        let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(der(&["pkcs8", "-topk8", "-nocrypt", "-outform", "DER", "-in"], &tls_key_path(dir.path()))));
+        let server = Arc::new(rustls::ServerConfig::builder().with_no_client_auth().with_single_cert(vec![cert.clone()], key).unwrap());
+        for (trusted, name, accepted) in [
+            (Some(cert.clone()), "localhost", true),
+            (Some(cert.clone()), "127.0.0.1", true),
+            (Some(cert.clone()), "::1", true),
+            (Some(cert.clone()), "wrong.example", false),
+            (Some(cert.clone()), "192.0.2.1", false),
+            (Some(untrusted), "localhost", false),
+            (None, "localhost", false),
+        ] {
+            let mut roots = rustls::RootCertStore::empty();
+            if let Some(c) = trusted {
+                roots.add(c).unwrap();
+            } else {
+                roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+            }
+            let client = Arc::new(rustls::ClientConfig::builder().with_root_certificates(roots).with_no_client_auth());
+            let (a, b) = tokio::io::duplex(65536);
+            let server = server.clone();
+            let task = tokio::spawn(async move {
+                let _ = tokio_rustls::TlsAcceptor::from(server).accept(b).await;
+            });
+            let result = tokio::time::timeout(std::time::Duration::from_secs(10),
+                tokio_rustls::TlsConnector::from(client).connect(ServerName::try_from(name.to_string()).unwrap(), a)).await.unwrap();
+            assert_eq!(result.is_ok(), accepted, "{name}: {:?}", result.as_ref().err());
+            drop(result);
+            task.abort();
+        }
+    }
+
     #[test]
     fn the_certificate_names_loopback_and_accepts_extra_hosts() {
         let san = san_extension(&["localhost".to_string(), "127.0.0.1".to_string(), "::1".to_string(), "box".to_string()]);

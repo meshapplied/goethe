@@ -18,6 +18,17 @@ description: Run and maintain the TLA+ formal model of persistent harness creden
 - Single harness instance under `files::lock(goethe_home)` (process serialization assumed by `files::lock`).
 - SQLite `IMMEDIATE` transactions with `synchronous = FULL` and `files::Snapshot::replace` atomic renames are modeled as single atomic steps.
 
+## Code-to-model mapping
+
+| Model action | Implementation | Atomic step |
+| --- | --- | --- |
+| `BeginConnect` | `harness/state.rs::begin` -> `security.rs::insert_key_row` | Transaction inserting the harness key, journal state and its `credential_audit` creation event |
+| `CancelPending` | `harness/state.rs::cancel` -> `delete_key` | Transaction deleting the pending key, its overlap and recording the revocation |
+| `Activate` | `harness/state.rs::activate` -> `delete_key` | Transaction deleting the previous key and its overlap when activating the replacement |
+| `BeginDisconnect` | `harness/state.rs::revoke` -> `revoke_record` -> `delete_key` | Each owned key and its overlap are deleted together with the revocation event |
+
+Harness connections do not request a rotation overlap. The model stores logical harness keys, not individual secrets. It does not model manual `key_lifecycle::rotate`, overlap deadlines, clock changes, audit retention or workspace keys. Those manual behaviors are covered by `key_lifecycle_tests.rs` and the `goethed` gateway tests. The model assumes successful commits; a failed audit insert rolls back the corresponding key insertion or deletion.
+
 ## Command
 ```bash
 bash goethe/verify/harness_lifecycle/run.sh

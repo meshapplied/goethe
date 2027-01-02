@@ -328,6 +328,8 @@ Lists API keys with their limits and today's usage, or creates, rotates or revok
 | `goethe api keys` | List the keys (`--json` for scripts) |
 | `goethe api keys create <name>` | Create a key |
 | `goethe api keys rotate <key id>` | A new secret for a key; the old one stops working |
+| `goethe api keys end-overlap <key id>...` | Stop the old secret of a rotation overlap; keep the new secret |
+| `goethe api keys audit --output <file>` | Export this node's credential audit events to a new private JSON file |
 | `goethe api keys revoke <key id>...` | Revoke keys, by the id `goethe api keys` shows |
 
 | Option | Description |
@@ -336,6 +338,8 @@ Lists API keys with their limits and today's usage, or creates, rotates or revok
 | `--rpm <N>` | With `create`: requests per minute (default 120, `0`: unlimited) |
 | `--models <a,b>` | With `create`: only these models |
 | `--admin` | With `create`: admin key, for health endpoints and every model |
+| `--overlap <seconds>` | With `rotate`: keep the old secret for 1 to 3600 seconds, never past the key's expiry. Without it, rotation replaces the old secret immediately |
+| `--output <file>` | With `audit`: new file to write with mode `0600`; existing files are never replaced |
 | `--raw` | With `create` or `rotate`: print only the key, for scripts |
 | `--json` | List as JSON |
 
@@ -346,6 +350,8 @@ API_KEY=$(goethe api keys create ci --raw)
 API_KEY=$(goethe api keys rotate <key-id> --raw)
 goethe api keys revoke <key-id>
 ```
+
+With `goethe api keys rotate <key id> --overlap 600`, the new secret works immediately and the old secret works for ten minutes. Both secrets use the same key id, permissions, model scope, rate limit, usage and expiry. The old secret stops at the stored deadline, including for idle requests and open streams. Restarting the daemon preserves that deadline. A second rotation with `--overlap` during an active overlap is refused and changes neither secret. Rotation without `--overlap` stops every earlier secret immediately. `goethe api keys end-overlap` stops only the old secret and can be repeated. `goethe api keys revoke` stops both. These commands change inference API keys, not workspace encryption keys.
 
 The key manager is in two columns, like ranger. The left column picks what to work on: **+ Create new key**, **Done**, then your keys. The right column shows the hovered entry and is where things change. For a key it shows `API key:` with its first characters (the whole key only for one made or renewed in this session), its name and id (fixed), then what can change: the allowed models (**Every model**, or ticked models), the rate limit, the expiry, **Save changes**, **New secret** and **Delete key**. For **+ Create new key** it is the same form with a name, ending in **Create key**.
 
@@ -638,7 +644,12 @@ Whether this node runs signed console commands, and the keys allowed to sign the
 | `goethe remote trust` | List the pinned keys: key id, kind, user, cap and fingerprint (also `goethe remote trust list`) |
 | `goethe remote trust add <pairing>` | Pin a passkey from the pairing string the console shows; its signature is checked first |
 | `goethe remote trust remove <key-id>` | Stop trusting a pinned key |
+| `goethe remote offboard <user id>` | Preview removing a member on this node; `--revoke <key id>` selects a key to revoke (repeatable), and `--apply` applies the change |
 | `goethe remote reseal` | Replace the key that seals console results to this node, on demand (it also rotates on `goethe update`) |
+
+`goethe remote offboard alice` prints a JSON preview of Alice's pinned console keys, console keys she added for other people, the API keys recorded as hers, public shares that use those keys, and local keys whose creator is unknown. The preview writes nothing. Add `--apply` to remove Alice's pinned console keys on this node. Only keys explicitly selected with `--revoke` are revoked by this command; select only personal keys and leave shared ones unselected. Unselected local keys stay. An unselected workspace key signed only by Alice stops working when a later heartbeat updates the workspace keys, because her signature is no longer trusted.
+
+Repeat the same command after an interruption or to retry. The command affects only this node: run it on every node and remove the member in the console. Offline nodes receive console changes after reconnecting. Workspace encryption is unchanged and must be rotated separately. Keys created before the audit trail existed, or whose creation event has been pruned, are listed as unattributed; revoke those individually with `goethe api keys revoke` if needed.
 
 ### `goethe login`
 

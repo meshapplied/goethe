@@ -7,6 +7,7 @@ pub mod heartbeat;
 pub mod install_key;
 pub mod link;
 pub mod login;
+pub mod offboard;
 pub mod private;
 pub mod remote;
 pub mod remote_actions;

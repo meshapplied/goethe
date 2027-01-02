@@ -17,6 +17,13 @@ pub(crate) fn do_remote(cmd: Option<RemoteCommands>) -> Result<(), String> {
         Some(RemoteCommands::Trust(TrustArgs { cmd: Some(TrustCommands::Add { pairing }) })) => remote::add_pairing(&home, &pairing, now).map(|t| println!("Pinned {}", remote::key_line(&t))),
         Some(RemoteCommands::Trust(TrustArgs { cmd: Some(TrustCommands::Remove { key_id }) })) => remote::unpin(&home, &key_id, remote::LOCAL, now).map(|t| println!("Removed {}", remote::key_line(&t))),
         Some(RemoteCommands::Trust(_)) => remote::load(&home).map(|s| print!("{}", remote::trust_text(&s.trust))),
+        Some(RemoteCommands::Offboard { user_id, revoke, apply }) => goethe_core::client::offboard::run(&home, &user_id, &revoke, apply).and_then(|report| {
+            if apply {
+                goethe_core::client::link::poke_daemon();
+            }
+            println!("{}", serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?);
+            Ok(())
+        }),
         Some(RemoteCommands::Reseal) => goethe_core::client::seal_key::reseal(&home).map(|_| {
             goethe_core::client::link::poke_daemon();
             println!("Replaced the console result sealing key; the next heartbeat carries the new directory entry.")

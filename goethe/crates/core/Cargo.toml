@@ -32,6 +32,7 @@ ureq = { version = "2", default-features = false, features = ["tls"] }
 
 [features]
 test-release-key = []
+test-clock = []
 
 [dev-dependencies]
 goethe-proto = { path = "../proto", features = ["testkit"] }

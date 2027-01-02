@@ -197,7 +197,7 @@ fn handle_with(home: &Path, cmd_id: String, v2: bool, checked: Result<Verified, 
     emit(accepted.clone());
     let progress = CommandEvent::Progress { cmd_id: cmd_id.clone(), phase: v.action.name().into(), pct: None, message: None, sealed: None };
     emit(progress.clone());
-    let done = match run(home, &v, engines, now_ms, &cmd_id, emit) {
+    let done = match crate::key_lifecycle::with_actor(format!("user:{}", v.signer.user_id), || run(home, &v, engines, now_ms, &cmd_id, emit)) {
         Ok(result) => {
             crate::client::link::state_changed();
             sealed_done(&v, &cmd_id, true, result, None, None)

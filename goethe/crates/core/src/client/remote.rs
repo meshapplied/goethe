@@ -115,26 +115,92 @@ fn logged(s: &mut Stored, event: &str, e: &TrustEntry, by: &str, t_ms: u64) {
     s.log.drain(..over);
 }
 
+fn change_trust<T>(home: &Path, by: &str, f: impl FnOnce(&mut Stored) -> Result<(T, Vec<(TrustEntry, &'static str)>), String>) -> Result<T, String> {
+    // The trust change is saved first; if its audit cannot be committed, restore the previous remote.json before reporting failure.
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut s = load(home)?;
+    let previous = s.clone();
+    let existed = path(home).exists();
+    let (out, entries) = f(&mut s)?;
+    if entries.is_empty() {
+        return Ok(out);
+    }
+    let actor = match by {
+        LOCAL => crate::key_lifecycle::actor(),
+        "login" | "install-key" => Some(format!("user:{}", entries[0].0.user_id)),
+        id => previous.trust.iter().find(|t| t.key_id == id).map(|t| format!("user:{}", t.user_id)).or_else(crate::key_lifecycle::actor),
+    };
+    std::fs::create_dir_all(home).map_err(|e| format!("cannot create {}: {e}", home.display()))?;
+    let con = crate::db::open(home).map_err(|e| e.to_string())?;
+    let mut saved = false;
+    let result = crate::key_lifecycle::atomic(&con, || {
+        for (entry, action) in &entries {
+            crate::key_lifecycle::record(&con, crate::key_lifecycle::Event {
+                credential: "console_trust",
+                key_id: Some(&entry.key_id),
+                action,
+                success: true,
+                actor: actor.as_deref(),
+                model_count: None,
+                overlap_until: None,
+            })?;
+        }
+        save(home, &s)?;
+        saved = true;
+        Ok(())
+    });
+    if let Err(e) = result {
+        if saved {
+            let restored = if existed { save(home, &previous) } else { std::fs::remove_file(path(home)).map_err(|e| e.to_string()) };
+            if let Err(r) = restored {
+                return Err(format!("{e}; could not restore {}: {r}", path(home).display()));
+            }
+        }
+        return Err(e);
+    }
+    Ok(out)
+}
+
+pub(crate) fn remove_member(home: &Path, user_id: &str, now_ms: u64) -> Result<Vec<String>, String> {
+    // Remove every console key of one user in a single write; other users' pins stay.
+    change_trust(home, LOCAL, |s| {
+        let mut removed = Vec::new();
+        let mut i = 0;
+        while i < s.trust.len() {
+            if s.trust[i].user_id == user_id {
+                let gone = s.trust.remove(i);
+                logged(s, "removed", &gone, LOCAL, now_ms);
+                removed.push((gone, "remove"));
+            } else {
+                i += 1;
+            }
+        }
+        let ids = removed.iter().map(|(e, _)| e.key_id.clone()).collect();
+        Ok((ids, removed))
+    })
+}
+
 pub fn pin(home: &Path, entry: TrustEntry, by: &str) -> Result<(), String> {
     // Pin a passkey (a second pin of the same key id replaces the first) and log who pinned it; ids are printed by goethe remote status, so no control characters.
     let clean = |s: &str| !s.is_empty() && s.len() <= MAX_ID && !s.chars().any(char::is_control);
     if !clean(&entry.key_id) || !clean(&entry.user_id) || !clean(&entry.added_by) {
         return Err(format!("a pinned key needs a key id, a user and who added it, each up to {MAX_ID} printable characters"));
     }
-    change(home, |s| {
+    change_trust(home, by, |s| {
         logged(s, "added", &entry, by, entry.added_ms);
+        let action = if s.trust.iter().any(|t| t.key_id == entry.key_id) { "update" } else { "add" };
         s.trust.retain(|t| t.key_id != entry.key_id);
-        s.trust.push(entry);
-        Ok(())
+        s.trust.push(entry.clone());
+        Ok(((), vec![(entry, action)]))
     })
 }
 
 pub fn unpin(home: &Path, key_id: &str, by: &str, t_ms: u64) -> Result<TrustEntry, String> {
-    change(home, |s| {
+    change_trust(home, by, |s| {
         let i = s.trust.iter().position(|t| t.key_id == key_id).ok_or_else(|| format!("no pinned key {key_id}; goethe remote trust list shows them"))?;
         let gone = s.trust.remove(i);
         logged(s, "removed", &gone, by, t_ms);
-        Ok(gone)
+        Ok((gone.clone(), vec![(gone, "remove")]))
     })
 }
 

@@ -50,6 +50,9 @@ pub struct Snapshot {
     tasks: HashMap<String, String>,
     variants: HashMap<String, String>,
     public_share: Option<crate::public_share::Share>,
+    overlaps: HashMap<String, i64>,
+    #[cfg(any(test, feature = "test-clock"))]
+    clock_home: std::path::PathBuf,
 }
 
 impl Snapshot {
@@ -82,10 +85,37 @@ impl Snapshot {
         self.has_key_hash(&key.token_hash)
     }
 
+    fn lookup(&self, token_hash: &str) -> Option<&Arc<ResolvedKey>> {
+        if let Some(until) = self.overlaps.get(token_hash) {
+            let now = self.overlap_now();
+            if now >= *until {
+                return None;
+            }
+        }
+        self.keys.get(token_hash)
+    }
+
+    fn overlap_now(&self) -> i64 {
+        #[cfg(any(test, feature = "test-clock"))]
+        {
+            crate::key_lifecycle::now(&self.clock_home)
+        }
+        #[cfg(not(any(test, feature = "test-clock")))]
+        crate::sys::unix_secs()
+    }
+
     pub fn has_key_hash(&self, token_hash: &str) -> bool {
-        self.keys
-            .get(token_hash)
-            .is_some_and(|k| !crate::security::key_expired(&k.expires_at))
+        self.lookup(token_hash)
+            .is_some_and(|k| !self.expired(k))
+    }
+
+    pub fn expired(&self, key: &ResolvedKey) -> bool {
+        #[cfg(any(test, feature = "test-clock"))]
+        {
+            crate::security::key_expired_at(&key.expires_at, self.overlap_now())
+        }
+        #[cfg(not(any(test, feature = "test-clock")))]
+        crate::security::key_expired(&key.expires_at)
     }
 
     pub fn public_share(&self) -> Option<&crate::public_share::Share> {
@@ -180,6 +210,7 @@ struct DbState {
     version: Option<i64>,
     share_stamp: Option<(std::time::SystemTime, u64, u64)>,
     next_share_expiry: Option<i64>,
+    next_overlap_expiry: Option<i64>,
 }
 
 fn next_share_expiry(share: Option<&crate::public_share::Share>, now: i64) -> Option<i64> {
@@ -248,10 +279,14 @@ impl GatewayCache {
     pub async fn resolve_token(&self, token: &str) -> Option<Arc<ResolvedKey>> {
         // A miss rechecks the database so a key created a moment ago works on its first request.
         let hash = token_hash(token);
-        if let Some(k) = self.current().keys.get(&hash) {
+        let current = self.current();
+        if let Some(k) = current.lookup(&hash) {
             return Some(Arc::clone(k));
         }
-        self.exact().await.keys.get(&hash).cloned()
+        if current.overlaps.contains_key(&hash) {
+            return None;
+        }
+        self.exact().await.lookup(&hash).cloned()
     }
 
     pub fn record_usage(&self, key_id: &str, prompt: i64, completion: i64) {
@@ -307,14 +342,20 @@ fn check(home: &Path, db: &Mutex<Option<DbState>>) -> Option<Snapshot> {
     let now = crate::sys::unix_secs();
     let share_stamp = crate::public_share::stamp_of(home);
     let share_expired = state.next_share_expiry.is_some_and(|t| now >= t);
-    if state.version == Some(version) && state.share_stamp == share_stamp && !share_expired {
+    let key_now = crate::key_lifecycle::now(home);
+    let overlap_expired = state.next_overlap_expiry.is_some_and(|t| key_now >= t);
+    if state.version == Some(version) && state.share_stamp == share_stamp && !share_expired && !overlap_expired {
         return None;
+    }
+    if let Err(e) = crate::key_lifecycle::expire_overlaps(&state.con, home) {
+        eprintln!("goethe mux: could not remove expired key overlap: {e}");
     }
     match load_snapshot(&state.con, home) {
         Ok(snap) => {
             state.version = Some(version);
             state.share_stamp = share_stamp;
             state.next_share_expiry = next_share_expiry(snap.public_share.as_ref(), now);
+            state.next_overlap_expiry = snap.overlaps.values().copied().filter(|t| *t > key_now).min();
             Some(snap)
         }
         Err(e) => {
@@ -337,6 +378,7 @@ fn open_if_needed(slot: &mut Option<DbState>, home: &Path) {
                 version: None,
                 share_stamp: None,
                 next_share_expiry: None,
+                next_overlap_expiry: None,
             });
         }
         Err(e) => eprintln!("goethe mux: open state.db failed: {e}"),
@@ -367,6 +409,28 @@ fn load_snapshot(con: &Connection, home: &Path) -> rusqlite::Result<Snapshot> {
     for row in rows {
         let (hash, key) = row?;
         snap.keys.insert(hash, Arc::new(key));
+    }
+    #[cfg(any(test, feature = "test-clock"))]
+    {
+        snap.clock_home = home.to_path_buf();
+    }
+    let key_now = crate::key_lifecycle::now(home);
+    let mut stmt = tx.prepare(
+        "SELECT o.token_hash, k.token_hash, o.until FROM api_key_overlaps o JOIN api_keys k ON k.key_id = o.key_id WHERE o.until > ?1",
+    )?;
+    let overlaps: Vec<(String, String, i64)> = stmt
+        .query_map([key_now], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (old, current, until) in overlaps {
+        if snap.keys.contains_key(&old) {
+            continue;
+        }
+        if let Some(k) = snap.keys.get(&current).cloned() {
+            let mut previous = (*k).clone();
+            previous.token_hash = old.clone();
+            snap.keys.insert(old.clone(), Arc::new(previous));
+            snap.overlaps.insert(old, until);
+        }
     }
     for k in crate::client::wskeys::held(&tx)? {
         let key = ResolvedKey {
